@@ -141,6 +141,76 @@ export default function SettingsTerminal({
         return opts;
     })();
 
+    const freePoolModels = Array.isArray(freePool?.models) ? freePool.models : [];
+    const freePoolReadyCount = Number(freePool?.readyCount ?? 0);
+    const freePoolTotalCount = Number(freePool?.totalCount ?? freePoolModels.length);
+    const oobProviders = [
+        {
+            id: 'free-pool',
+            label: 'MIKA Free OOB Pool (MIKA Usage)',
+            statusLabel: `${freePoolReadyCount}/${freePoolTotalCount} READY`,
+            defaultModel: '',
+            models: [],
+        },
+        ...providers.filter((p) => p && p.id !== 'free-pool' && p.id !== 'mock' && p.id !== 'layla-phone'),
+    ];
+    const buildOobModelOptions = (provId, currentModel = '', baseUrl = '') => {
+        const cleanProv = String(provId || 'free-pool').trim().toLowerCase();
+        if (cleanProv === 'free-pool') {
+            const formatted = freePoolModels.map((m, idx) => {
+                const value = String(m?.key || m?.id || m || '').trim();
+                if (!value) return null;
+                const modelId = String(m?.id || value).trim();
+                const shortProv = m?.provider === 'opencode-go'
+                    ? 'GO'
+                    : (m?.provider === 'opencode-zen' ? 'ZEN' : (m?.provider === 'commandcode' ? 'GOAT' : String(m?.provider || '').toUpperCase()));
+                const status = m?.inCooldown
+                    ? `CD ${Math.max(1, Math.ceil((Number(m.cooldownRemainingSec) || 60) / 60))}m`
+                    : 'OK';
+                return {
+                    value,
+                    label: `#${idx + 1} ${modelId}${shortProv ? ` [${shortProv} · ${status}]` : ''}`,
+                };
+            }).filter(Boolean);
+            const knownVals = new Set(formatted.map((o) => o.value));
+            const extra = currentModel && !knownVals.has(currentModel)
+                ? [{ value: currentModel, label: `${currentModel} [SAVED]` }]
+                : [];
+            return [
+                { value: '', label: 'Auto (Best Ready from MIKA Usage)' },
+                ...extra,
+                ...formatted,
+            ];
+        }
+        const provObj = providers.find((p) => p.id === cleanProv);
+        const cached = modelsCache?.[cleanProv]?.ids
+            || modelsCache?.[`${cleanProv}:${baseUrl || ''}`]?.ids
+            || [];
+        const providerModels = Array.isArray(provObj?.models) ? provObj.models : [];
+        const list = Array.from(new Set([currentModel, provObj?.defaultModel, ...providerModels, ...cached].filter(Boolean)));
+        return [
+            { value: '', label: provObj?.defaultModel ? `Provider Default (${provObj.defaultModel})` : 'Provider Default' },
+            ...list.map((id) => ({ value: id, label: id })),
+        ];
+    };
+    const oobMainProvider = settings.oobMainProvider || 'free-pool';
+    const oobMainModel = settings.oobMainModel || '';
+    const oobMainBaseUrl = settings.oobMainBaseUrl || '';
+    const oobFallbackEnabled = settings.oobFallbackEnabled !== undefined
+        ? Boolean(settings.oobFallbackEnabled)
+        : (settings.oobPaidFallbackEnabled !== false);
+    const oobFallbackProvider = settings.oobFallbackProvider || 'opencode-go';
+    const oobFallbackModel = settings.oobFallbackModel ?? settings.oobPaidFallbackModel ?? '';
+    const oobFallbackBaseUrl = settings.oobFallbackBaseUrl || '';
+    const formatOobRouteLabel = (provId, modelId) => {
+        if (provId === 'free-pool') {
+            if (!modelId) return 'FREE OOB (Auto)';
+            const short = modelId.includes(':') ? modelId.slice(modelId.indexOf(':') + 1) : modelId;
+            return `FREE OOB (${short})`;
+        }
+        return `${provId} (${modelId || 'default'})`;
+    };
+
     const imgSettings = settings.imageSettings || {};
     const activeModelKey = imgSettings.selectedModel || 'auto';
     const currentPromptStyle = resolvePromptingStyle(imgSettings);
@@ -650,6 +720,173 @@ export default function SettingsTerminal({
                             </>
                         )}
 
+                        {caps.hasFreeOobPool && (
+                            <>
+                                <div className="gc-settings-section-title">&gt; OOB_ROUTING_&_MIKA_FREE_POOL (DEN)</div>
+                                <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                        <div className="gc-mono" style={{ fontSize: 10.5, minWidth: 0 }}>
+                                            <span style={{ color: freePoolReadyCount > 0 ? 'var(--gc-primary)' : '#FFB000', fontWeight: 800 }}>
+                                                MIKA FREE OOB: {freePoolReadyCount}/{freePoolTotalCount} READY
+                                            </span>
+                                            {freePool?.activeModel && (
+                                                <span style={{ color: 'var(--gc-text-dim)', marginLeft: 6 }}>
+                                                    · {freePool.activeModel}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className="gc-btn"
+                                            style={{ fontSize: 9.5, padding: '4px 8px', flexShrink: 0 }}
+                                            onClick={() => host.auditFreePool?.()}
+                                        >
+                                            <RefreshIcon size={11} /> AUDIT
+                                        </button>
+                                    </div>
+
+                                    <div
+                                        className="gc-mono"
+                                        style={{
+                                            fontSize: 9.5,
+                                            color: 'var(--gc-text-dim)',
+                                            lineHeight: 1.4,
+                                        }}
+                                    >
+                                        Camera Desk, scene building, memory extraction, location checks &amp; compaction use this lane. M.E.O.W. schedules &amp; chat always use your Active Profile above.
+                                    </div>
+
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                                        <div className="gc-micro-label">MAIN OOB PROVIDER</div>
+                                        <CyberDropdown
+                                            value={oobMainProvider}
+                                            options={oobProviders.map((p) => ({
+                                                value: p.id,
+                                                label: p.statusLabel ? `${p.label || p.id} [${p.statusLabel}]` : (p.label || p.id),
+                                            }))}
+                                            onChange={(prov) => {
+                                                const nextProv = oobProviders.find((p) => p.id === prov);
+                                                const nextModel = prov === 'free-pool'
+                                                    ? ''
+                                                    : (nextProv?.defaultModel || (Array.isArray(nextProv?.models) ? nextProv.models[0] : '') || '');
+                                                setPatch({ oobMainProvider: prov, oobMainModel: nextModel });
+                                            }}
+                                        />
+                                        <div className="gc-micro-label">
+                                            {oobMainProvider === 'free-pool' ? 'PREFERRED FREE MODEL (OPTIONAL)' : 'MAIN OOB MODEL'}
+                                        </div>
+                                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                <CyberDropdown
+                                                    value={oobMainModel}
+                                                    options={buildOobModelOptions(oobMainProvider, oobMainModel, oobMainBaseUrl)}
+                                                    placeholder={oobMainProvider === 'free-pool' ? 'Auto (Best Ready from MIKA Usage)' : 'Select or refresh model...'}
+                                                    onChange={(m) => setPatch({ oobMainModel: m })}
+                                                />
+                                            </div>
+                                            <button
+                                                type="button"
+                                                className="gc-btn"
+                                                title={oobMainProvider === 'free-pool' ? 'Audit Free OOB Pool' : 'Refresh Provider Models'}
+                                                onClick={() => (oobMainProvider === 'free-pool'
+                                                    ? host.auditFreePool?.()
+                                                    : host.refreshModels?.(oobMainProvider, oobMainBaseUrl))}
+                                            >
+                                                <RefreshIcon size={12} />
+                                            </button>
+                                        </div>
+                                        {(oobMainProvider === 'local' || oobMainProvider === 'custom') && (
+                                            <input
+                                                className="gc-input"
+                                                placeholder="http://127.0.0.1:11434/v1"
+                                                value={oobMainBaseUrl}
+                                                onChange={(e) => setPatch({ oobMainBaseUrl: e.target.value })}
+                                            />
+                                        )}
+                                    </div>
+
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                                        <ToggleRow
+                                            label="Enable OOB Fallback Lane"
+                                            desc="Used automatically if Main OOB fails, times out, or hits 429."
+                                            checked={oobFallbackEnabled}
+                                            onChange={(v) => setPatch({ oobFallbackEnabled: v, oobPaidFallbackEnabled: v })}
+                                        />
+                                        {oobFallbackEnabled && (
+                                            <>
+                                                <div className="gc-micro-label">FALLBACK OOB PROVIDER</div>
+                                                <CyberDropdown
+                                                    value={oobFallbackProvider}
+                                                    options={oobProviders.map((p) => ({
+                                                        value: p.id,
+                                                        label: p.statusLabel ? `${p.label || p.id} [${p.statusLabel}]` : (p.label || p.id),
+                                                    }))}
+                                                    onChange={(prov) => {
+                                                        const nextProv = oobProviders.find((p) => p.id === prov);
+                                                        const nextModel = prov === 'free-pool'
+                                                            ? ''
+                                                            : (nextProv?.defaultModel || (Array.isArray(nextProv?.models) ? nextProv.models[0] : '') || '');
+                                                        setPatch({
+                                                            oobFallbackProvider: prov,
+                                                            oobFallbackModel: nextModel,
+                                                            oobPaidFallbackModel: nextModel,
+                                                        });
+                                                    }}
+                                                />
+                                                <div className="gc-micro-label">
+                                                    {oobFallbackProvider === 'free-pool' ? 'PREFERRED FREE MODEL (OPTIONAL)' : 'FALLBACK OOB MODEL'}
+                                                </div>
+                                                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                        <CyberDropdown
+                                                            value={oobFallbackModel}
+                                                            options={buildOobModelOptions(oobFallbackProvider, oobFallbackModel, oobFallbackBaseUrl)}
+                                                            placeholder={oobFallbackProvider === 'free-pool' ? 'Auto (Best Ready from MIKA Usage)' : 'Select or refresh model...'}
+                                                            onChange={(m) => setPatch({ oobFallbackModel: m, oobPaidFallbackModel: m })}
+                                                        />
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className="gc-btn"
+                                                        title={oobFallbackProvider === 'free-pool' ? 'Audit Free OOB Pool' : 'Refresh Provider Models'}
+                                                        onClick={() => (oobFallbackProvider === 'free-pool'
+                                                            ? host.auditFreePool?.()
+                                                            : host.refreshModels?.(oobFallbackProvider, oobFallbackBaseUrl))}
+                                                    >
+                                                        <RefreshIcon size={12} />
+                                                    </button>
+                                                </div>
+                                                {(oobFallbackProvider === 'local' || oobFallbackProvider === 'custom') && (
+                                                    <input
+                                                        className="gc-input"
+                                                        placeholder="http://127.0.0.1:11434/v1"
+                                                        value={oobFallbackBaseUrl}
+                                                        onChange={(e) => setPatch({ oobFallbackBaseUrl: e.target.value })}
+                                                    />
+                                                )}
+                                            </>
+                                        )}
+                                    </div>
+
+                                    <div
+                                        className="gc-mono"
+                                        style={{
+                                            fontSize: 9.5,
+                                            padding: '5px 8px',
+                                            borderRadius: 4,
+                                            color: 'var(--gc-primary)',
+                                            border: '1px solid rgba(var(--gc-primary-rgb), 0.3)',
+                                            background: 'rgba(var(--gc-primary-rgb), 0.06)',
+                                            overflowWrap: 'anywhere',
+                                        }}
+                                    >
+                                        ROUTE: {formatOobRouteLabel(oobMainProvider, oobMainModel)}
+                                        {oobFallbackEnabled ? ` → ${formatOobRouteLabel(oobFallbackProvider, oobFallbackModel)}` : ' (no fallback)'}
+                                    </div>
+                                </div>
+                            </>
+                        )}
+
                         {caps.hasKvAudit && (
                             <>
                                 <div className="gc-settings-section-title">&gt; SMART_KV_CACHE_AUDIT (DEN)</div>
@@ -657,13 +894,6 @@ export default function SettingsTerminal({
                                     <div>ANCHORED START: {kvAudit?.anchoredStart ?? 0} · COMPACTED: {kvAudit?.compactedMessages ?? 0} msgs</div>
                                     <div>PREFIX: ~{kvAudit?.prefixTokens ?? 0}t · TAIL: ~{kvAudit?.tailTokens ?? 0}t · TOTAL: ~{kvAudit?.totalTokens ?? 0}t</div>
                                     <div style={{ color: 'var(--gc-primary)' }}>NEXT COMPACTION IN: {kvAudit?.messagesUntilCompact ?? '--'} msgs</div>
-                                    {caps.hasFreeOobPool && (
-                                        <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                                            FREE OOB POOL: {freePool?.healthyCount ?? 0} healthy
-                                            <ToggleRow label="OOB Paid Fallback" desc="Fall back to efficient paid model if Free OOB pool is exhausted." checked={settings.oobPaidFallbackEnabled !== false} onChange={(v) => setPatch({ oobPaidFallbackEnabled: v })} />
-                                            <input className="gc-input" placeholder="Paid fallback model id..." value={settings.oobPaidFallbackModel || ''} onChange={(e) => setPatch({ oobPaidFallbackModel: e.target.value })} />
-                                        </div>
-                                    )}
                                 </div>
                             </>
                         )}

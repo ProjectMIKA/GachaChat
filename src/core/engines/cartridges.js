@@ -350,6 +350,13 @@ export function createDefaultSettings(overrides = {}) {
         journalRecallEnabled: true,
         sharedMemoryEnabled: true,
         denSoulDir: '~/Documents/MIKA_Soul',
+        oobMainProvider: 'free-pool',
+        oobMainModel: '',
+        oobMainBaseUrl: '',
+        oobFallbackEnabled: true,
+        oobFallbackProvider: 'opencode-go',
+        oobFallbackModel: '',
+        oobFallbackBaseUrl: '',
         oobPaidFallbackEnabled: true,
         oobPaidFallbackModel: '',
 
