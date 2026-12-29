@@ -163,3 +163,19 @@ export const RomChipIcon = ({ size = 15 }) => (
 export const UploadIcon = ({ size = 13 }) => (
     <svg {...base(size)}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
 );
+
+export const QrIcon = ({ size = 14 }) => (
+    <svg {...base(size)}>
+        <rect x="3" y="3" width="7" height="7" />
+        <rect x="14" y="3" width="7" height="7" />
+        <rect x="3" y="14" width="7" height="7" />
+        <path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2M20 14v2" />
+    </svg>
+);
+
+export const CameraIcon = ({ size = 14 }) => (
+    <svg {...base(size)}>
+        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+        <circle cx="12" cy="13" r="4" />
+    </svg>
+);

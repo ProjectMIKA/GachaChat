@@ -79,6 +79,114 @@ export function buildBridgeWsUrl(hostInput = '', port = 8794, pairingCode = '') 
     }
 }
 
+export function extractHostFromWsUrl(wsUrl = '') {
+    const raw = String(wsUrl || '').trim();
+    if (!raw) return '';
+    try {
+        const u = new URL(/^wss?:\/\//i.test(raw) ? raw : `ws://${raw}`);
+        return u.hostname || '';
+    } catch {
+        return raw.replace(/^wss?:\/\//i, '').split(/[/:?#]/)[0] || '';
+    }
+}
+
+export function classifyBridgeEndpoints(lanUrls = []) {
+    const tailscale = [];
+    const lan = [];
+    for (const rawUrl of Array.isArray(lanUrls) ? lanUrls : []) {
+        const url = String(rawUrl || '').trim();
+        if (!url) continue;
+        let host = '';
+        let port = 8794;
+        try {
+            const u = new URL(/^wss?:\/\//i.test(url) ? url : `ws://${url}`);
+            host = u.hostname;
+            port = Number(u.port) || 8794;
+        } catch {
+            continue;
+        }
+        const entry = { url, host, port, isTailscale: isTailscaleIp(host) };
+        if (entry.isTailscale) tailscale.push(entry);
+        else lan.push(entry);
+    }
+    return { tailscale, lan, all: [...tailscale, ...lan] };
+}
+
+export function buildPairingUri({ host = '', port = 8794, code = '', altHosts = [], name = '' } = {}) {
+    const cleanHost = extractHostFromWsUrl(host) || String(host || '').trim();
+    const token = normalizePairingCode(code);
+    if (!cleanHost || !token) return null;
+    const safePort = Math.max(1, Math.min(65535, Math.floor(Number(port) || 8794)));
+    const u = new URL('gachachat://pair');
+    u.searchParams.set('host', cleanHost);
+    u.searchParams.set('port', String(safePort));
+    u.searchParams.set('code', token);
+    const alts = (Array.isArray(altHosts) ? altHosts : [])
+        .map((h) => extractHostFromWsUrl(h) || String(h || '').trim())
+        .filter((h) => h && h !== cleanHost);
+    if (alts.length > 0) u.searchParams.set('alt', [...new Set(alts)].join(','));
+    if (name) u.searchParams.set('name', String(name).trim().slice(0, 48));
+    return u.toString();
+}
+
+export function parsePairingUri(raw = '') {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+
+    // 1. JSON payload fallback
+    if (text.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(text);
+            const code = normalizePairingCode(parsed.code || parsed.pairingCode || parsed.token || '');
+            const host = extractHostFromWsUrl(parsed.host || parsed.url || '');
+            if (!host || !code) return null;
+            return {
+                host,
+                port: Math.max(1, Math.min(65535, Math.floor(Number(parsed.port) || 8794))),
+                pairingCode: code,
+                altHosts: Array.isArray(parsed.altHosts) ? parsed.altHosts.map(String).filter(Boolean) : [],
+                name: String(parsed.name || '').trim(),
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    // 2. gachachat://pair?... | den://pair?... | ws(s)://host:port/?token=DEN-...
+    try {
+        const u = new URL(text);
+        const proto = u.protocol.toLowerCase();
+        if (proto === 'gachachat:' || proto === 'den:') {
+            const host = extractHostFromWsUrl(u.searchParams.get('host') || '');
+            const code = normalizePairingCode(u.searchParams.get('code') || u.searchParams.get('token') || '');
+            if (!host || !code) return null;
+            const port = Math.max(1, Math.min(65535, Math.floor(Number(u.searchParams.get('port')) || 8794)));
+            const altRaw = u.searchParams.get('alt') || '';
+            return {
+                host,
+                port,
+                pairingCode: code,
+                altHosts: altRaw ? altRaw.split(',').map((s) => s.trim()).filter(Boolean) : [],
+                name: String(u.searchParams.get('name') || '').trim(),
+            };
+        }
+        if (proto === 'ws:' || proto === 'wss:') {
+            const code = normalizePairingCode(u.searchParams.get('token') || u.searchParams.get('code') || '');
+            if (!u.hostname || !code) return null;
+            return {
+                host: u.hostname,
+                port: Math.max(1, Math.min(65535, Math.floor(Number(u.port) || 8794))),
+                pairingCode: code,
+                altHosts: [],
+                name: '',
+            };
+        }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
 export function mergeRecordsByUpdatedAt(localList = [], remoteList = []) {
     const map = new Map();
     for (const item of [...localList, ...remoteList]) {

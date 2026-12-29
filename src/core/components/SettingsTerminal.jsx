@@ -24,9 +24,14 @@ import {
     getPerchanceStylePreset,
 } from '../engines/perchanceRelay.js';
 import { parsePresetPayload } from '../engines/presetEngine.js';
-import { isTailscaleIp } from '../engines/bridgeProtocol.js';
-import { BackIcon, BridgeBoltIcon, RefreshIcon, RomChipIcon, TrashIcon, UploadIcon } from './Icons.jsx';
+import {
+    buildPairingUri,
+    classifyBridgeEndpoints,
+} from '../engines/bridgeProtocol.js';
+import { BackIcon, BridgeBoltIcon, QrIcon, RefreshIcon, RomChipIcon, TrashIcon, UploadIcon } from './Icons.jsx';
 import CyberDropdown from './CyberDropdown.jsx';
+import QrCodeSvg from './QrCodeSvg.jsx';
+import QrScannerModal from './QrScannerModal.jsx';
 
 function ToggleRow({ label, desc, checked, onChange }) {
     return (
@@ -65,7 +70,21 @@ export default function SettingsTerminal({
     const [customPresetName, setCustomPresetName] = useState('');
     const [bannedInput, setBannedInput] = useState((settings.imageSettings?.bannedTags || []).join(', '));
     const [presetList, setPresetList] = useState([]);
+    const [showQrScanner, setShowQrScanner] = useState(false);
+    const [qrRouteMode, setQrRouteMode] = useState('auto');
+    const [portDraft, setPortDraft] = useState(String(bridgeStatus?.port || settings.bridgeSettings?.port || 8794));
     const presetFileRef = useRef(null);
+
+    const copyToClipboard = async (text, label) => {
+        try {
+            if (navigator?.clipboard?.writeText) {
+                await navigator.clipboard.writeText(String(text || ''));
+                onToast?.(`Copied ${label}!`);
+                return;
+            }
+        } catch { /* fallback */ }
+        onToast?.(`${label}: ${String(text || '').slice(0, 64)}`);
+    };
 
     const setPatch = (patch) => host.updateSettings?.(patch);
     const setImg = (patch) => setPatch({ imageSettings: { ...(settings.imageSettings || {}), ...patch } });
@@ -729,83 +748,189 @@ export default function SettingsTerminal({
                 )}
 
                 {/* ─── TAB 6: SYNC & BRIDGE ─── */}
-                {activeTab === 'SYNC' && (
-                    <>
-                        <div className="gc-settings-section-title">&gt; LAN_BRIDGE // {caps.hasBridgeServer ? 'DEN SERVER' : 'PHONE CLIENT'}</div>
-                        <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            <div className="gc-mono" style={{ fontSize: 11, color: bridgeStatus?.connected ? 'var(--gc-primary)' : 'var(--gc-text-dim)' }}>
-                                STATUS: {bridgeStatus?.connected ? `● CONNECTED${bridgeStatus?.deviceName ? ` (${bridgeStatus.deviceName})` : ''}` : '○ STANDBY'}
-                            </div>
-                            {caps.hasBridgeClient && (
-                                <>
-                                    <input className="gc-input" placeholder="Laptop LAN or Tailscale IP (e.g. 100.x.x.x / 192.168.x.x)" value={settings.bridgeSettings?.host || ''} onChange={(e) => setBridge({ host: e.target.value })} />
-                                    <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
-                                        Tip: On work/guest Wi-Fi, connect both devices to Tailscale and use your laptop&apos;s 100.x.x.x IP or MagicDNS name.
-                                    </div>
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 6 }}>
-                                        <input className="gc-input" type="number" placeholder="Port" value={settings.bridgeSettings?.port || 8794} onChange={(e) => setBridge({ port: Number(e.target.value) })} />
-                                        <input className="gc-input" placeholder="DEN-XXXX-XXXX" value={settings.bridgeSettings?.pairingCode || ''} onChange={(e) => setBridge({ pairingCode: e.target.value.toUpperCase() })} />
-                                    </div>
-                                    <ToggleRow label="Expose Phone GPU (Image Gen)" checked={settings.bridgeSettings?.exposeGpu !== false} onChange={(v) => setBridge({ exposeGpu: v })} />
-                                    <ToggleRow label="Expose Phone Local LLM" checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
-                                    <div style={{ display: 'flex', gap: 6 }}>
-                                        <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.bridgeAction?.(bridgeStatus?.connected ? 'disconnect' : 'connect')}>
-                                            <BridgeBoltIcon size={12} /> {bridgeStatus?.connected ? 'DISCONNECT' : 'CONNECT'}
-                                        </button>
-                                        {onOpenBridgeDeck && (
-                                            <button type="button" className="gc-btn gc-btn-secondary" onClick={onOpenBridgeDeck}>
-                                                BRIDGE DECK
-                                            </button>
-                                        )}
-                                    </div>
-                                </>
-                            )}
-                            {caps.hasBridgeServer && (
-                                <>
-                                    <ToggleRow label="Enable LAN Bridge Server" checked={settings.bridgeSettings?.enabled !== false} onChange={(v) => host.bridgeAction?.('toggle', { enabled: v })} />
-                                    <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-primary)' }}>
-                                        PAIRING CODE: {bridgeStatus?.pairingCode || settings.bridgeSettings?.pairingCode || '(generating...)'}
-                                    </div>
-                                    {Array.isArray(bridgeStatus?.lanUrls) && bridgeStatus.lanUrls.length > 0 && (
-                                        <div className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
-                                            {bridgeStatus.lanUrls.map((url) => {
-                                                const ts = isTailscaleIp(url);
-                                                return (
-                                                    <div key={url} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                                        <span style={{ color: ts ? '#00E5FF' : 'var(--gc-primary)', fontWeight: 800 }}>
-                                                            {ts ? '[TAILSCALE]' : '[LAN]'}
-                                                        </span>
-                                                        <span>{url}</span>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-                                    <div style={{ display: 'flex', gap: 6 }}>
-                                        <button type="button" className="gc-btn" onClick={() => host.bridgeAction?.('rotateCode')}>ROTATE CODE</button>
-                                        <button type="button" className="gc-btn gc-btn-secondary" onClick={() => host.bridgeAction?.('syncNow')}>SYNC NOW</button>
-                                    </div>
-                                </>
-                            )}
-                        </div>
+                {activeTab === 'SYNC' && (() => {
+                    const endpoints = classifyBridgeEndpoints(bridgeStatus?.lanUrls || []);
+                    const hasTs = endpoints.tailscale.length > 0;
+                    const hasLan = endpoints.lan.length > 0;
+                    const activeRoute = qrRouteMode === 'lan'
+                        ? (hasLan ? 'lan' : 'tailscale')
+                        : (qrRouteMode === 'tailscale' ? (hasTs ? 'tailscale' : 'lan') : (hasTs ? 'tailscale' : 'lan'));
+                    const primaryEp = activeRoute === 'tailscale' ? endpoints.tailscale[0] : endpoints.lan[0];
+                    const serverPort = Number(bridgeStatus?.port || settings.bridgeSettings?.port || 8794);
+                    const serverCode = bridgeStatus?.pairingCode || settings.bridgeSettings?.pairingCode || '';
+                    const altHosts = endpoints.all.map((e) => e.host).filter((h) => h && h !== primaryEp?.host);
+                    const pairingUri = primaryEp && serverCode
+                        ? buildPairingUri({ host: primaryEp.host, port: primaryEp.port || serverPort, code: serverCode, altHosts, name: 'VS Code Den' })
+                        : '';
+                    const statusLabel = bridgeStatus?.connected
+                        ? `● CONNECTED${bridgeStatus?.deviceName ? ` (${bridgeStatus.deviceName})` : ''}`
+                        : (bridgeStatus?.listening ? `● LISTENING ON :${serverPort}` : '○ STANDBY');
 
-                        <div className="gc-settings-section-title">&gt; OFF_WI-FI_SOUL_CLOUD_SYNC</div>
-                        <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            <div className="gc-mono" style={{ fontSize: 10, color: 'var(--gc-text-dim)' }}>
-                                Syncs character soul data ONLY (never bloated chat media). E2E AES-256-GCM encrypted.
+                    return (
+                        <>
+                            <div className="gc-settings-section-title">&gt; {caps.hasBridgeServer ? 'DEN_BRIDGE_SERVER' : 'GACHACHAT_BRIDGE_CLIENT'}</div>
+                            <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                <div className="gc-mono" style={{ fontSize: 11, fontWeight: 700, color: bridgeStatus?.connected || bridgeStatus?.listening ? 'var(--gc-primary)' : 'var(--gc-text-dim)' }}>
+                                    STATUS: {statusLabel}
+                                </div>
+                                {bridgeStatus?.error && (
+                                    <div className="gc-mono" style={{ fontSize: 10, color: '#FF5577' }}>
+                                        ERROR: {bridgeStatus.error}
+                                    </div>
+                                )}
+
+                                {caps.hasBridgeClient && (
+                                    <>
+                                        <button type="button" className="gc-btn" style={{ width: '100%', padding: '10px 12px', fontSize: 12 }} onClick={() => setShowQrScanner(true)}>
+                                            <QrIcon size={14} /> SCAN DEN QR CODE
+                                        </button>
+                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', textAlign: 'center', lineHeight: 1.4 }}>
+                                            Scan the QR in VS Code Den → SYNC &amp; BRIDGE to auto-fill Host, Port &amp; Pairing Code.
+                                        </div>
+                                        <input className="gc-input" placeholder="Laptop LAN or Tailscale IP (e.g. 100.x.x.x / 192.168.x.x)" value={settings.bridgeSettings?.host || ''} onChange={(e) => setBridge({ host: e.target.value })} />
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 6 }}>
+                                            <input className="gc-input" type="number" placeholder="Port" value={settings.bridgeSettings?.port || 8794} onChange={(e) => setBridge({ port: Number(e.target.value) })} />
+                                            <input className="gc-input" placeholder="DEN-XXXX-XXXX" value={settings.bridgeSettings?.pairingCode || ''} onChange={(e) => setBridge({ pairingCode: e.target.value.toUpperCase() })} />
+                                        </div>
+                                        <ToggleRow label="Expose Phone GPU (Image Gen)" checked={settings.bridgeSettings?.exposeGpu !== false} onChange={(v) => setBridge({ exposeGpu: v })} />
+                                        <ToggleRow label="Expose Phone Local LLM" checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
+                                        <div style={{ display: 'flex', gap: 6 }}>
+                                            <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.bridgeAction?.(bridgeStatus?.connected ? 'disconnect' : 'connect')}>
+                                                <BridgeBoltIcon size={12} /> {bridgeStatus?.connected ? 'DISCONNECT' : 'CONNECT'}
+                                            </button>
+                                            {onOpenBridgeDeck && (
+                                                <button type="button" className="gc-btn gc-btn-secondary" onClick={onOpenBridgeDeck}>
+                                                    BRIDGE DECK
+                                                </button>
+                                            )}
+                                        </div>
+                                    </>
+                                )}
+
+                                {caps.hasBridgeServer && (
+                                    <>
+                                        <ToggleRow label="Enable Bridge Server" desc="Listens on 0.0.0.0 for both Home LAN and Tailscale." checked={bridgeStatus?.listening || bridgeStatus?.enabled || settings.bridgeSettings?.enabled !== false} onChange={(v) => host.bridgeAction?.('toggle', { enabled: v })} />
+
+                                        {/* Instant QR Code Pairing */}
+                                        {pairingUri ? (
+                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '10px 8px', borderRadius: 10, border: '1px solid rgba(var(--gc-primary-rgb), 0.3)', background: 'rgba(var(--gc-primary-rgb), 0.04)' }}>
+                                                <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-primary)', letterSpacing: '0.1em' }}>
+                                                    &gt; SCAN_WITH_GACHACHAT
+                                                </div>
+                                                {hasTs && hasLan && (
+                                                    <div style={{ display: 'flex', gap: 6 }}>
+                                                        <button type="button" className={`gc-tab-pill ${activeRoute === 'tailscale' ? 'active' : ''}`} style={{ padding: '4px 10px', fontSize: 9.5 }} onClick={() => setQrRouteMode('tailscale')}>
+                                                            TAILSCALE (GUEST WI-FI)
+                                                        </button>
+                                                        <button type="button" className={`gc-tab-pill ${activeRoute === 'lan' ? 'active' : ''}`} style={{ padding: '4px 10px', fontSize: 9.5 }} onClick={() => setQrRouteMode('lan')}>
+                                                            HOME LAN
+                                                        </button>
+                                                    </div>
+                                                )}
+                                                <QrCodeSvg value={pairingUri} size={172} />
+                                                <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
+                                                    {activeRoute === 'tailscale' ? '[TAILSCALE]' : '[LAN]'} {primaryEp.host}:{primaryEp.port || serverPort}
+                                                </div>
+                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ width: '100%' }} onClick={() => copyToClipboard(pairingUri, 'Pairing Link')}>
+                                                    COPY PAIRING LINK
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <div className="gc-mono" style={{ fontSize: 10, color: '#FFB000', padding: 8, border: '1px dashed rgba(255,176,0,0.4)', borderRadius: 8 }}>
+                                                Enable the bridge server above to generate your pairing QR code.
+                                            </div>
+                                        )}
+
+                                        {/* Rich Manual Setup Info */}
+                                        <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                            <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-primary)', letterSpacing: '0.1em' }}>
+                                                &gt; MANUAL_SETUP_INFO
+                                            </div>
+
+                                            {endpoints.tailscale.map((ep) => (
+                                                <div key={ep.url} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10 }} className="gc-mono">
+                                                    <div style={{ minWidth: 0 }}>
+                                                        <span style={{ color: '#00E5FF', fontWeight: 800, marginRight: 6 }}>[TAILSCALE]</span>
+                                                        <span style={{ color: 'var(--gc-text)' }}>{ep.host}</span>
+                                                        <div style={{ fontSize: 9, color: 'var(--gc-text-dim)' }}>Use on work / guest Wi-Fi (both devices on Tailscale)</div>
+                                                    </div>
+                                                    <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '3px 7px', fontSize: 9 }} onClick={() => copyToClipboard(ep.host, 'Tailscale IP')}>COPY</button>
+                                                </div>
+                                            ))}
+
+                                            {endpoints.lan.map((ep) => (
+                                                <div key={ep.url} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10 }} className="gc-mono">
+                                                    <div style={{ minWidth: 0 }}>
+                                                        <span style={{ color: 'var(--gc-primary)', fontWeight: 800, marginRight: 6 }}>[LAN]</span>
+                                                        <span style={{ color: 'var(--gc-text)' }}>{ep.host}</span>
+                                                        <div style={{ fontSize: 9, color: 'var(--gc-text-dim)' }}>Use when phone &amp; laptop share home Wi-Fi</div>
+                                                    </div>
+                                                    <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '3px 7px', fontSize: 9 }} onClick={() => copyToClipboard(ep.host, 'LAN IP')}>COPY</button>
+                                                </div>
+                                            ))}
+
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                <span className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', width: 42 }}>PORT:</span>
+                                                <input className="gc-input" type="number" style={{ flex: 1 }} value={portDraft} onChange={(e) => setPortDraft(e.target.value)} />
+                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '5px 8px', fontSize: 9.5 }} onClick={() => host.bridgeAction?.('setPort', { port: Number(portDraft) || 8794 })}>SET</button>
+                                            </div>
+
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10.5 }} className="gc-mono">
+                                                <span style={{ color: 'var(--gc-primary)', fontWeight: 800 }}>CODE: {serverCode || '(generating...)'}</span>
+                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '3px 7px', fontSize: 9 }} onClick={() => copyToClipboard(serverCode, 'Pairing Code')}>COPY</button>
+                                            </div>
+
+                                            <div style={{ display: 'flex', gap: 6 }}>
+                                                <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.bridgeAction?.('rotateCode')}>ROTATE CODE</button>
+                                                <button type="button" className="gc-btn gc-btn-secondary" style={{ flex: 1 }} onClick={() => host.bridgeAction?.('syncNow')}>SYNC NOW</button>
+                                            </div>
+
+                                            <div className="gc-mono" style={{ fontSize: 9.2, color: 'var(--gc-text-dim)', lineHeight: 1.5, marginTop: 4, padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.28)', border: '1px solid rgba(255,255,255,0.06)' }}>
+                                                <div style={{ color: 'var(--gc-primary)', fontWeight: 700, marginBottom: 3 }}>QUICK MANUAL SETUP:</div>
+                                                <div>1. On GachaChat, open Settings → SYNC &amp; BRIDGE.</div>
+                                                <div>2. Tap SCAN DEN QR (or enter Host, Port {serverPort}, and Code above).</div>
+                                                <div>3. If Layla blocks the socket, add the IP (or *) in Layla Settings → Mini-app Settings → Allowed URLs.</div>
+                                                <div>4. On Linux/ufw with Tailscale: allow port {serverPort}/tcp on tailscale0.</div>
+                                            </div>
+                                        </div>
+                                    </>
+                                )}
                             </div>
-                            <input className="gc-input" placeholder="SOUL-XXXX-XXXX" value={settings.cloudSync?.syncCode || ''} onChange={(e) => setCloud({ syncCode: e.target.value })} />
-                            <div style={{ display: 'flex', gap: 6 }}>
-                                <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.cloudSyncAction?.('push')}>PUSH SOUL</button>
-                                <button type="button" className="gc-btn gc-btn-secondary" style={{ flex: 1 }} onClick={() => host.cloudSyncAction?.('pull')}>PULL SOUL</button>
+
+                            <div className="gc-settings-section-title">&gt; OFF_WI-FI_SOUL_CLOUD_SYNC</div>
+                            <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <div className="gc-mono" style={{ fontSize: 10, color: 'var(--gc-text-dim)' }}>
+                                    Syncs character soul data ONLY (never bloated chat media). E2E AES-256-GCM encrypted.
+                                </div>
+                                <input className="gc-input" placeholder="SOUL-XXXX-XXXX" value={settings.cloudSync?.syncCode || ''} onChange={(e) => setCloud({ syncCode: e.target.value })} />
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                    <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.cloudSyncAction?.('push')}>PUSH SOUL</button>
+                                    <button type="button" className="gc-btn gc-btn-secondary" style={{ flex: 1 }} onClick={() => host.cloudSyncAction?.('pull')}>PULL SOUL</button>
+                                </div>
+                                {cloudStatus?.message && (
+                                    <div className="gc-mono" style={{ fontSize: 10, color: 'var(--gc-primary)' }}>{cloudStatus.message}</div>
+                                )}
                             </div>
-                            {cloudStatus?.message && (
-                                <div className="gc-mono" style={{ fontSize: 10, color: 'var(--gc-primary)' }}>{cloudStatus.message}</div>
-                            )}
-                        </div>
-                    </>
-                )}
+                        </>
+                    );
+                })()}
             </div>
+
+            {showQrScanner && (
+                <QrScannerModal
+                    onClose={() => setShowQrScanner(false)}
+                    onPaired={(parsed) => {
+                        setShowQrScanner(false);
+                        setBridge({
+                            host: parsed.host,
+                            port: parsed.port,
+                            pairingCode: parsed.pairingCode,
+                        });
+                        onToast?.(`Paired with ${parsed.host}:${parsed.port}! Connecting...`);
+                        setTimeout(() => host.bridgeAction?.('connect'), 120);
+                    }}
+                />
+            )}
         </div>
     );
 }
