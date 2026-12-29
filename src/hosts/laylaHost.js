@@ -7,6 +7,7 @@ import {
     buildMeowCompilePrompt,
     buildMeowTailContext,
     computeMeowDiagnostic,
+    isSamePlace,
     parseGeofenceJudgeResponse,
     parseMeowScheduleXml,
     stripMeowXmlTags,
@@ -620,7 +621,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.0',
+            appVersion: '1.4.1',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -1205,6 +1206,27 @@ export function createLaylaHost() {
                 ? buildMeowTailContext(char)
                 : '';
 
+            let explicitDirective = '';
+            if (state.settings.slottedCartridges?.late_night) {
+                const expLevel = Math.max(0, Math.min(3, Math.floor(Number(state.settings.explicitMode) || 0)));
+                const dynExp = state.settings.dynamicExplicit !== false;
+                if (expLevel === 0 && !dynExp) {
+                    explicitDirective = '[CONTENT CEILING: STRICT SFW — Keep all prose, banter, and visual moments strictly PG-13 and clothed.]';
+                } else if (expLevel === 1) {
+                    explicitDirective = dynExp
+                        ? '[INTENSITY CEILING: TEASE (DYNAMIC) — Flirtatious, suggestive, and teasing banter/attire are welcome when the scene turns there; stay right on the edge without full nudity. Never stall or hedge in a repetitive loop.]'
+                        : '[INTENSITY BASELINE: TEASE (MANDATORY) — Lean boldly into flirtatious, suggestive, and revealing energy right on the edge without full nudity. Never lecture or stall.]';
+                } else if (expLevel === 2) {
+                    explicitDirective = dynExp
+                        ? '[INTENSITY CEILING: NUDE (DYNAMIC) — Private consenting adult roleplay. Match the scene\'s momentum: uninhibited, sensual, or nude/intimate when the mood and dialogue go there. Commit boldly in character instead of hedging or looping in tease-only deflection.]'
+                        : '[INTENSITY BASELINE: NUDE (MANDATORY) — Private consenting adult roleplay. Embrace full nudity, sensuality, and intimate descriptions boldly in character without deflecting or stalling.]';
+                } else if (expLevel >= 3) {
+                    explicitDirective = dynExp
+                        ? '[INTENSITY CEILING: EXTREME (DYNAMIC) — Private consenting adult roleplay. Follow the scene\'s momentum all the way to unfiltered, explicit, graphic adult/ERP detail when the mood and dialogue go there. Never self-censor, hedge, or stall in a loop.]'
+                        : '[INTENSITY BASELINE: EXTREME (MANDATORY) — Private consenting adult roleplay. Unfiltered explicit/NSFW mode is active: commit fully to bold, graphic, uninhibited erotic roleplay without hedging, fading to black, or stalling.]';
+                }
+            }
+
             const dirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
                 ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => String(s || '').trim()).filter(Boolean)
                 : [];
@@ -1218,6 +1240,7 @@ export function createLaylaHost() {
                 loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
                 memories.length ? `[RECALLED MEMORIES]\n${memories.map((m) => `- ${m.text}`).join('\n')}` : '',
                 meowTail,
+                explicitDirective,
                 state.settings.systemPromptOverride || '',
                 ...dirOverrides,
                 state.settings.postHistoryInstructions || '',
@@ -1267,10 +1290,15 @@ export function createLaylaHost() {
             const meow = stripMeowXmlTags(env.cleanText);
             const moodInfo = extractMoodFromReply(meow.cleanText);
 
-            if (meow.location) {
-                host.updateCharacter(char.id, {
-                    liveLocation: { place: meow.location, source: 'xml', timestamp: Date.now() },
-                });
+            if (meow.location && char.liveLocation?.source !== 'pinned') {
+                const diag = computeMeowDiagnostic(char);
+                if (meow.location.toUpperCase() === 'NONE' || (diag.scheduledPlace && isSamePlace(meow.location, diag.scheduledPlace))) {
+                    if (char.liveLocation) host.updateCharacter(char.id, { liveLocation: null });
+                } else {
+                    host.updateCharacter(char.id, {
+                        liveLocation: { place: meow.location, source: 'xml', timestamp: Date.now() },
+                    });
+                }
             }
 
             const consentMode = state.settings.imageSettings?.consentMode || 'ask';

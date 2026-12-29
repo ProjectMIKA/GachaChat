@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     buildGeofenceJudgePrompt,
+    buildMeowTailContext,
     computeMeowDiagnostic,
     extractCurrentLocationTag,
     parseMeowScheduleXml,
@@ -71,4 +72,13 @@ test('explicit XML/pinned live location DOES trigger deviation diagnostic', () =
         recentMessages: [{ role: 'user', content: 'Let us pitch the tent at the campsite!' }],
     });
     assert.ok(geoPrompt.includes('campsite'));
+});
+
+test('buildMeowTailContext enforces context-trumps-MEOW priority law', () => {
+    const routine = parseMeowScheduleXml(SAMPLE_XML);
+    const tail = buildMeowTailContext({ name: 'Raevi', meowRoutine: routine }, new Date('2026-12-28T23:30:00'));
+    assert.match(tail, /PRIORITY LAW:/);
+    assert.match(tail, /Scheduled Routine Baseline/);
+    assert.match(tail, /Tracked Location: Unconfirmed/);
+    assert.ok(!tail.includes('Adhering to schedule.'));
 });

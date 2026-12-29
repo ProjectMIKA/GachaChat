@@ -407,13 +407,14 @@ export function buildMeowTailContext(character, date = new Date(), nowMs = Date.
     if (!diag.hasRoutine && !diag.liveLocation) return '';
     return [
         '[M.E.O.W. LIVING CONTEXT]',
+        'PRIORITY LAW: Live conversation/roleplay context ALWAYS overrides M.E.O.W. routine, time block, and baseline attire.',
         `Time Block: ${diag.dayType} // ${diag.periodLabel}`,
         `Occupation: ${diag.occupation}`,
-        `Scheduled Routine: ${diag.expectedRoutine}`,
+        `Scheduled Routine Baseline (habits only, NOT your current location): ${diag.expectedRoutine}`,
         diag.deviationDetected && diag.liveLocation
             ? `Active Override Location: ${diag.liveLocation.place} (${diag.liveLocation.source})`
-            : 'Location Status: Adhering to schedule.',
-        `Current Attire: ${diag.wearing}`,
-        'Only emit <current_location>Place Name</current_location> if you physically move to a new place.',
+            : `Tracked Location: Unconfirmed (routine baseline: ${diag.scheduledPlace || 'schedule'} — follow the live scene if different)`,
+        `Baseline Outfit (fallback only — follow what the live scene describes wearing or removing): ${diag.wearing}`,
+        'LIVE TRACKING: At the end of every reply with a physical setting, append <current_location>1-3 word physical place of THIS scene</current_location> (the app tracks deviations or snaps back to schedule). Output <current_location>NONE</current_location> ONLY if there is no physical scene.',
     ].join('\n');
 }

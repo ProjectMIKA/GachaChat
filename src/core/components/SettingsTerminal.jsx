@@ -1711,7 +1711,7 @@ export default function SettingsTerminal({
                                             </button>
                                         ))}
                                     </div>
-                                    <ToggleRow label="Dynamic Intensity Scaling" checked={settings.dynamicExplicit !== false} onChange={(v) => setPatch({ dynamicExplicit: v })} />
+                                    <ToggleRow label="Dynamic Intensity Scaling" checked={settings.dynamicExplicit !== false} onChange={(v) => setPatch({ dynamicExplicit: v, imageSettings: { ...(settings.imageSettings || {}), dynamicExplicit: v } })} />
                                     <ToggleRow label="Strict Image Censor" checked={Boolean(settings.strictImageCensor)} onChange={(v) => setPatch({ strictImageCensor: v })} />
                                 </div>
                             </>
