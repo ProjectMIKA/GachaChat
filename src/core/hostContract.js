@@ -1,5 +1,5 @@
 // ✨ GACHACHAT HOST ADAPTER CONTRACT ✨
-// Shared UI (`src/core/**`) NEVER imports @layla-network/sdk or calls acquireVsCodeApi().
+// Shared UI (`src/core/**`) NEVER imports @layla-network/sdk or calls the VS Code webview API directly.
 // Both `laylaHost.js` (Layla mini-app) and `vscodeDenHost.js` (VS Code Den) implement this shape.
 
 export const DEFAULT_CAPABILITIES = Object.freeze({
