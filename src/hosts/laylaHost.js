@@ -1,5 +1,6 @@
 // ✨ GACHACHAT LAYLA HOST ADAPTER — @layla-network/sdk ^8.0.2 + Browser Fallback ✨
 // Also implements the LAN WebSocket Den Bridge Client (GPU + Local LLM RPC).
+import LaylaSDK from '@layla-network/sdk';
 import { createDefaultSettings, mergeSettings } from '../core/engines/cartridges.js';
 import {
     buildGeofenceJudgePrompt,
@@ -38,16 +39,17 @@ import { normalizeSoulSyncCode } from '../core/engines/cloudSoulSync.js';
 
 const STORAGE_KEY = 'gachachat_state_v1';
 
+function isInsideLaylaWebView() {
+    return typeof window !== 'undefined' && Boolean(window.ReactNativeWebView);
+}
+
 async function loadLaylaSdk() {
+    if (!isInsideLaylaWebView()) return null;
     try {
-        const mod = await import('@layla-network/sdk');
-        const sdk = mod.default || mod.Layla || mod.sdk || mod;
-        if (sdk && (sdk.inference || sdk.images || sdk.characters)) return sdk;
+        return new LaylaSDK();
     } catch {
-        // Browser preview mode
+        return null;
     }
-    if (typeof window !== 'undefined' && window.layla) return window.layla;
-    return null;
 }
 
 function makeId(prefix = 'id') {
@@ -174,14 +176,31 @@ export function createLaylaHost() {
         if (isOob && mainTurnActive) {
             throw new Error('OOB deferred: main chat turn holds mobile governor lock.');
         }
-        if (client?.inference?.chat) {
-            const res = await client.inference.chat({
-                messages,
-                maxTokens,
-                temperature,
-                onToken: onDelta ? (tok) => onDelta(tok) : undefined,
-            });
-            return typeof res === 'string' ? res : (res?.text || res?.content || '');
+        if (client) {
+            if (isOob && client.contextual?.sendOutOfBandMessage) {
+                const promptText = messages.map((m) => String(m?.content || '')).filter(Boolean).join('\n\n');
+                const reply = await client.contextual.sendOutOfBandMessage(promptText);
+                return typeof reply === 'string' ? reply : String(reply || '');
+            }
+            if (client.chat?.completions?.create) {
+                abortCtrl = new AbortController();
+                const stream = await client.chat.completions.create({
+                    messages,
+                    stream: true,
+                    max_tokens: maxTokens,
+                    temperature,
+                }, { signal: abortCtrl.signal });
+                let full = '';
+                for await (const chunk of stream) {
+                    if (abortCtrl.signal.aborted) break;
+                    const tok = chunk?.choices?.[0]?.delta?.content || '';
+                    if (tok) {
+                        full += tok;
+                        if (onDelta) onDelta(tok);
+                    }
+                }
+                return full;
+            }
         }
         // Clean local preview reply when outside Layla WebView
         const last = messages[messages.length - 1]?.content || '';
@@ -443,23 +462,45 @@ export function createLaylaHost() {
         },
         async importFromLaylaRoster() {
             const client = await ensureSdk();
-            if (!client?.characters?.getAll) {
+            if (!client?.characters?.list) {
                 addToast('Layla roster available only inside Layla app.');
                 return;
             }
-            const list = await client.characters.getAll();
+            const list = await client.characters.list();
             let count = 0;
             for (const raw of Array.isArray(list) ? list : []) {
-                if (state.characters.some((c) => c.id === `layla_${raw.id}`)) continue;
+                const id = `layla_${raw.id}`;
+                if (state.characters.some((c) => c.id === id)) continue;
+                const d = raw?.data?.data || raw?.data || raw;
+                let avatarDataUrl = '';
+                try {
+                    const img = await client.characters.getImage(raw.id);
+                    avatarDataUrl = typeof img === 'string' ? img : (img?.dataUrl || img?.url || '');
+                } catch { /* optional avatar */ }
                 state.characters.push(createBlankCharacter({
-                    id: `layla_${raw.id}`,
-                    name: raw.name || 'Character',
-                    description: raw.description || '',
-                    personality: raw.personality || '',
-                    scenario: raw.scenario || '',
-                    first_mes: raw.first_mes || raw.greeting || '',
-                    avatarDataUrl: raw.avatar || '',
+                    id,
+                    name: d?.name || 'Character',
+                    subtitle: d?.creator_notes ? String(d.creator_notes).slice(0, 80) : '',
+                    description: d?.description || '',
+                    personality: d?.personality || '',
+                    scenario: d?.scenario || '',
+                    first_mes: d?.first_mes || '',
+                    system_prompt: d?.system_prompt || '',
+                    post_history_instructions: d?.post_history_instructions || '',
+                    tags: Array.isArray(d?.tags) ? d.tags.map(String) : [],
+                    avatarDataUrl,
                 }));
+                const bookEntries = Array.isArray(d?.character_book?.entries) ? d.character_book.entries : [];
+                if (bookEntries.length > 0) {
+                    state.lorebookByChar[id] = bookEntries.map((e, i) => ({
+                        id: `lore_${raw.id}_${i}`,
+                        name: String(e.comment || e.name || (e.keys || [])[0] || `Lore ${i + 1}`),
+                        keys: Array.isArray(e.keys) ? e.keys.map(String) : [],
+                        content: String(e.content || ''),
+                        enabled: e.enabled !== false,
+                        constant: Boolean(e.constant),
+                    }));
+                }
                 count += 1;
             }
             emit();
@@ -528,6 +569,7 @@ export function createLaylaHost() {
         },
         stopStream() {
             if (abortCtrl) abortCtrl.abort();
+            sdk?.chat?.cancel?.().catch?.(() => {});
             state.isStreaming = false;
             state.streamingText = '';
             emit();
@@ -837,10 +879,39 @@ export function createLaylaHost() {
             const txt = state.settings.ttsSkipAsterisks !== false
                 ? stripAsteriskActionsForSpeech(msg.content)
                 : String(msg.content || '');
-            if (client?.tts?.speak && txt) await client.tts.speak(txt);
+            if (!client?.tts?.generateVoice || !txt) return;
+            try {
+                const voices = await client.tts.getVoices?.() || [];
+                const voiceId = state.settings.ttsSelectedVoice || voices[0]?.id || '';
+                if (!voiceId) return;
+                await client.tts.generateVoice(voiceId, txt);
+            } catch (err) {
+                addToast(`TTS: ${err.message}`);
+            }
         },
         stopSpeech() {
-            sdk?.tts?.stop?.();
+            sdk?.tts?.stopSpeaking?.().catch?.(() => {});
+        },
+        async syncLaylaPersona() {
+            const client = await ensureSdk();
+            if (!client?.personas?.get) return;
+            try {
+                const persona = await client.personas.get(null);
+                if (persona?.name) {
+                    state.settings = mergeSettings(state.settings, {
+                        userName: persona.name,
+                        userBio: persona.description || state.settings.userBio,
+                    });
+                    emit();
+                    addToast(`Synced persona: ${persona.name}`);
+                }
+            } catch { /* ignore */ }
+        },
+        async unloadIdleModels() {
+            const client = await ensureSdk();
+            if (client?.utils?.unloadModel && state.settings.ramReliefEnabled !== false) {
+                await client.utils.unloadModel().catch(() => {});
+            }
         },
         bridgeAction(action) {
             if (action === 'connect') connectBridge();
