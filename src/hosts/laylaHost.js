@@ -424,6 +424,20 @@ export function createLaylaHost() {
         emit();
     };
 
+    const sendBridgeHello = () => {
+        if (!bridgeWs || bridgeWs.readyState !== 1) return false;
+        bridgeWs.send(JSON.stringify({
+            type: BRIDGE_MSG.HELLO,
+            deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
+            deviceName: 'GachaChat (Layla)',
+            appVersion: '1.2.1',
+            scope: 'all',
+            imageModels: state.laylaImageModels || [],
+            llmEngines: state.laylaEngines || [],
+        }));
+        return true;
+    };
+
     const connectBridge = () => {
         const bs = state.settings.bridgeSettings || {};
         if (!bs.host) {
@@ -449,17 +463,41 @@ export function createLaylaHost() {
             const ws = new WebSocket(url);
             bridgeWs = ws;
             ws.onopen = () => {
-                ws.send(JSON.stringify({
-                    type: BRIDGE_MSG.HELLO,
-                    deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
-                    deviceName: 'GachaChat (Layla)',
-                    appVersion: '1.1.1',
-                    scope: 'all',
-                    imageModels: state.laylaImageModels || [],
-                    llmEngines: state.laylaEngines || [],
-                }));
+                sendBridgeHello();
                 state.bridgeStatus = { ...state.bridgeStatus, connected: true };
                 logBridge('Authenticated handshake sent to VS Code Den.');
+                if ((state.laylaImageModels || []).length === 0 || (state.laylaEngines || []).length === 0) {
+                    (async () => {
+                        const client = await ensureSdk();
+                        if (!client) return;
+                        let updated = false;
+                        if ((state.laylaImageModels || []).length === 0 && client.images?.getImageGenerationModels) {
+                            try {
+                                const models = await client.images.getImageGenerationModels();
+                                if (Array.isArray(models) && models.length > 0) {
+                                    state.laylaImageModels = models;
+                                    updated = true;
+                                }
+                            } catch { /* ignore */ }
+                        }
+                        if ((state.laylaEngines || []).length === 0 && client.chat?.getInferenceEngines) {
+                            try {
+                                const engines = await client.chat.getInferenceEngines();
+                                if (Array.isArray(engines) && engines.length > 0) {
+                                    state.laylaEngines = engines;
+                                    updated = true;
+                                }
+                            } catch { /* ignore */ }
+                        }
+                        if (updated) {
+                            emit();
+                            if (bridgeWs === ws && ws.readyState === 1) {
+                                sendBridgeHello();
+                                logBridge(`Synced ${state.laylaImageModels.length} image model(s) & ${state.laylaEngines.length} LLM engine(s) to Den.`);
+                            }
+                        }
+                    })();
+                }
                 if (!keepAliveTimer) {
                     keepAliveTimer = setInterval(() => {
                         if (bridgeWs?.readyState === 1) {
@@ -518,8 +556,22 @@ export function createLaylaHost() {
                     }
                 } else if (msg.type === BRIDGE_MSG.RPC_CHAT_STREAM && bs.exposeLlm !== false) {
                     const requestId = msg.requestId || msg.id || '';
-                    logBridge(`LLM RPC (${requestId})`);
+                    const requestedEngine = String(msg.engine || '').trim();
+                    logBridge(`LLM RPC (${requestId}${requestedEngine ? ` · ${requestedEngine}` : ''})`);
                     try {
+                        if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default') {
+                            try {
+                                const client = await ensureSdk();
+                                if (client?.chat?.setInferenceEngine) {
+                                    const r = await client.chat.setInferenceEngine(requestedEngine);
+                                    if (r && r.success === false) {
+                                        logBridge(`Engine "${requestedEngine}" unavailable — using active engine.`);
+                                    }
+                                }
+                            } catch (engErr) {
+                                logBridge(`Engine switch failed (${requestedEngine}): ${engErr.message}`);
+                            }
+                        }
                         const rawText = await callLlm(msg.messages || [], {
                             maxTokens: msg.sampler?.maxTokens || msg.maxTokens || 512,
                             temperature: msg.sampler?.temperature ?? msg.temperature ?? 0.85,
@@ -533,7 +585,7 @@ export function createLaylaHost() {
                             type: BRIDGE_MSG.RPC_CHAT_DONE,
                             requestId,
                             rawText,
-                            model: state.settings.selectedLlmEngine || 'layla-default',
+                            model: requestedEngine || state.settings.selectedLlmEngine || 'layla-default',
                         }));
                     } catch (err) {
                         ws.send(JSON.stringify({
@@ -596,6 +648,7 @@ export function createLaylaHost() {
                     if (Array.isArray(models)) state.laylaImageModels = models;
                 } catch { /* ignore */ }
             }
+            sendBridgeHello();
             syncPerchanceBridge();
             return { ...state };
         },
@@ -613,6 +666,7 @@ export function createLaylaHost() {
             try {
                 const engines = await client.chat.getInferenceEngines();
                 state.laylaEngines = Array.isArray(engines) ? engines : [];
+                sendBridgeHello();
                 emit();
                 addToast(`Loaded ${state.laylaEngines.length} LLM engine(s)`);
             } catch (err) {
@@ -649,6 +703,7 @@ export function createLaylaHost() {
             try {
                 const models = await client.images.getImageGenerationModels();
                 state.laylaImageModels = Array.isArray(models) ? models : [];
+                sendBridgeHello();
                 emit();
                 addToast(`Loaded ${state.laylaImageModels.length} image model(s)`);
             } catch (err) {

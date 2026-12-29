@@ -102,13 +102,22 @@ export default function SettingsTerminal({
     const activeTab = tabs.some((t) => t.id === tab) ? tab : 'MODULES';
 
     const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
+    const activeProviderObj = activeProfile ? providers.find((p) => p.id === activeProfile.provider) : null;
     const modelOptions = (() => {
         if (!activeProfile) return [];
         const cached = modelsCache?.[activeProfile.provider]?.ids
             || modelsCache?.[`${activeProfile.provider}:${activeProfile.baseUrl || ''}`]?.ids
             || [];
-        const list = Array.from(new Set([activeProfile.model, ...cached].filter(Boolean)));
-        return list.map((id) => ({ value: id, label: id }));
+        const providerModels = Array.isArray(activeProviderObj?.models) ? activeProviderObj.models : [];
+        const phoneFallback = activeProfile.provider === 'layla-phone' && Array.isArray(bridgeStatus?.llmEngines)
+            ? bridgeStatus.llmEngines
+            : [];
+        const list = Array.from(new Set([activeProfile.model, ...providerModels, ...phoneFallback, ...cached].filter(Boolean)));
+        const opts = list.map((id) => ({ value: id, label: id }));
+        if (activeProfile.provider === 'layla-phone') {
+            return [{ value: '', label: 'Default (Phone Active Engine)' }, ...opts];
+        }
+        return opts;
     })();
 
     const imgSettings = settings.imageSettings || {};
@@ -373,20 +382,77 @@ export default function SettingsTerminal({
                                         options={profiles.map((p) => ({ value: p.id, label: `${p.name} (${p.provider})` }))}
                                         onChange={(id) => host.selectProfile?.(id)}
                                     />
+                                    <div style={{ display: 'flex', gap: 5, marginTop: 6, flexWrap: 'wrap' }}>
+                                        <button
+                                            type="button"
+                                            className="gc-btn gc-btn-ghost"
+                                            style={{ fontSize: 9.5, padding: '4px 8px' }}
+                                            onClick={() => host.saveProfile?.({
+                                                name: 'New Profile',
+                                                provider: activeProfile?.provider || 'openrouter',
+                                                model: '',
+                                            })}
+                                        >
+                                            + NEW
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="gc-btn gc-btn-ghost"
+                                            style={{ fontSize: 9.5, padding: '4px 8px' }}
+                                            disabled={!activeProfile}
+                                            onClick={() => activeProfile && host.duplicateProfile?.(activeProfile.id)}
+                                        >
+                                            DUPE
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="gc-btn gc-btn-danger"
+                                            style={{ fontSize: 9.5, padding: '4px 8px' }}
+                                            disabled={profiles.length <= 1 || !activeProfile}
+                                            onClick={() => activeProfile && host.deleteProfile?.(activeProfile.id)}
+                                        >
+                                            DEL
+                                        </button>
+                                        {bridgeStatus?.connected && !profiles.some((p) => p.provider === 'layla-phone') && (
+                                            <button
+                                                type="button"
+                                                className="gc-btn"
+                                                style={{ fontSize: 9.5, padding: '4px 8px', marginLeft: 'auto' }}
+                                                onClick={() => host.saveProfile?.({
+                                                    name: 'Layla Phone LLM',
+                                                    provider: 'layla-phone',
+                                                    model: (Array.isArray(bridgeStatus?.llmEngines) && bridgeStatus.llmEngines[0]) || '',
+                                                })}
+                                            >
+                                                + PHONE LLM
+                                            </button>
+                                        )}
+                                    </div>
                                     {activeProfile && (
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
                                             <div className="gc-micro-label">PROVIDER</div>
                                             <CyberDropdown
                                                 value={activeProfile.provider}
-                                                options={providers.map((p) => ({ value: p.id, label: p.label || p.id }))}
-                                                onChange={(prov) => host.saveProfile?.({ ...activeProfile, provider: prov })}
+                                                options={providers.map((p) => ({
+                                                    value: p.id,
+                                                    label: p.statusLabel ? `${p.label || p.id} [${p.statusLabel}]` : (p.label || p.id),
+                                                }))}
+                                                onChange={(prov) => {
+                                                    const nextProv = providers.find((p) => p.id === prov);
+                                                    const nextModels = Array.isArray(nextProv?.models) ? nextProv.models : [];
+                                                    const keepModel = activeProfile.model && nextModels.includes(activeProfile.model);
+                                                    const nextModel = keepModel
+                                                        ? activeProfile.model
+                                                        : (nextProv?.defaultModel || nextModels[0] || '');
+                                                    host.saveProfile?.({ ...activeProfile, provider: prov, model: nextModel });
+                                                }}
                                             />
                                             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                                <div style={{ flex: 1 }}>
+                                                <div style={{ flex: 1, minWidth: 0 }}>
                                                     <CyberDropdown
                                                         value={activeProfile.model || ''}
                                                         options={modelOptions}
-                                                        placeholder="Select or refresh model..."
+                                                        placeholder={activeProfile.provider === 'layla-phone' ? 'Default (Phone Active Engine)' : 'Select or refresh model...'}
                                                         onChange={(m) => host.saveProfile?.({ ...activeProfile, model: m })}
                                                     />
                                                 </div>
@@ -394,6 +460,23 @@ export default function SettingsTerminal({
                                                     <RefreshIcon size={12} />
                                                 </button>
                                             </div>
+                                            {activeProfile.provider === 'layla-phone' && (
+                                                <div
+                                                    className="gc-mono"
+                                                    style={{
+                                                        fontSize: 9.5,
+                                                        padding: '4px 7px',
+                                                        borderRadius: 4,
+                                                        color: bridgeStatus?.connected ? 'var(--gc-primary)' : '#FFB000',
+                                                        border: `1px solid ${bridgeStatus?.connected ? 'rgba(var(--gc-primary-rgb), 0.3)' : 'rgba(255,176,0,0.35)'}`,
+                                                        background: bridgeStatus?.connected ? 'rgba(var(--gc-primary-rgb), 0.06)' : 'rgba(255,176,0,0.06)',
+                                                    }}
+                                                >
+                                                    {bridgeStatus?.connected
+                                                        ? `PHONE LINKED (${bridgeStatus.deviceName || 'Layla'}) · ${(Array.isArray(bridgeStatus.llmEngines) ? bridgeStatus.llmEngines : []).length} saved engine(s)`
+                                                        : 'PHONE OFFLINE — Connect in SYNC & BRIDGE to list saved Layla engines'}
+                                                </div>
+                                            )}
                                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                                                 <label className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
                                                     Temp
@@ -583,22 +666,66 @@ export default function SettingsTerminal({
                                         </div>
                                     </>
                                 );
-                            })() : (
-                                <CyberDropdown
-                                    value={imgSettings.backend || 'auto'}
-                                    options={[
-                                        { value: 'auto', label: 'Auto (Phone -> Perchance -> OpenAI)' },
-                                        { value: 'phone', label: 'Phone Layla GPU (LAN Bridge)' },
-                                        { value: 'perchance', label: 'Perchance Cloud Relay' },
-                                        { value: 'openai', label: 'OpenAI-Compatible Image API' },
-                                    ]}
-                                    onChange={(v) => {
-                                        const mapped = v === 'perchance' ? PERCHANCE_MODEL_ID : (v === 'openai' ? 'openai-api' : 'auto');
-                                        const tuned = applyAutoEngineTuning({ ...imgSettings, backend: v }, mapped, '');
-                                        setPatch({ imageSettings: { ...tuned.imageSettings, backend: v } });
-                                    }}
-                                />
-                            )}
+                            })() : (() => {
+                                const phoneModels = (Array.isArray(bridgeStatus?.imageModels) ? bridgeStatus.imageModels : [])
+                                    .map((m) => (typeof m === 'string'
+                                        ? { id: m, name: m }
+                                        : { id: String(m?.id || m?.name || ''), name: String(m?.name || m?.id || '') }))
+                                    .filter((m) => m.id);
+                                const selectedOpt = phoneModels.find((m) => m.id === imgSettings.selectedModel);
+                                const rec = getRecommendedImageEngineProfile(imgSettings.selectedModel || 'auto', selectedOpt?.name || '');
+                                return (
+                                    <>
+                                        <CyberDropdown
+                                            value={imgSettings.backend || 'auto'}
+                                            options={[
+                                                { value: 'auto', label: 'Auto (Phone -> Perchance -> OpenAI)' },
+                                                { value: 'phone', label: 'Phone Layla GPU (LAN Bridge)' },
+                                                { value: 'perchance', label: 'Perchance Cloud Relay' },
+                                                { value: 'openai', label: 'OpenAI-Compatible Image API' },
+                                            ]}
+                                            onChange={(v) => {
+                                                const mapped = v === 'perchance' ? PERCHANCE_MODEL_ID : (v === 'openai' ? 'openai-api' : 'auto');
+                                                const tuned = applyAutoEngineTuning({ ...imgSettings, backend: v }, mapped, '');
+                                                setPatch({ imageSettings: { ...tuned.imageSettings, backend: v } });
+                                            }}
+                                        />
+                                        <div className="gc-micro-label" style={{ marginTop: 2 }}>PHONE / RELAY IMAGE MODEL</div>
+                                        <CyberDropdown
+                                            value={imgSettings.selectedModel || 'auto'}
+                                            options={[
+                                                { value: 'auto', label: 'Default (Auto) — Phone active default' },
+                                                { value: PERCHANCE_MODEL_ID, label: `${PERCHANCE_MODEL_OPTION.name}` },
+                                                { value: 'openai-api', label: 'OpenAI-Compatible Image API' },
+                                                ...phoneModels.map((m) => ({ value: m.id, label: m.name })),
+                                            ]}
+                                            onChange={(modelId) => {
+                                                const entry = phoneModels.find((m) => m.id === modelId);
+                                                const nextBackend = modelId === PERCHANCE_MODEL_ID
+                                                    ? 'perchance'
+                                                    : (modelId === 'openai-api'
+                                                        ? 'openai'
+                                                        : ((modelId !== 'auto' && (imgSettings.backend === 'perchance' || imgSettings.backend === 'openai'))
+                                                            ? 'phone'
+                                                            : (imgSettings.backend || 'auto')));
+                                                const tuned = applyAutoEngineTuning({ ...imgSettings, backend: nextBackend }, modelId, entry?.name || '');
+                                                setPatch({ imageSettings: { ...tuned.imageSettings, backend: nextBackend } });
+                                                if (tuned.applied) {
+                                                    onToast?.(`Auto-tuned: ${tuned.recommended.promptingStyle.toUpperCase()} // ${tuned.recommended.tokenBudget} tok`);
+                                                }
+                                            }}
+                                        />
+                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '3px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                            DETECTED: {rec.label}
+                                        </div>
+                                        <div className="gc-mono" style={{ fontSize: 9.5, color: bridgeStatus?.connected ? 'var(--gc-primary)' : 'var(--gc-text-dim)' }}>
+                                            {bridgeStatus?.connected
+                                                ? `PHONE GPU LINKED (${bridgeStatus.deviceName || 'Layla'}) · ${phoneModels.length} image model(s) synced`
+                                                : 'Connect phone in SYNC & BRIDGE to list installed Layla image models.'}
+                                        </div>
+                                    </>
+                                );
+                            })()}
                             <ToggleRow
                                 label="Auto-Tune Style & Token Budget"
                                 desc="Automatically adjusts Prompting Style & Token Budget when switching image engines."
@@ -773,6 +900,11 @@ export default function SettingsTerminal({
                                 <div className="gc-mono" style={{ fontSize: 11, fontWeight: 700, color: bridgeStatus?.connected || bridgeStatus?.listening ? 'var(--gc-primary)' : 'var(--gc-text-dim)' }}>
                                     STATUS: {statusLabel}
                                 </div>
+                                {caps.hasBridgeServer && bridgeStatus?.connected && (
+                                    <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '4px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                        SYNCED FROM PHONE: {(Array.isArray(bridgeStatus.imageModels) ? bridgeStatus.imageModels : []).length} image model(s) · {(Array.isArray(bridgeStatus.llmEngines) ? bridgeStatus.llmEngines : []).length} LLM engine(s)
+                                    </div>
+                                )}
                                 {bridgeStatus?.error && (
                                     <div className="gc-mono" style={{ fontSize: 10, color: '#FF5577' }}>
                                         ERROR: {bridgeStatus.error}
