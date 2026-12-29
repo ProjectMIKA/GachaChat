@@ -1,0 +1,395 @@
+// ✨ GACHACHAT 6-BAY CHAT-ONLY ROM CARTRIDGE RACK & DEFAULT SETTINGS ✨
+// Deliberately excludes: POV Positions Engine, P.A.W.S., Lucid Dive, GachaFans,
+// Cyberdeck DAW, Obsession Stalker, M.I.K.A. Proxy sprite, Sparks, and Swipe Deck.
+
+export const CARTRIDGE_MANIFEST = Object.freeze([
+    {
+        id: 'meow',
+        code: 'ROM-01',
+        title: 'M.E.O.W._LIFE_OS',
+        subtitle: '7-Day Schedules, Strict XML GPS & Wardrobe Rotation',
+        desc: 'Gives every character a persistent 6-block weekly routine, occupational status, strict XML live-location tracking, and dynamic outfit rotation with zero raw-dialogue hallucination.',
+        targetTab: 'WORLD',
+        targetTabLabel: 'WORLD & SOUL',
+        colorVar: '--gc-meow',
+        badge: 'SIM_OS',
+    },
+    {
+        id: 'oob_glass',
+        code: 'ROM-02',
+        title: 'OOB_GLASS_DIRECTORS',
+        subtitle: 'Camera Desk, Scene Builder, Compactor & Glass Chips',
+        desc: 'Invisible out-of-band side-channel workers author dynamic image prompts, extract first-person memories, compact long threads safely, and expose clickable OOB/IMAGE chips.',
+        targetTab: 'SYSTEM',
+        targetTabLabel: 'IMAGE & SYSTEM',
+        colorVar: '--gc-primary',
+        badge: 'OOB_OS',
+    },
+    {
+        id: 'soul_os',
+        code: 'ROM-03',
+        title: 'SOUL_SANCTUARY_OS',
+        subtitle: 'Per-Character Soul Gem, Lorebook & Display-Only Mood',
+        desc: 'Mounts the full-screen Madoka Soul Gem constellation (Identity, Heart, Journal, Memories, Lore, Bond), keyword Lorebook injection, auto-memories, and passive MOOD badge.',
+        targetTab: 'WORLD',
+        targetTabLabel: 'WORLD & SOUL',
+        colorVar: '--gc-accent',
+        badge: 'SOUL_OS',
+    },
+    {
+        id: 'purr',
+        code: 'ROM-04',
+        title: 'P.U.R.R._VOICE_SYNTH',
+        subtitle: '1-on-1 & Group TTS Playback + Action Skipping',
+        desc: 'Synthesizes voice playback for character replies (Layla TTS on phone, MIKA Companion Voice on VS Code Den) with optional skipping of *italicized actions*.',
+        targetTab: 'AUDIO',
+        targetTabLabel: 'AUDIO',
+        colorVar: '#B533FF',
+        badge: 'AUDIO',
+    },
+    {
+        id: 'late_night',
+        code: 'ROM-05',
+        title: 'LATE_NIGHT_18+_ROM',
+        subtitle: 'Explicit Intensity Ceiling & Strict Image Censor',
+        desc: 'Unlocks mature intensity levels (SFW -> Tease -> Nude -> Extreme), dynamic scaling, and explicit image tag controls. No experimental Positions Engine.',
+        targetTab: 'SYSTEM',
+        targetTabLabel: 'IMAGE & SYSTEM',
+        colorVar: '#FF107A',
+        badge: '18+_ROM',
+    },
+    {
+        id: 'preset_engine',
+        code: 'ROM-06',
+        title: 'PRESET_ENGINE',
+        subtitle: 'RisuAI (.risup/.risum), CharX & SillyTavern (.json)',
+        desc: 'Loads external completion presets and character card extensions cleanly into the chat middleware without polluting system prompts.',
+        targetTab: 'SYSTEM',
+        targetTabLabel: 'IMAGE & SYSTEM',
+        colorVar: '#FFB000',
+        badge: 'INTEROP',
+    },
+]);
+
+export const DEFAULT_SLOTTED_CARTRIDGES = Object.freeze({
+    meow: true,
+    oob_glass: true,
+    soul_os: true,
+    purr: true,
+    late_night: false,
+    preset_engine: true,
+});
+
+export const BUILT_IN_PRESETS = Object.freeze({
+    GACHACHAT: {
+        label: '★ GACHACHAT',
+        desc: 'Optimal balanced default with M.E.O.W., OOB Glass, Soul Sanctuary & TTS.',
+        settings: {
+            slottedCartridges: {
+                meow: true,
+                oob_glass: true,
+                soul_os: true,
+                purr: true,
+                late_night: false,
+                preset_engine: true,
+            },
+            explicitMode: 0,
+            dynamicExplicit: true,
+            strictImageCensor: false,
+            enableMeowEngine: true,
+            chatContextLimit: 50,
+            groupChatContextLimit: 40,
+            chatProfileDetail: 'dynamic',
+            groupProfileDetail: 'dynamic',
+            anchoredWindowEnabled: true,
+            coldStartMode: 'default',
+            autoMemoryEnabled: true,
+            lorebookEnabled: true,
+            oobPhotoTags: true,
+            moodBadgeEnabled: true,
+        },
+    },
+    LOCAL_ECO: {
+        label: 'LOCAL_ECO',
+        desc: 'Lightweight core-only loadout tuned for local mobile/desktop LLMs.',
+        settings: {
+            slottedCartridges: {
+                meow: false,
+                oob_glass: true,
+                soul_os: true,
+                purr: false,
+                late_night: false,
+                preset_engine: false,
+            },
+            explicitMode: 0,
+            enableMeowEngine: false,
+            chatContextLimit: 20,
+            groupChatContextLimit: 20,
+            chatProfileDetail: 'condensed',
+            groupProfileDetail: 'condensed',
+            anchoredWindowEnabled: true,
+            coldStartMode: 'lean',
+            oobPhotoTags: false,
+            moodBadgeEnabled: true,
+        },
+    },
+    IMMERSIVE: {
+        label: 'IMMERSIVE',
+        desc: 'All 6 ROM cartridges slotted with maximum context & full profile detail.',
+        settings: {
+            slottedCartridges: {
+                meow: true,
+                oob_glass: true,
+                soul_os: true,
+                purr: true,
+                late_night: true,
+                preset_engine: true,
+            },
+            explicitMode: 2,
+            dynamicExplicit: true,
+            strictImageCensor: false,
+            enableMeowEngine: true,
+            chatContextLimit: 80,
+            groupChatContextLimit: 60,
+            chatProfileDetail: 'full',
+            groupProfileDetail: 'full',
+            anchoredWindowEnabled: true,
+            coldStartMode: 'default',
+            autoMemoryEnabled: true,
+            lorebookEnabled: true,
+            oobPhotoTags: true,
+            moodBadgeEnabled: true,
+        },
+    },
+    SFW_CLEAN: {
+        label: 'SFW_CLEAN',
+        desc: 'Strict SFW image censor with living schedules & Soul Sanctuary.',
+        settings: {
+            slottedCartridges: {
+                meow: true,
+                oob_glass: true,
+                soul_os: true,
+                purr: true,
+                late_night: false,
+                preset_engine: true,
+            },
+            explicitMode: 0,
+            dynamicExplicit: false,
+            strictImageCensor: true,
+            enableMeowEngine: true,
+            chatContextLimit: 50,
+            groupChatContextLimit: 40,
+            chatProfileDetail: 'dynamic',
+            groupProfileDetail: 'dynamic',
+            moodBadgeEnabled: true,
+        },
+    },
+});
+
+export const DEFAULT_BANNED_TAGS = Object.freeze([
+    'drooling', 'messy', 'tears', 'heart pupils', 'heavy breathing', 'original', 'ahegao', 'phone', 'smartphone',
+]);
+
+export const DEFAULT_QUICK_REPLIES = Object.freeze([
+    '*boops nose*',
+    '*hands iced matcha*',
+    'Catch me up',
+    'Tell me something weird',
+]);
+
+export function createDefaultSettings(overrides = {}) {
+    return {
+        // Theme & Visuals
+        themeId: 'terminal_green',
+        customThemePrimary: '#00FF41',
+        customThemeSecondary: '#FFB000',
+        roleplayTextColor: '',
+        backdropOpacity: 0.28,
+        cinematicChatBg: true,
+        scanlines: true,
+        fontSize: 'md',
+        quickRepliesEnabled: false,
+        quickReplies: [...DEFAULT_QUICK_REPLIES],
+        showThoughtChips: true,
+        theaterSplitView: true,
+
+        // Cartridges & Presets
+        slottedCartridges: { ...DEFAULT_SLOTTED_CARTRIDGES },
+        activePresetId: 'GACHACHAT',
+        customPresets: {},
+
+        // User Persona
+        userName: 'Master',
+        userGender: '',
+        userBio: '',
+
+        // Context & Smart KV Caching
+        chatContextLimit: 50,
+        groupChatContextLimit: 40,
+        chatProfileDetail: 'dynamic',
+        groupProfileDetail: 'dynamic',
+        anchoredWindowEnabled: true,
+        coldStartMode: 'default',
+        compactionSoftFloor: 16,
+        compactionHardCeiling: 36,
+
+        // Chat & Group Style
+        chatStyleMode: 'rp_short',
+        groupChatStyleMode: 'dynamic_rp',
+        narrationPerson: '1st',
+        backgroundSpooling: true,
+        groupChatPause: false,
+        groupChatFlow: 'dynamic',
+        timeGapEnabled: true,
+        outputLanguage: 'English',
+
+        // Advanced Prompting
+        systemPromptOverride: '',
+        authorsNote: '',
+        authorsNoteDepth: 2,
+        postHistoryInstructions: '',
+
+        // M.E.O.W. & Soul Sanctuary
+        enableMeowEngine: true,
+        meowGeofenceJudge: true,
+        meowWardrobeScrubber: true,
+        autoMemoryEnabled: true,
+        memoryRecallBudget: 6,
+        lorebookEnabled: true,
+        lorebookScanDepth: 6,
+        moodBadgeEnabled: true,
+
+        // Audio / TTS (ROM-04)
+        enableTtsStandard: false,
+        enableTtsGroup: false,
+        ttsAutoPlay: false,
+        ttsSkipAsterisks: true,
+        ttsManagedVoice: true,
+        ttsSelectedVoice: '',
+        ttsCacheLimitMb: 50,
+        // VS Code Den Companion voice mode
+        companionMode: 'commentary',
+        denVoiceSpeakAsterisks: false,
+
+        // OOB Glass & Image Engine (ROM-02 & ROM-05)
+        oobMemoryEngine: true,
+        oobPhotoTags: true,
+        oobSceneDirector: true,
+        sessionCompactorEnabled: true,
+        explicitMode: 0,
+        dynamicExplicit: true,
+        strictImageCensor: false,
+        imageSettings: {
+            enabled: true,
+            consentMode: 'ask',
+            backend: 'auto',
+            selfieAutonomy: true,
+            proactiveSelfies: false,
+            explicitMode: 0,
+            dynamicExplicit: true,
+            selectedModel: 'auto',
+            promptingStylePrefs: {},
+            customOobPromptInstructions: '',
+            deepPromptPrefs: {
+                tokenBudget: 77,
+                directorStyle: 'dynamic',
+                sceneEnrichment: 'smart',
+                alloc: null,
+            },
+            useLocalDreamPrefix: false,
+            imagePrefix: 'masterpiece, best quality, ultra-detailed',
+            bannedTags: [...DEFAULT_BANNED_TAGS],
+            negativePrompt: 'lowres, bad anatomy, bad hands, text, watermark, blurry, extra fingers',
+            useReferencePortrait: false,
+            perchanceChannel: '',
+            perchanceSlug: 'ai-text-to-image-generator',
+            perchanceStylePreset: 'drawn_anime',
+            perchanceResolution: '512x768',
+            perchanceGuidance: 7,
+            openaiImageSource: 'custom',
+            openaiImageBaseUrl: '',
+            openaiImageModel: 'gpt-image-1',
+            openaiImageSize: '1024x1024',
+        },
+
+        // GachaChat (Layla Mini-App) Boot & Native Controls
+        bootAudioEnabled: true,
+        bootBridgeIntercept: false,
+        startupScreen: 'inbox',
+        neuralLinkMode: 'auto',
+        ramReliefEnabled: true,
+        decisionModelId: '',
+        syncWithLaylaPersona: false,
+        autoUpdateLaylaCards: false,
+
+        // VS Code Den Specific
+        continuityEnabled: true,
+        journalRecallEnabled: true,
+        sharedMemoryEnabled: true,
+        denSoulDir: '~/Documents/MIKA_Soul',
+        oobPaidFallbackEnabled: true,
+        oobPaidFallbackModel: '',
+
+        // Sync & Bridge
+        bridgeSettings: {
+            enabled: false,
+            host: '',
+            port: 8794,
+            pairingCode: '',
+            autoConnect: false,
+            autoSync: true,
+            exposeGpu: true,
+            exposeLlm: true,
+            keepAwake: true,
+        },
+        cloudSync: {
+            provider: 'mqtt',
+            syncCode: '',
+            autoSync: false,
+            googleClientId: '',
+            googleConnected: false,
+            googleEmail: '',
+            lastSyncAt: 0,
+        },
+
+        ...overrides,
+    };
+}
+
+export function normalizeSlottedCartridges(raw) {
+    const base = { ...DEFAULT_SLOTTED_CARTRIDGES };
+    if (!raw || typeof raw !== 'object') return base;
+    for (const cart of CARTRIDGE_MANIFEST) {
+        if (typeof raw[cart.id] === 'boolean') base[cart.id] = raw[cart.id];
+    }
+    return base;
+}
+
+export function countSlottedCartridges(slotted) {
+    const map = normalizeSlottedCartridges(slotted);
+    return CARTRIDGE_MANIFEST.reduce((acc, c) => acc + (map[c.id] ? 1 : 0), 0);
+}
+
+export function mergeSettings(current, patch) {
+    const base = createDefaultSettings(current || {});
+    if (!patch || typeof patch !== 'object') return base;
+    return createDefaultSettings({
+        ...base,
+        ...patch,
+        slottedCartridges: patch.slottedCartridges
+            ? normalizeSlottedCartridges({ ...base.slottedCartridges, ...patch.slottedCartridges })
+            : normalizeSlottedCartridges(base.slottedCartridges),
+        imageSettings: patch.imageSettings
+            ? { ...base.imageSettings, ...patch.imageSettings }
+            : base.imageSettings,
+        bridgeSettings: patch.bridgeSettings
+            ? { ...base.bridgeSettings, ...patch.bridgeSettings }
+            : base.bridgeSettings,
+        cloudSync: patch.cloudSync
+            ? { ...base.cloudSync, ...patch.cloudSync }
+            : base.cloudSync,
+        customPresets: patch.customPresets
+            ? { ...base.customPresets, ...patch.customPresets }
+            : base.customPresets,
+    });
+}

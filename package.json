@@ -1,0 +1,32 @@
+{
+  "name": "gachachat",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "prebuild": "node scripts/check-hook-imports.cjs",
+    "build": "vite build && node package-app.cjs",
+    "preview": "vite preview",
+    "lint": "eslint src",
+    "test": "node --test tests/*.test.mjs",
+    "assets": "node scripts/generate-assets.cjs",
+    "check:den-sync": "node scripts/sync-den-core.cjs --check",
+    "sync:den": "node scripts/sync-den-core.cjs --apply"
+  },
+  "dependencies": {
+    "@layla-network/sdk": "^8.0.2",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@vitejs/plugin-react": "^4.2.1",
+    "archiver": "^7.0.1",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^5.0.0",
+    "vite": "^5.2.0",
+    "vite-plugin-singlefile": "^2.3.3"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "title": "GachaChat",
+  "tagline": "Obsidian neon chat sanctuary for your characters, souls & living schedules.",
+  "description": "GachaChat brings the proven obsidian-glass chat UI, multi-character group chats, M.E.O.W. living schedules, OOB photo director, and full-screen Soul Gem constellation into a clean, focused chat app with zero gamification. Import SillyTavern PNG/JSON cards or Layla roster characters, slot only the 6 chat-focused ROM cartridges you want, switch themes (Terminal Green default, GachaSwipe Neon, Phosphor Amber, Cyber Violet, Ice Blue), and optionally bridge your phone's GPU and local LLM straight to VS Code Den over LAN.\n\nFeatures:\n- Obsidian-glass > MESSAGES inbox, 1-on-1 & Group Chats with @mentions\n- 6-Bay Cyberdeck ROM Cartridge Rack (M.E.O.W., OOB Glass, Soul OS, P.U.R.R. Voice, Late Night 18+, Preset Engine)\n- Per-character Madoka Soul Gem constellation with Lorebook & first-person auto-memories\n- Strict XML M.E.O.W. Diagnostic & editable Schedule/Closet\n- OOB Image Director (Layla GPU, Perchance Cloud Relay, OpenAI Image API) with 4 prompting styles\n- Display-only MOOD HUD badge (zero prompt gating)\n- Optional post-boot VS Code Den Bridge hijack screen",
+  "iconUri": "icon.png",
+  "backgroundImgUri": "bg.png"
+}

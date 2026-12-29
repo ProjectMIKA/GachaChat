@@ -1,0 +1,105 @@
+// ✨ GACHACHAT KV-CACHE-SAFE ANCHORED COMPACTOR ENGINE ✨
+
+export function estimateTokens(text = '') {
+    const s = String(text || '');
+    return s ? Math.max(1, Math.ceil(s.length / 4)) : 0;
+}
+
+export function resolveAnchoredStartIndex(messages = [], { maxMessages = 40, anchoredWindowEnabled = true, existingAnchor = 0 } = {}) {
+    const len = Array.isArray(messages) ? messages.length : 0;
+    if (len === 0) return 0;
+    if (!anchoredWindowEnabled) return Math.max(0, len - maxMessages);
+    const safeAnchor = Math.max(0, Math.min(existingAnchor || 0, len));
+    const windowSize = len - safeAnchor;
+    if (windowSize <= maxMessages) return safeAnchor;
+    // Shift anchor forward in a chunk (never slide by 1 message) to preserve KV prefix cache!
+    const targetKeep = Math.max(6, Math.floor(maxMessages * 0.55));
+    return Math.max(safeAnchor, len - targetKeep);
+}
+
+export function shouldCompactThread(messages = [], { softFloor = 16, hardCeiling = 36, anchoredStart = 0 } = {}) {
+    const len = Array.isArray(messages) ? messages.length : 0;
+    const activeCount = len - Math.max(0, Math.min(anchoredStart || 0, len));
+    if (activeCount < hardCeiling) return { shouldCompact: false, compactEndIndex: anchoredStart, activeCount };
+    const compactCount = Math.max(0, activeCount - softFloor);
+    return {
+        shouldCompact: compactCount >= 6,
+        compactEndIndex: Math.max(0, anchoredStart) + compactCount,
+        activeCount,
+    };
+}
+
+export function estimatePayloadAudit({ systemPrompt = '', messages = [], anchoredStart = 0, hardCeiling = 36 } = {}) {
+    const safeAnchor = Math.max(0, Math.min(anchoredStart || 0, messages.length));
+    const systemTokens = estimateTokens(systemPrompt);
+    const activeSlice = messages.slice(safeAnchor);
+    const tailTokens = activeSlice.reduce((sum, m) => sum + estimateTokens(m.content || ''), 0);
+    return {
+        totalMessages: messages.length,
+        anchoredStart: safeAnchor,
+        activeMessages: activeSlice.length,
+        compactedMessages: safeAnchor,
+        prefixTokens: systemTokens,
+        tailTokens,
+        totalTokens: systemTokens + tailTokens,
+        messagesUntilCompact: Math.max(0, hardCeiling - activeSlice.length),
+    };
+}
+
+export function formatTimeGapCue(prevTimestampMs, nowMs = Date.now()) {
+    const prev = Number(prevTimestampMs) || 0;
+    if (!prev || nowMs <= prev) return '';
+    const diffMin = Math.floor((nowMs - prev) / 60000);
+    if (diffMin < 45) return '';
+    if (diffMin < 180) return `[Time passed: about ${Math.max(1, Math.round(diffMin / 60))}h since the last message.]`;
+    const diffDays = Math.floor(diffMin / 1440);
+    if (diffDays < 1) return `[Time passed: ${Math.round(diffMin / 60)} hours since the last message.]`;
+    if (diffDays === 1) return '[Time passed: about a day since the last message.]';
+    return `[Time passed: ${diffDays} days since the last message.]`;
+}
+
+export function buildCompactionPrompt({ existingSummary = '', messages = [], characterName = 'Character' } = {}) {
+    const transcript = (Array.isArray(messages) ? messages : [])
+        .map((m) => `${m.role === 'user' ? 'User' : characterName}: ${String(m.content || '').slice(0, 500)}`)
+        .join('\n');
+    return [
+        'Summarize the earlier chat segment into a concise, durable continuity summary.',
+        'Preserve key facts, emotional beats, inside jokes, promises, location changes, and unresolved threads.',
+        existingSummary ? `PREVIOUS SUMMARY:\n${existingSummary}` : '',
+        `NEW SEGMENT:\n${transcript}`,
+        'Return ONLY the updated summary (120-260 words, plain text).',
+    ].filter(Boolean).join('\n\n');
+}
+
+export function parseCompactionResponse(raw = '') {
+    return String(raw || '').replace(/```[\s\S]*?```/g, '').trim().slice(0, 2200);
+}
+
+export function buildFirstPersonMemoryPrompt({ characterName = 'Character', userName = 'Master', messages = [] } = {}) {
+    const transcript = (Array.isArray(messages) ? messages : [])
+        .slice(-8)
+        .map((m) => `${m.role === 'user' ? userName : characterName}: ${String(m.content || '').slice(0, 320)}`)
+        .join('\n');
+    return [
+        `Write ONE memorable first-person diary/memory note AS ${characterName} (using "I", "me", "my") about something worth remembering from this exchange.`,
+        'Return ONLY JSON: {"text": "first-person memory (1-2 sentences)", "keywords": ["kw1", "kw2", "kw3"]}',
+        '',
+        transcript,
+    ].join('\n');
+}
+
+export function parseFirstPersonMemoryResponse(raw = '') {
+    try {
+        const match = String(raw || '').match(/\{[\s\S]*\}/);
+        if (!match) return null;
+        const parsed = JSON.parse(match[0]);
+        const text = String(parsed.text || '').trim().slice(0, 420);
+        if (!text) return null;
+        const keywords = Array.isArray(parsed.keywords)
+            ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
+            : [];
+        return { text, keywords };
+    } catch {
+        return null;
+    }
+}

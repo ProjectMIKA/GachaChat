@@ -1,0 +1,493 @@
+// ✨ GACHACHAT ACTIVE CHAT CANVAS — Exact GachaSwipe 2-row frosted HUD + MOOD + Soul Gem ✨
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getMoodMeta, MOOD_KEYS } from '../engines/moodEngine.js';
+import { computeMeowDiagnostic } from '../engines/meowEngine.js';
+import {
+    BackIcon,
+    ImageIcon,
+    LocationPinIcon,
+    MemoryIcon,
+    OobSignalIcon,
+    ProfileUserIcon,
+    RefreshIcon,
+    SendIcon,
+    SoulGemIcon,
+    SpeakerIcon,
+    StopIcon,
+    ThoughtIcon,
+} from './Icons.jsx';
+
+function formatTime(ts) {
+    if (!ts) return '';
+    try {
+        return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    } catch {
+        return '';
+    }
+}
+
+function renderFormattedText(text) {
+    const parts = String(text || '').split(/(\*[^*\n]+\*)/g);
+    return parts.map((seg, i) => {
+        if (seg.startsWith('*') && seg.endsWith('*') && seg.length > 2) {
+            return <span key={i} className="gc-rp-italic">{seg}</span>;
+        }
+        return <React.Fragment key={i}>{seg}</React.Fragment>;
+    });
+}
+
+export default function ChatCanvas({
+    character = null,
+    group = null,
+    participants = [],
+    thread = null,
+    threads = [],
+    messages = [],
+    isStreaming = false,
+    streamingText = '',
+    settings = {},
+    kvAudit = null,
+    host,
+    onBack,
+    onOpenMeow,
+    onOpenSoul,
+    onOpenProfile,
+    onOpenArchive,
+    onOpenOobTrace,
+    onOpenLightbox,
+    onShowPopup,
+    onOpenSettings,
+}) {
+    const isGroup = Boolean(group);
+    const [input, setInput] = useState('');
+    const [sysMenuOpen, setSysMenuOpen] = useState(false);
+    const [moodMenuOpen, setMoodMenuOpen] = useState(false);
+    const [groupSoulOpen, setGroupSoulOpen] = useState(false);
+    const [groupLocOpen, setGroupLocOpen] = useState(false);
+    const [expandedThoughts, setExpandedThoughts] = useState({});
+    const [isSpeaking, setIsSpeaking] = useState(false);
+    const feedRef = useRef(null);
+
+    const slotted = settings.slottedCartridges || {};
+    const showMeow = Boolean(slotted.meow && settings.enableMeowEngine !== false);
+    const showMood = Boolean(slotted.soul_os !== false && settings.moodBadgeEnabled !== false);
+    const showSoulGem = Boolean(slotted.soul_os !== false);
+
+    const activeMoodLabel = useMemo(() => {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+            if (messages[i]?.mood) return messages[i].mood;
+        }
+        return character?.mood || 'CALM';
+    }, [messages, character]);
+    const moodMeta = getMoodMeta(activeMoodLabel);
+
+    const backdropUrl = isGroup
+        ? (participants[0]?.avatarDataUrl || '')
+        : (character?.avatarDataUrl || '');
+
+    useEffect(() => {
+        if (feedRef.current) {
+            feedRef.current.scrollTop = feedRef.current.scrollHeight;
+        }
+    }, [messages.length, streamingText]);
+
+    const mentionSuggestions = useMemo(() => {
+        if (!isGroup) return [];
+        const match = input.match(/@([a-zA-Z0-9_]*)$/);
+        if (!match) return [];
+        const q = match[1].toLowerCase();
+        return participants.filter((p) => !q || String(p.name || '').toLowerCase().includes(q));
+    }, [isGroup, input, participants]);
+
+    const handleSend = async (overrideText = null) => {
+        const text = String(overrideText ?? input).trim();
+        if (!text || isStreaming) return;
+        setInput('');
+        if (isGroup) {
+            await host.sendGroupMessage?.(group.id, text);
+        } else if (character) {
+            await host.sendMessage?.({ characterId: character.id, threadId: thread?.id, text });
+        }
+    };
+
+    const handleKeyDown = (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            handleSend();
+        }
+    };
+
+    const handleToggleTts = () => {
+        if (isSpeaking) {
+            host.stopSpeech?.();
+            setIsSpeaking(false);
+            return;
+        }
+        const lastBot = [...messages].reverse().find((m) => m.role === 'assistant' && m.content);
+        if (lastBot) {
+            setIsSpeaking(true);
+            Promise.resolve(host.speakMessage?.(lastBot)).finally(() => setIsSpeaking(false));
+        }
+    };
+
+    const displayName = isGroup ? group.name : (character?.name || 'Select Chat');
+    const subLabel = isGroup
+        ? `${participants.length} participants`
+        : (thread?.title && thread.title !== displayName ? thread.title : (character?.subtitle || 'Active chat'));
+
+    return (
+        <div className="gc-chat-wrap">
+            {backdropUrl && (
+                <div
+                    className="gc-chat-backdrop"
+                    style={{
+                        backgroundImage: `url(${backdropUrl})`,
+                        opacity: settings.cinematicChatBg === false ? 0.1 : (Number(settings.backdropOpacity) || 0.28),
+                    }}
+                />
+            )}
+            <div className="gc-chat-vignette" />
+
+            {/* Exact GachaSwipe 2-row interlocking frosted glass header */}
+            <div className="gc-chat-hud">
+                <div className="gc-hud-left">
+                    {onBack && (
+                        <button type="button" className="gc-row-icon-btn" onClick={onBack} title="Back to Messages" style={{ borderColor: 'transparent', color: 'var(--gc-primary)' }}>
+                            <BackIcon size={18} />
+                        </button>
+                    )}
+                    <div
+                        className="gc-avatar-ring"
+                        style={{ width: 38, height: 38, '--ring-color': character?.soulColor || 'var(--gc-primary)', cursor: 'pointer' }}
+                        onClick={() => !isGroup && character && onOpenProfile?.(character)}
+                    >
+                        {backdropUrl ? <img src={backdropUrl} alt={displayName} /> : (displayName || '?')[0].toUpperCase()}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--gc-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {displayName}
+                        </div>
+                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', opacity: 0.78, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {subLabel}
+                        </div>
+                    </div>
+                </div>
+
+                <div className="gc-hud-right">
+                    {/* Top pill row: LOCATION ▾ + SYS_CTRL ▾ */}
+                    <div className="gc-hud-row-top" style={{ position: 'relative' }}>
+                        {showMeow && (
+                            <button
+                                type="button"
+                                className="gc-hud-pill meow"
+                                onClick={() => {
+                                    if (isGroup) setGroupLocOpen((v) => !v);
+                                    else onOpenMeow?.(character);
+                                }}
+                            >
+                                <LocationPinIcon size={10} /> {isGroup ? 'LOCATIONS ▾' : 'LOCATION ▾'}
+                            </button>
+                        )}
+                        <button type="button" className="gc-hud-pill" onClick={() => setSysMenuOpen((v) => !v)}>
+                            SYS_CTRL ▾
+                        </button>
+
+                        {groupLocOpen && isGroup && (
+                            <div className="gc-dropdown-menu" style={{ right: 70 }}>
+                                <div className="gc-micro-label" style={{ padding: '2px 4px' }}>&gt; GROUP_LOCATIONS</div>
+                                {participants.map((p) => {
+                                    const d = computeMeowDiagnostic(p);
+                                    return (
+                                        <button key={p.id} type="button" className="gc-dropdown-item" onClick={() => { setGroupLocOpen(false); onOpenMeow?.(p); }}>
+                                            <LocationPinIcon size={11} />
+                                            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                {p.name}: {d.deviationDetected ? d.liveLocation?.place : (d.scheduledPlace || 'On schedule')}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {sysMenuOpen && (
+                            <div className="gc-dropdown-menu">
+                                <div className="gc-micro-label" style={{ padding: '2px 4px' }}>&gt; SYS_CTRL</div>
+                                {!isGroup && (
+                                    <>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.regenerate?.(thread?.id); }}>Regenerate Reply</button>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.continueReply?.(thread?.id); }}>Continue Reply</button>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.requestPhoto?.(character?.id, thread?.id); }}>
+                                            <ImageIcon size={11} /> Request Photo
+                                        </button>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.newThread?.(character?.id); }}>New Thread / Branch</button>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.logMemoryNow?.(character?.id, thread?.id); }}>Log Memory Now</button>
+                                        {host.capabilities?.hasKvAudit && (
+                                            <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.summarizeNow?.(thread?.id); }}>
+                                                Compact Context {kvAudit ? `(${kvAudit.totalTokens}t)` : ''}
+                                            </button>
+                                        )}
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenArchive?.(); }}>ChatCtrl Archives</button>
+                                        {threads.filter((t) => t.characterId === character?.id).length > 1 && (
+                                            <>
+                                                <div className="gc-micro-label" style={{ padding: '4px 4px 2px' }}>&gt; THREADS</div>
+                                                {threads.filter((t) => t.characterId === character?.id).slice(0, 5).map((t) => (
+                                                    <button
+                                                        key={t.id}
+                                                        type="button"
+                                                        className="gc-dropdown-item"
+                                                        style={t.id === thread?.id ? { borderColor: 'var(--gc-primary)', color: 'var(--gc-primary)' } : undefined}
+                                                        onClick={() => { setSysMenuOpen(false); host.selectThread?.(t.id); }}
+                                                    >
+                                                        {t.title || 'Thread'}
+                                                    </button>
+                                                ))}
+                                            </>
+                                        )}
+                                    </>
+                                )}
+                                {isGroup && (
+                                    <>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.groupControl?.(group.id, 'chaos'); }}>Incite Chaos Event</button>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.groupControl?.(group.id, 'step'); }}>Trigger Next Speaker</button>
+                                    </>
+                                )}
+                                <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenSettings?.(); }}>Open Settings</button>
+                                <button type="button" className="gc-dropdown-item danger" onClick={() => { setSysMenuOpen(false); host.clearChat?.(isGroup ? group.id : thread?.id, isGroup); }}>Clear Messages</button>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Bottom HUD row: MOOD pill + Soul Gem button + Profile button */}
+                    <div className="gc-hud-row-bottom" style={{ position: 'relative' }}>
+                        {showMood && (
+                            <button
+                                type="button"
+                                className="gc-hud-pill mood"
+                                style={{ '--mood-color': moodMeta.color }}
+                                title="Display-only mood (zero prompt interference)"
+                                onClick={() => setMoodMenuOpen((v) => !v)}
+                            >
+                                MOOD: {moodMeta.label}
+                            </button>
+                        )}
+                        {moodMenuOpen && (
+                            <div className="gc-dropdown-menu" style={{ right: 44, minWidth: 165 }}>
+                                <div className="gc-micro-label" style={{ padding: '2px 4px' }}>&gt; DISPLAY_MOOD</div>
+                                <div style={{ fontSize: 9, color: 'var(--gc-text-dim)', padding: '0 4px 4px' }}>
+                                    Visual only — never alters prompts.
+                                </div>
+                                {MOOD_KEYS.map((k) => {
+                                    const meta = getMoodMeta(k);
+                                    return (
+                                        <button
+                                            key={k}
+                                            type="button"
+                                            className="gc-dropdown-item"
+                                            style={{ color: meta.color }}
+                                            onClick={() => {
+                                                setMoodMenuOpen(false);
+                                                if (character) host.updateCharacter?.(character.id, { mood: k });
+                                            }}
+                                        >
+                                            ● {meta.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {showSoulGem && (
+                            <button
+                                type="button"
+                                className="gc-hud-gem-btn"
+                                style={{ '--gem-color': character?.soulColor || 'var(--gc-primary)' }}
+                                title="Open Soul Gem Constellation"
+                                onClick={() => {
+                                    if (isGroup) setGroupSoulOpen((v) => !v);
+                                    else onOpenSoul?.(character?.id);
+                                }}
+                            >
+                                <SoulGemIcon size={14} color={character?.soulColor || 'var(--gc-primary)'} accent={character?.soulAccent || 'var(--gc-secondary)'} />
+                            </button>
+                        )}
+                        {groupSoulOpen && isGroup && (
+                            <div className="gc-dropdown-menu" style={{ right: 20, minWidth: 160 }}>
+                                <div className="gc-micro-label" style={{ padding: '2px 4px' }}>&gt; SOUL_GEM</div>
+                                {participants.map((p) => (
+                                    <button key={p.id} type="button" className="gc-dropdown-item" onClick={() => { setGroupSoulOpen(false); onOpenSoul?.(p.id); }}>
+                                        <SoulGemIcon size={12} color={p.soulColor || 'var(--gc-primary)'} /> {p.name}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+
+                        <button
+                            type="button"
+                            className="gc-hud-pill"
+                            title="Character Profile"
+                            onClick={() => {
+                                const target = isGroup ? participants[0] : character;
+                                if (target) onOpenProfile?.(target);
+                            }}
+                        >
+                            <ProfileUserIcon size={12} />
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            {/* Message Feed */}
+            <div ref={feedRef} className="gc-messages gc-scroll">
+                {messages.map((msg) => {
+                    const isUser = msg.role === 'user';
+                    const isThoughtOpen = Boolean(expandedThoughts[msg.id]);
+                    return (
+                        <div key={msg.id} className={`gc-msg-row ${isUser ? 'user' : 'assistant'}`}>
+                            {!isUser && isGroup && msg.speakerName && (
+                                <div className="gc-mono" style={{ fontSize: 9.5, fontWeight: 800, color: 'var(--gc-primary)', marginBottom: 3 }}>
+                                    {msg.speakerName}
+                                </div>
+                            )}
+
+                            {msg.content && (
+                                <div className={`gc-bubble ${isUser ? 'user' : 'assistant'}`}>
+                                    {!isUser && <span className="gc-bubble-lead">&gt;</span>}
+                                    {renderFormattedText(msg.content)}
+                                </div>
+                            )}
+
+                            {/* Deferred photo consent card */}
+                            {msg.photoStatus === 'pending' && (
+                                <div className="gc-card" style={{ marginTop: 6, marginBottom: 0, maxWidth: 300, borderColor: 'var(--gc-secondary)' }}>
+                                    <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-secondary)', fontWeight: 800, marginBottom: 6 }}>
+                                        {msg.speakerName || character?.name || 'Character'} wants to send an image...
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <button type="button" className="gc-btn" onClick={() => host.acceptPhoto?.(thread?.id, msg.id)}>ACCEPT</button>
+                                        <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.dismissPhoto?.(thread?.id, msg.id)}>SKIP</button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {msg.photoStatus === 'generating' && (
+                                <div className="gc-mono" style={{ marginTop: 6, fontSize: 10, color: 'var(--gc-primary)', padding: '6px 10px', border: '1px dashed var(--gc-primary)', borderRadius: 8 }}>
+                                    SYNTHESIZING IMAGE...
+                                </div>
+                            )}
+
+                            {msg.imageDataUrl && (
+                                <div className="gc-photo-frame">
+                                    <img src={msg.imageDataUrl} alt="Generated scene" onClick={() => onOpenLightbox?.(msg.imageDataUrl, msg.generatedImagePrompt)} />
+                                    <button type="button" className="gc-photo-reroll" title="Regenerate Photo" onClick={() => host.rerollPhoto?.(thread?.id, msg.id)}>
+                                        <RefreshIcon size={13} />
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* Persistent GachaSwipe Chips (NO POSE chip!) */}
+                            {!isUser && (
+                                <div className="gc-chips">
+                                    {msg.generatedImagePrompt && (
+                                        <button type="button" className="gc-chip" onClick={() => onShowPopup?.('IMAGE_PROMPT // FINAL', msg.generatedImagePrompt)}>
+                                            <ImageIcon size={10} /> IMAGE
+                                        </button>
+                                    )}
+                                    {Array.isArray(msg.oobTrace) && msg.oobTrace.length > 0 && (
+                                        <button type="button" className="gc-chip oob" onClick={() => onOpenOobTrace?.(msg.oobTrace)}>
+                                            <OobSignalIcon size={10} /> OOB
+                                        </button>
+                                    )}
+                                    {Array.isArray(msg.injectedMemories) && msg.injectedMemories.length > 0 && (
+                                        <button type="button" className="gc-chip mem-recalled" onClick={() => onShowPopup?.('MEMORY RECALLED', msg.injectedMemories.map((m) => `• ${m}`).join('\n\n'))}>
+                                            <MemoryIcon size={10} /> MEMORY RECALLED
+                                        </button>
+                                    )}
+                                    {msg.memoryLogged && (
+                                        <button type="button" className="gc-chip mem-logged" onClick={() => onShowPopup?.('MEMORY LOGGED', msg.memoryLogged)}>
+                                            <MemoryIcon size={10} /> MEMORY LOGGED
+                                        </button>
+                                    )}
+                                    {settings.showThoughtChips !== false && msg.reasoning && (
+                                        <button type="button" className="gc-chip thought" onClick={() => setExpandedThoughts((p) => ({ ...p, [msg.id]: !p[msg.id] }))}>
+                                            <ThoughtIcon size={10} /> {isThoughtOpen ? 'HIDE THOUGHT' : 'THOUGHT'}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+
+                            {isThoughtOpen && msg.reasoning && (
+                                <div className="gc-card gc-mono" style={{ marginTop: 4, marginBottom: 0, fontSize: 10, color: '#FFE599', borderColor: 'rgba(255,213,79,0.4)', whiteSpace: 'pre-wrap' }}>
+                                    {msg.reasoning}
+                                </div>
+                            )}
+
+                            <div className="gc-msg-ts">[{formatTime(msg.timestamp)}]</div>
+                        </div>
+                    );
+                })}
+
+                {isStreaming && (
+                    <div className="gc-msg-row assistant">
+                        <div className="gc-bubble assistant">
+                            <span className="gc-bubble-lead">&gt;</span>
+                            {streamingText ? renderFormattedText(streamingText) : <span style={{ color: 'var(--gc-text-dim)' }}>...</span>}
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {/* Bottom Glass Composer */}
+            <div className="gc-composer-area">
+                {mentionSuggestions.length > 0 && (
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', paddingBottom: 6 }}>
+                        {mentionSuggestions.map((p) => (
+                            <button
+                                key={p.id}
+                                type="button"
+                                className="gc-btn"
+                                style={{ padding: '3px 8px', fontSize: 10 }}
+                                onClick={() => setInput((prev) => prev.replace(/@[a-zA-Z0-9_]*$/, `@${p.name} `))}
+                            >
+                                @{p.name}
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                {settings.quickRepliesEnabled && Array.isArray(settings.quickReplies) && settings.quickReplies.length > 0 && (
+                    <div className="gc-quick-replies">
+                        {settings.quickReplies.map((qr, i) => (
+                            <button key={i} type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 10, padding: '4px 9px', borderRadius: 999 }} onClick={() => handleSend(qr)}>
+                                {qr}
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                <div className="gc-composer">
+                    {slotted.purr !== false && (
+                        <button type="button" className={`gc-composer-icon ${isSpeaking ? 'active' : ''}`} title="Speak last reply" onClick={handleToggleTts}>
+                            <SpeakerIcon size={15} muted={!isSpeaking} />
+                        </button>
+                    )}
+                    <textarea
+                        rows={1}
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        onKeyDown={handleKeyDown}
+                        placeholder={isGroup ? 'transmit_message... (@mention)' : 'transmit_message...'}
+                    />
+                    {isStreaming ? (
+                        <button type="button" className="gc-composer-icon active" title="Stop" onClick={() => host.stopStream?.()}>
+                            <StopIcon size={13} />
+                        </button>
+                    ) : (
+                        <button type="button" className="gc-composer-icon" title="Send" onClick={() => handleSend()} disabled={!input.trim()}>
+                            <SendIcon size={14} />
+                        </button>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}

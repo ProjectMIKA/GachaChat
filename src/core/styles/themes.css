@@ -1,0 +1,98 @@
+/* ✨ GACHACHAT SEMANTIC THEME TOKENS — Terminal Green default + switchable presets ✨ */
+
+:root,
+[data-gc-theme="terminal_green"] {
+    --gc-bg: #050806;
+    --gc-bg-elev: #08100A;
+    --gc-panel: #0A120C;
+    --gc-glass: rgba(8, 16, 10, 0.80);
+    --gc-primary: #00FF41;
+    --gc-primary-rgb: 0, 255, 65;
+    --gc-secondary: #FFB000;
+    --gc-secondary-rgb: 255, 176, 0;
+    --gc-meow: #00FF41;
+    --gc-meow-rgb: 0, 255, 65;
+    --gc-accent: #39FF14;
+    --gc-accent-rgb: 57, 255, 20;
+    --gc-danger: #FF3355;
+    --gc-danger-rgb: 255, 51, 85;
+    --gc-pink: #FF107A;
+    --gc-text: #E2FBE7;
+    --gc-text-dim: rgba(190, 232, 198, 0.58);
+    --gc-rp-text: #9DF7B1;
+    --gc-border: rgba(var(--gc-primary-rgb), 0.32);
+    --gc-glow: 0 0 18px rgba(var(--gc-primary-rgb), 0.25);
+    --gc-font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+[data-gc-theme="gachaswipe_neon"] {
+    --gc-bg: #050308;
+    --gc-bg-elev: #0B0914;
+    --gc-panel: #0D0A18;
+    --gc-glass: rgba(11, 9, 20, 0.80);
+    --gc-primary: #00E5FF;
+    --gc-primary-rgb: 0, 229, 255;
+    --gc-secondary: #FF107A;
+    --gc-secondary-rgb: 255, 16, 122;
+    --gc-meow: #00FF41;
+    --gc-meow-rgb: 0, 255, 65;
+    --gc-accent: #B533FF;
+    --gc-accent-rgb: 181, 51, 255;
+    --gc-text: #EBE3D6;
+    --gc-text-dim: rgba(235, 227, 214, 0.56);
+    --gc-rp-text: #A8F1FF;
+}
+
+[data-gc-theme="phosphor_amber"] {
+    --gc-bg: #090603;
+    --gc-bg-elev: #120C05;
+    --gc-panel: #150E06;
+    --gc-glass: rgba(18, 12, 5, 0.82);
+    --gc-primary: #FFB000;
+    --gc-primary-rgb: 255, 176, 0;
+    --gc-secondary: #FF6A00;
+    --gc-secondary-rgb: 255, 106, 0;
+    --gc-meow: #58FF8A;
+    --gc-meow-rgb: 88, 255, 138;
+    --gc-accent: #FFD54F;
+    --gc-accent-rgb: 255, 213, 79;
+    --gc-text: #FFF0CC;
+    --gc-text-dim: rgba(255, 220, 150, 0.55);
+    --gc-rp-text: #FFE19C;
+}
+
+[data-gc-theme="cyber_violet"] {
+    --gc-bg: #07040C;
+    --gc-bg-elev: #10091A;
+    --gc-panel: #120B1F;
+    --gc-glass: rgba(16, 9, 26, 0.82);
+    --gc-primary: #B533FF;
+    --gc-primary-rgb: 181, 51, 255;
+    --gc-secondary: #00E5FF;
+    --gc-secondary-rgb: 0, 229, 255;
+    --gc-meow: #00FF9D;
+    --gc-meow-rgb: 0, 255, 157;
+    --gc-accent: #FF4FD8;
+    --gc-accent-rgb: 255, 79, 216;
+    --gc-text: #F2E6FF;
+    --gc-text-dim: rgba(220, 198, 255, 0.56);
+    --gc-rp-text: #E2BAFF;
+}
+
+[data-gc-theme="ice_blue"] {
+    --gc-bg: #04080E;
+    --gc-bg-elev: #08111D;
+    --gc-panel: #0A1422;
+    --gc-glass: rgba(8, 17, 29, 0.82);
+    --gc-primary: #38BDF8;
+    --gc-primary-rgb: 56, 189, 248;
+    --gc-secondary: #818CF8;
+    --gc-secondary-rgb: 129, 140, 248;
+    --gc-meow: #34D399;
+    --gc-meow-rgb: 52, 211, 153;
+    --gc-accent: #7DD3FC;
+    --gc-accent-rgb: 125, 211, 252;
+    --gc-text: #E0F2FE;
+    --gc-text-dim: rgba(186, 230, 253, 0.56);
+    --gc-rp-text: #BAE6FD;
+}
