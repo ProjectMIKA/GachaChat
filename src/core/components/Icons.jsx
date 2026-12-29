@@ -179,3 +179,55 @@ export const CameraIcon = ({ size = 14 }) => (
         <circle cx="12" cy="13" r="4" />
     </svg>
 );
+
+export const HamburgerIcon = ({ size = 13 }) => (
+    <svg {...base(size)}>
+        <line x1="4" y1="6" x2="20" y2="6" />
+        <line x1="4" y1="12" x2="20" y2="12" />
+        <line x1="4" y1="18" x2="20" y2="18" />
+    </svg>
+);
+
+export const ThreadsIcon = ({ size = 13 }) => (
+    <svg {...base(size)}>
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+);
+
+export const EditIcon = ({ size = 12 }) => (
+    <svg {...base(size)}>
+        <path d="M12 20h9" />
+        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+);
+
+export const CopyIcon = ({ size = 12 }) => (
+    <svg {...base(size)}>
+        <rect x="9" y="9" width="13" height="13" rx="2" />
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+);
+
+export const LockIcon = ({ size = 11 }) => (
+    <svg {...base(size)}>
+        <rect x="3" y="11" width="18" height="11" rx="2" />
+        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </svg>
+);
+
+export const ZoomInIcon = ({ size = 13 }) => (
+    <svg {...base(size)}>
+        <circle cx="11" cy="11" r="8" />
+        <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        <line x1="11" y1="8" x2="11" y2="14" />
+        <line x1="8" y1="11" x2="14" y2="11" />
+    </svg>
+);
+
+export const ZoomOutIcon = ({ size = 13 }) => (
+    <svg {...base(size)}>
+        <circle cx="11" cy="11" r="8" />
+        <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        <line x1="8" y1="11" x2="14" y2="11" />
+    </svg>
+);

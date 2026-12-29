@@ -29,9 +29,11 @@ html, body, #root {
     overflow: hidden;
 }
 
-.gc-app.gc-font-sm { font-size: 12px; }
-.gc-app.gc-font-md { font-size: 13.5px; }
-.gc-app.gc-font-lg { font-size: 15px; }
+.gc-app.gc-font-xs { font-size: 11px; --gc-chat-font-size: 11px; }
+.gc-app.gc-font-sm { font-size: 12px; --gc-chat-font-size: 12px; }
+.gc-app.gc-font-md { font-size: 13.5px; --gc-chat-font-size: 13.5px; }
+.gc-app.gc-font-lg { font-size: 15px; --gc-chat-font-size: 15px; }
+.gc-app.gc-font-xl { font-size: 17px; --gc-chat-font-size: 17px; }
 
 .gc-scanlines::after {
     content: '';
@@ -1101,4 +1103,247 @@ html, body, #root {
     animation: gcFadeIn 0.18s ease;
     max-width: 90vw;
     text-align: center;
+}
+
+/* ── v1.4.0 Upgrades: Typography, No-Glow, Compact, Message Hamburger, Image Progress, Pan/Zoom Soul Gem ── */
+@keyframes gcSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+@keyframes gcIndeterminate {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+}
+
+.gc-bubble {
+    font-size: var(--gc-chat-font-size, 13.5px);
+}
+.gc-dialogue-text {
+    color: var(--gc-dialogue-color, var(--gc-text));
+}
+.gc-rp-italic {
+    color: var(--gc-action-color, rgba(208, 232, 214, 0.72));
+}
+
+.gc-no-glow .gc-chat-wrap *,
+.gc-no-glow .gc-chat-wrap *::before,
+.gc-no-glow .gc-chat-wrap *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+}
+
+.gc-compact .gc-messages {
+    gap: 6px;
+}
+.gc-compact .gc-bubble {
+    padding: 6px 9px;
+    line-height: 1.38;
+}
+
+.gc-msg-bubble-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    max-width: 100%;
+    position: relative;
+}
+.gc-msg-bubble-wrap.user {
+    flex-direction: row-reverse;
+}
+.gc-msg-menu-anchor {
+    position: relative;
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+.gc-msg-menu-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.16);
+    background: rgba(5, 10, 7, 0.55);
+    color: var(--gc-text-dim);
+    opacity: 0.34;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.gc-msg-bubble-wrap:hover .gc-msg-menu-btn,
+.gc-msg-menu-btn.open,
+.gc-msg-menu-btn:focus-visible {
+    opacity: 0.96;
+    color: var(--gc-primary);
+    border-color: rgba(var(--gc-primary-rgb), 0.48);
+}
+.gc-msg-popover {
+    position: absolute;
+    top: 26px;
+    z-index: 80;
+    min-width: 138px;
+    background: rgba(6, 12, 9, 0.96);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.4);
+    border-radius: 8px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+    animation: gcFadeIn 0.14s ease;
+}
+.gc-msg-popover.right { left: 0; }
+.gc-msg-popover.left { right: 0; }
+
+.gc-photo-progress-card {
+    margin-top: 6px;
+    width: min(300px, 100%);
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.45);
+    background: rgba(5, 12, 8, 0.85);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    box-shadow: 0 0 16px rgba(var(--gc-primary-rgb), 0.14);
+}
+.gc-progress-bar {
+    height: 6px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+.gc-progress-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, rgba(var(--gc-primary-rgb), 0.65), var(--gc-primary));
+    transition: width 0.2s ease;
+}
+.gc-progress-fill.indeterminate {
+    animation: gcIndeterminate 1.4s ease-in-out infinite;
+}
+
+/* Pan/Zoom Soul Gem Constellation Upgrades */
+.sg-stardust-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+}
+.sg-stage {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    z-index: 2;
+    overflow: hidden;
+}
+.sg-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+.sg-bg-echo {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 24px;
+    animation: gcFadeIn 0.24s ease;
+}
+.sg-core-group {
+    cursor: pointer;
+    outline: none;
+}
+.sg-core-aura {
+    animation: sgAuraPulse var(--sg-pulse-dur, 4.2s) ease-in-out infinite;
+    transform-origin: 0 0;
+}
+.sg-gem-crystal {
+    animation: sgAuraPulse var(--sg-pulse-dur, 4.2s) ease-in-out infinite;
+    transform-origin: 0 0;
+}
+.sg-rune-ring-outer {
+    animation: gcSpin 42s linear infinite;
+    transform-origin: 0 0;
+}
+.sg-rune-ring-inner {
+    animation: gcSpin 28s linear infinite reverse;
+    transform-origin: 0 0;
+}
+@keyframes sgAuraPulse {
+    0%, 100% { transform: scale(1); opacity: 0.88; }
+    50% { transform: scale(1.06); opacity: 1; }
+}
+.sg-core-label {
+    font-family: var(--gc-font-mono);
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 0.2em;
+    pointer-events: none;
+}
+.sg-core-sub {
+    font-family: var(--gc-font-mono);
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    fill: rgba(235, 245, 238, 0.56);
+    pointer-events: none;
+}
+.sg-zoom-hud {
+    position: absolute;
+    bottom: 34px;
+    right: 14px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 999px;
+    background: rgba(5, 11, 8, 0.82);
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.26);
+    backdrop-filter: blur(8px);
+}
+.sg-hint {
+    position: absolute;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    font-size: 8.5px;
+    letter-spacing: 0.12em;
+    color: rgba(235, 245, 238, 0.48);
+    pointer-events: none;
+    white-space: nowrap;
+}
+.sg-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(2, 6, 4, 0.42);
+    backdrop-filter: blur(4px);
+    animation: gcFadeIn 0.2s ease;
+}
+.sg-raised-window {
+    width: min(560px, 94vw);
+    max-height: 82vh;
+    padding: 16px 18px;
+    border-radius: 14px;
+    background: rgba(6, 14, 10, 0.86);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--node-color, var(--gc-primary));
+    box-shadow: 0 0 42px rgba(0, 0, 0, 0.72), 0 0 22px rgba(var(--gc-primary-rgb), 0.22);
+    display: flex;
+    flex-direction: column;
 }

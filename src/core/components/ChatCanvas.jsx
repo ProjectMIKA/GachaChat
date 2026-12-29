@@ -1,9 +1,12 @@
 // ✨ GACHACHAT ACTIVE CHAT CANVAS — Exact GachaSwipe 2-row frosted HUD + MOOD + Soul Gem ✨
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { getMoodMeta, MOOD_KEYS } from '../engines/moodEngine.js';
+import { getMoodMeta } from '../engines/moodEngine.js';
 import { computeMeowDiagnostic } from '../engines/meowEngine.js';
 import {
     BackIcon,
+    CopyIcon,
+    EditIcon,
+    HamburgerIcon,
     ImageIcon,
     LocationPinIcon,
     MemoryIcon,
@@ -15,6 +18,8 @@ import {
     SpeakerIcon,
     StopIcon,
     ThoughtIcon,
+    ThreadsIcon,
+    TrashIcon,
 } from './Icons.jsx';
 
 function formatTime(ts) {
@@ -32,7 +37,7 @@ function renderFormattedText(text) {
         if (seg.startsWith('*') && seg.endsWith('*') && seg.length > 2) {
             return <span key={i} className="gc-rp-italic">{seg}</span>;
         }
-        return <React.Fragment key={i}>{seg}</React.Fragment>;
+        return <span key={i} className="gc-dialogue-text">{seg}</span>;
     });
 }
 
@@ -51,22 +56,43 @@ export default function ChatCanvas({
     onBack,
     onOpenMeow,
     onOpenSoul,
+    onOpenMood,
+    onOpenThreads,
     onOpenProfile,
     onOpenArchive,
     onOpenOobTrace,
     onOpenLightbox,
     onShowPopup,
     onOpenSettings,
+    onToast,
 }) {
     const isGroup = Boolean(group);
     const [input, setInput] = useState('');
     const [sysMenuOpen, setSysMenuOpen] = useState(false);
-    const [moodMenuOpen, setMoodMenuOpen] = useState(false);
     const [groupSoulOpen, setGroupSoulOpen] = useState(false);
     const [groupLocOpen, setGroupLocOpen] = useState(false);
     const [expandedThoughts, setExpandedThoughts] = useState({});
+    const [openMenuMsgId, setOpenMenuMsgId] = useState('');
+    const [editingMsgId, setEditingMsgId] = useState('');
+    const [editDraft, setEditDraft] = useState('');
     const [isSpeaking, setIsSpeaking] = useState(false);
     const feedRef = useRef(null);
+
+    const charThreadCount = useMemo(
+        () => (character ? threads.filter((t) => t.characterId === character.id).length : 0),
+        [threads, character],
+    );
+
+    const copyText = async (txt) => {
+        try {
+            if (navigator?.clipboard?.writeText) {
+                await navigator.clipboard.writeText(String(txt || ''));
+                onToast?.('Copied message!');
+                return;
+            }
+        } catch { /* fallback */ }
+        onToast?.('Clipboard unavailable.');
+    };
 
     const slotted = settings.slottedCartridges || {};
     const showMeow = Boolean(slotted.meow && settings.enableMeowEngine !== false);
@@ -219,30 +245,10 @@ export default function ChatCanvas({
                                         <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.requestPhoto?.(character?.id, thread?.id); }}>
                                             <ImageIcon size={11} /> Request Photo
                                         </button>
-                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.newThread?.(character?.id); }}>New Thread / Branch</button>
-                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.logMemoryNow?.(character?.id, thread?.id); }}>Log Memory Now</button>
-                                        {host.capabilities?.hasKvAudit && (
-                                            <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.summarizeNow?.(thread?.id); }}>
-                                                Compact Context {kvAudit ? `(${kvAudit.totalTokens}t)` : ''}
-                                            </button>
-                                        )}
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenThreads?.(); }}>
+                                            <ThreadsIcon size={11} /> Threads &amp; Branches ({charThreadCount})
+                                        </button>
                                         <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenArchive?.(); }}>ChatCtrl Archives</button>
-                                        {threads.filter((t) => t.characterId === character?.id).length > 1 && (
-                                            <>
-                                                <div className="gc-micro-label" style={{ padding: '4px 4px 2px' }}>&gt; THREADS</div>
-                                                {threads.filter((t) => t.characterId === character?.id).slice(0, 5).map((t) => (
-                                                    <button
-                                                        key={t.id}
-                                                        type="button"
-                                                        className="gc-dropdown-item"
-                                                        style={t.id === thread?.id ? { borderColor: 'var(--gc-primary)', color: 'var(--gc-primary)' } : undefined}
-                                                        onClick={() => { setSysMenuOpen(false); host.selectThread?.(t.id); }}
-                                                    >
-                                                        {t.title || 'Thread'}
-                                                    </button>
-                                                ))}
-                                            </>
-                                        )}
                                     </>
                                 )}
                                 {isGroup && (
@@ -264,36 +270,11 @@ export default function ChatCanvas({
                                 type="button"
                                 className="gc-hud-pill mood"
                                 style={{ '--mood-color': moodMeta.color }}
-                                title="Display-only mood (zero prompt interference)"
-                                onClick={() => setMoodMenuOpen((v) => !v)}
+                                title="Open Neural Mood Sync (display only)"
+                                onClick={() => onOpenMood?.(activeMoodLabel)}
                             >
                                 MOOD: {moodMeta.label}
                             </button>
-                        )}
-                        {moodMenuOpen && (
-                            <div className="gc-dropdown-menu" style={{ right: 44, minWidth: 165 }}>
-                                <div className="gc-micro-label" style={{ padding: '2px 4px' }}>&gt; DISPLAY_MOOD</div>
-                                <div style={{ fontSize: 9, color: 'var(--gc-text-dim)', padding: '0 4px 4px' }}>
-                                    Visual only — never alters prompts.
-                                </div>
-                                {MOOD_KEYS.map((k) => {
-                                    const meta = getMoodMeta(k);
-                                    return (
-                                        <button
-                                            key={k}
-                                            type="button"
-                                            className="gc-dropdown-item"
-                                            style={{ color: meta.color }}
-                                            onClick={() => {
-                                                setMoodMenuOpen(false);
-                                                if (character) host.updateCharacter?.(character.id, { mood: k });
-                                            }}
-                                        >
-                                            ● {meta.label}
-                                        </button>
-                                    );
-                                })}
-                            </div>
                         )}
 
                         {showSoulGem && (
@@ -350,14 +331,88 @@ export default function ChatCanvas({
                             )}
 
                             {msg.content && (
-                                <div className={`gc-bubble ${isUser ? 'user' : 'assistant'}`}>
-                                    {!isUser && <span className="gc-bubble-lead">&gt;</span>}
-                                    {renderFormattedText(msg.content)}
+                                <div className={`gc-msg-bubble-wrap ${isUser ? 'user' : 'assistant'}`}>
+                                    {editingMsgId === msg.id ? (
+                                        <div className={`gc-bubble ${isUser ? 'user' : 'assistant'}`} style={{ width: '100%', maxWidth: 420 }}>
+                                            <textarea
+                                                className="gc-textarea"
+                                                rows={4}
+                                                value={editDraft}
+                                                onChange={(e) => setEditDraft(e.target.value)}
+                                                autoFocus
+                                            />
+                                            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                                                <button
+                                                    type="button"
+                                                    className="gc-btn"
+                                                    onClick={() => {
+                                                        host.editMessage?.(thread?.id, msg.id, editDraft);
+                                                        setEditingMsgId('');
+                                                        setEditDraft('');
+                                                    }}
+                                                >
+                                                    SAVE
+                                                </button>
+                                                <button type="button" className="gc-btn gc-btn-ghost" onClick={() => setEditingMsgId('')}>
+                                                    CANCEL
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className={`gc-bubble ${isUser ? 'user' : 'assistant'}`}>
+                                            {!isUser && <span className="gc-bubble-lead">&gt;</span>}
+                                            {renderFormattedText(msg.content)}
+                                        </div>
+                                    )}
+
+                                    {!isGroup && editingMsgId !== msg.id && (
+                                        <div className="gc-msg-menu-anchor">
+                                            <button
+                                                type="button"
+                                                className={`gc-msg-menu-btn ${openMenuMsgId === msg.id ? 'open' : ''}`}
+                                                title="Message controls"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setOpenMenuMsgId((cur) => (cur === msg.id ? '' : msg.id));
+                                                }}
+                                            >
+                                                <HamburgerIcon size={12} />
+                                            </button>
+                                            {openMenuMsgId === msg.id && (
+                                                <div className={`gc-msg-popover ${isUser ? 'left' : 'right'}`} onClick={(e) => e.stopPropagation()}>
+                                                    <button type="button" className="gc-dropdown-item" onClick={() => { setOpenMenuMsgId(''); setEditingMsgId(msg.id); setEditDraft(msg.content || ''); }}>
+                                                        <EditIcon size={11} /> Edit
+                                                    </button>
+                                                    {!isUser && (
+                                                        <button type="button" className="gc-dropdown-item" onClick={() => { setOpenMenuMsgId(''); host.regenerate?.(thread?.id, msg.id); }}>
+                                                            <RefreshIcon size={11} /> Regenerate
+                                                        </button>
+                                                    )}
+                                                    {!isUser && messages[messages.length - 1]?.id === msg.id && (
+                                                        <button type="button" className="gc-dropdown-item" onClick={() => { setOpenMenuMsgId(''); host.continueReply?.(thread?.id); }}>
+                                                            → Continue
+                                                        </button>
+                                                    )}
+                                                    <button type="button" className="gc-dropdown-item" onClick={() => { setOpenMenuMsgId(''); copyText(msg.content); }}>
+                                                        <CopyIcon size={11} /> Copy
+                                                    </button>
+                                                    {!isUser && slotted.purr !== false && (
+                                                        <button type="button" className="gc-dropdown-item" onClick={() => { setOpenMenuMsgId(''); host.speakMessage?.(msg); }}>
+                                                            <SpeakerIcon size={11} /> Speak
+                                                        </button>
+                                                    )}
+                                                    <button type="button" className="gc-dropdown-item danger" onClick={() => { setOpenMenuMsgId(''); host.deleteMessage?.(thread?.id, msg.id); }}>
+                                                        <TrashIcon size={11} /> Delete
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             )}
 
                             {/* Deferred photo consent card */}
-                            {msg.photoStatus === 'pending' && (
+                            {(msg.photoStatus === 'pending' && !msg.photoProgress?.directing) && (
                                 <div className="gc-card" style={{ marginTop: 6, marginBottom: 0, maxWidth: 300, borderColor: 'var(--gc-secondary)' }}>
                                     <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-secondary)', fontWeight: 800, marginBottom: 6 }}>
                                         {msg.speakerName || character?.name || 'Character'} wants to send an image...
@@ -369,9 +424,42 @@ export default function ChatCanvas({
                                 </div>
                             )}
 
-                            {msg.photoStatus === 'generating' && (
-                                <div className="gc-mono" style={{ marginTop: 6, fontSize: 10, color: 'var(--gc-primary)', padding: '6px 10px', border: '1px dashed var(--gc-primary)', borderRadius: 8 }}>
-                                    SYNTHESIZING IMAGE...
+                            {(msg.photoStatus === 'generating' || msg.photoProgress?.directing) && (() => {
+                                const pp = msg.photoProgress || {};
+                                const pct = Math.max(0, Math.min(100, Number(pp.percent) || 0));
+                                const step = Number(pp.step) || 0;
+                                const totalSteps = Number(pp.totalSteps) || 0;
+                                const statusText = pp.directing
+                                    ? 'OOB DIRECTOR COMPOSING SCENE...'
+                                    : (pp.status || 'SYNTHESIZING IMAGE...');
+                                return (
+                                    <div className="gc-photo-progress-card">
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                            <span className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                {statusText}
+                                            </span>
+                                            <span className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-secondary)', flexShrink: 0 }}>
+                                                {totalSteps > 0 ? `STEP ${step}/${totalSteps} · ${pct}%` : (pct > 0 ? `${pct}%` : '...')}
+                                            </span>
+                                        </div>
+                                        <div className="gc-progress-bar">
+                                            <div
+                                                className={`gc-progress-fill ${pct === 0 ? 'indeterminate' : ''}`}
+                                                style={{ width: pct > 0 ? `${pct}%` : '40%' }}
+                                            />
+                                        </div>
+                                    </div>
+                                );
+                            })()}
+
+                            {msg.photoStatus === 'error' && (
+                                <div className="gc-card" style={{ marginTop: 6, marginBottom: 0, maxWidth: 300, borderColor: 'rgba(255,85,119,0.5)' }}>
+                                    <div className="gc-mono" style={{ fontSize: 10, color: '#FF7799', marginBottom: 6 }}>
+                                        IMAGE ERROR: {msg.photoProgress?.error || 'Generation failed'}
+                                    </div>
+                                    <button type="button" className="gc-btn" onClick={() => host.rerollPhoto?.(thread?.id, msg.id)}>
+                                        <RefreshIcon size={11} /> RETRY
+                                    </button>
                                 </div>
                             )}
 

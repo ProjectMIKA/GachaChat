@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    buildGeofenceJudgePrompt,
     computeMeowDiagnostic,
     extractCurrentLocationTag,
     parseMeowScheduleXml,
@@ -62,4 +63,12 @@ test('explicit XML/pinned live location DOES trigger deviation diagnostic', () =
     const diag = computeMeowDiagnostic(char, new Date('2026-12-28T23:30:00'));
     assert.equal(diag.deviationDetected, true);
     assert.equal(diag.livePingText, 'Rainy Rooftop');
+
+    const geoPrompt = buildGeofenceJudgePrompt({
+        characterName: 'Mika',
+        scheduledPlace: 'Home Desk',
+        currentLocation: 'Home Desk',
+        recentMessages: [{ role: 'user', content: 'Let us pitch the tent at the campsite!' }],
+    });
+    assert.ok(geoPrompt.includes('campsite'));
 });

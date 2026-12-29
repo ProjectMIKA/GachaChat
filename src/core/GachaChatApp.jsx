@@ -10,6 +10,8 @@ import ChatCanvas from './components/ChatCanvas.jsx';
 import SettingsTerminal from './components/SettingsTerminal.jsx';
 import SoulGemView from './components/SoulGemView.jsx';
 import MeowDiagnosticModal from './components/MeowDiagnosticModal.jsx';
+import MoodSyncModal from './components/MoodSyncModal.jsx';
+import ThreadsModal from './components/ThreadsModal.jsx';
 import CharacterProfileModal from './components/CharacterProfileModal.jsx';
 import GroupCreatorModal from './components/GroupCreatorModal.jsx';
 import LaylaRosterModal from './components/LaylaRosterModal.jsx';
@@ -52,6 +54,8 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
     const [screen, setScreen] = useState(() => (layoutMode === 'theater' ? 'chat' : 'inbox'));
     const [activeGroupId, setActiveGroupId] = useState('');
     const [meowChar, setMeowChar] = useState(null);
+    const [moodModalValue, setMoodModalValue] = useState('');
+    const [showThreadsModal, setShowThreadsModal] = useState(false);
     const [profileChar, setProfileChar] = useState(null);
     const [soulCharId, setSoulCharId] = useState('');
     const [showGroupCreator, setShowGroupCreator] = useState(false);
@@ -152,6 +156,21 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         setScreen('soul');
     };
 
+    const visualVars = useMemo(() => ({
+        ...vars,
+        ...(state.settings.dialogueTextColor ? { '--gc-dialogue-color': state.settings.dialogueTextColor } : {}),
+        ...(state.settings.roleplayTextColor ? { '--gc-action-color': state.settings.roleplayTextColor } : {}),
+    }), [vars, state.settings.dialogueTextColor, state.settings.roleplayTextColor]);
+
+    const appClassNames = [
+        'gc-app',
+        `gc-font-${state.settings.fontSize || 'md'}`,
+        state.settings.scanlines !== false ? 'gc-scanlines' : '',
+        state.settings.chatGlowEnabled === false ? 'gc-no-glow' : '',
+        state.settings.compactChatLayout ? 'gc-compact' : '',
+        useSplit ? 'gc-split' : '',
+    ].filter(Boolean).join(' ');
+
     if (!bootDone) {
         return (
             <div className={`gc-app gc-font-${state.settings.fontSize || 'md'} ${state.settings.scanlines !== false ? 'gc-scanlines' : ''}`} data-gc-theme={themeId} style={vars}>
@@ -178,9 +197,9 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
 
     return (
         <div
-            className={`gc-app gc-font-${state.settings.fontSize || 'md'} ${state.settings.scanlines !== false ? 'gc-scanlines' : ''} ${useSplit ? 'gc-split' : ''}`}
+            className={appClassNames}
             data-gc-theme={themeId}
-            style={vars}
+            style={visualVars}
         >
             {screen === 'bridge' && (
                 <BridgeStandbyDeck
@@ -233,6 +252,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     threads={state.threads}
                     activeId={activeGroup ? activeGroup.id : activeCharacter?.id}
                     activeIsGroup={Boolean(activeGroup)}
+                    settings={state.settings}
                     host={host}
                     onSelectChat={handleSelectChat}
                     onOpenSettings={() => setScreen('settings')}
@@ -261,12 +281,15 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                             onBack={useSplit ? null : () => setScreen('inbox')}
                             onOpenMeow={(c) => setMeowChar(c)}
                             onOpenSoul={handleOpenSoul}
+                            onOpenMood={(m) => setMoodModalValue(m || activeCharacter?.mood || 'CALM')}
+                            onOpenThreads={() => setShowThreadsModal(true)}
                             onOpenProfile={(c) => setProfileChar(c)}
                             onOpenArchive={() => setShowArchive(true)}
                             onOpenOobTrace={(trace) => setOobTrace(trace)}
                             onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
                             onShowPopup={(title, body) => setPopup({ title, body })}
                             onOpenSettings={() => setScreen('settings')}
+                            onToast={showToast}
                         />
                     ) : (
                         <div className="gc-mono" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--gc-text-dim)', fontSize: 12 }}>
@@ -279,14 +302,35 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
             {meowChar && (
                 <MeowDiagnosticModal
                     character={state.characters.find((c) => c.id === meowChar.id) || meowChar}
+                    meowCompiling={Boolean(state.meowCompiling)}
                     host={host}
                     onClose={() => setMeowChar(null)}
+                />
+            )}
+
+            {moodModalValue && activeCharacter && (
+                <MoodSyncModal
+                    character={activeCharacter}
+                    activeMood={moodModalValue}
+                    host={host}
+                    onClose={() => setMoodModalValue('')}
+                />
+            )}
+
+            {showThreadsModal && activeCharacter && (
+                <ThreadsModal
+                    character={activeCharacter}
+                    threads={state.threads}
+                    activeThreadId={activeThread?.id || ''}
+                    host={host}
+                    onClose={() => setShowThreadsModal(false)}
                 />
             )}
 
             {profileChar && (
                 <CharacterProfileModal
                     character={state.characters.find((c) => c.id === profileChar.id) || profileChar}
+                    settings={state.settings}
                     host={host}
                     onOpenSoul={handleOpenSoul}
                     onOpenMeow={(c) => setMeowChar(c)}

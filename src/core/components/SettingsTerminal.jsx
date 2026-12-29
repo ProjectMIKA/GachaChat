@@ -374,6 +374,98 @@ export default function SettingsTerminal({
                                     </label>
                                 </div>
                             )}
+                            <div className="gc-micro-label" style={{ marginTop: 10, marginBottom: 4 }}>CHAT TEXT SIZE</div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 5, marginBottom: 10 }}>
+                                {[
+                                    { id: 'xs', label: 'XS' },
+                                    { id: 'sm', label: 'SM' },
+                                    { id: 'md', label: 'MD' },
+                                    { id: 'lg', label: 'LG' },
+                                    { id: 'xl', label: 'XL' },
+                                ].map((sz) => (
+                                    <button
+                                        key={sz.id}
+                                        type="button"
+                                        className={`gc-btn ${(settings.fontSize || 'md') === sz.id ? '' : 'gc-btn-ghost'}`}
+                                        style={{ fontSize: 10, padding: '5px 4px' }}
+                                        onClick={() => setPatch({ fontSize: sz.id })}
+                                    >
+                                        {sz.label}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <div className="gc-micro-label" style={{ marginBottom: 4 }}>SPOKEN DIALOGUE COLOR</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                                {[
+                                    { label: 'Theme', hex: '' },
+                                    { label: 'White', hex: '#F3F6F4' },
+                                    { label: 'Mint', hex: '#B8FFD0' },
+                                    { label: 'Ivory', hex: '#FFF2D9' },
+                                    { label: 'Ice', hex: '#CCF6FF' },
+                                ].map((sw) => (
+                                    <button
+                                        key={sw.label}
+                                        type="button"
+                                        title={sw.label}
+                                        className={`gc-btn ${(settings.dialogueTextColor || '') === sw.hex ? '' : 'gc-btn-ghost'}`}
+                                        style={{ fontSize: 9, padding: '3px 7px', color: sw.hex || undefined }}
+                                        onClick={() => setPatch({ dialogueTextColor: sw.hex })}
+                                    >
+                                        {sw.label}
+                                    </button>
+                                ))}
+                                <input
+                                    type="color"
+                                    value={settings.dialogueTextColor || '#E8F4EB'}
+                                    onChange={(e) => setPatch({ dialogueTextColor: e.target.value })}
+                                    style={{ width: 28, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            <div className="gc-micro-label" style={{ marginBottom: 4 }}>ACTION (*ITALIC*) COLOR</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                                {[
+                                    { label: 'Theme', hex: '' },
+                                    { label: 'Mint', hex: '#6BFF95' },
+                                    { label: 'Gold', hex: '#FFD580' },
+                                    { label: 'Pink', hex: '#FF8CD4' },
+                                    { label: 'Violet', hex: '#D2A8FF' },
+                                    { label: 'Mist', hex: '#9CB4A4' },
+                                ].map((sw) => (
+                                    <button
+                                        key={sw.label}
+                                        type="button"
+                                        title={sw.label}
+                                        className={`gc-btn ${(settings.roleplayTextColor || '') === sw.hex ? '' : 'gc-btn-ghost'}`}
+                                        style={{ fontSize: 9, padding: '3px 7px', color: sw.hex || undefined }}
+                                        onClick={() => setPatch({ roleplayTextColor: sw.hex })}
+                                    >
+                                        {sw.label}
+                                    </button>
+                                ))}
+                                <input
+                                    type="color"
+                                    value={settings.roleplayTextColor || '#9CB4A4'}
+                                    onChange={(e) => setPatch({ roleplayTextColor: e.target.value })}
+                                    style={{ width: 28, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                                />
+                            </div>
+
+                            <label className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 9.5, color: 'var(--gc-text-dim)', marginBottom: 8 }}>
+                                <span>BACKDROP OPACITY ({Math.round((Number(settings.backdropOpacity) || 0.28) * 100)}%)</span>
+                                <input
+                                    type="range"
+                                    min="0"
+                                    max="0.6"
+                                    step="0.02"
+                                    value={Number(settings.backdropOpacity ?? 0.28)}
+                                    onChange={(e) => setPatch({ backdropOpacity: Number(e.target.value) })}
+                                />
+                            </label>
+
+                            <ToggleRow label="Chat Glow Effects" desc="Neon halos around chat bubbles, pills & composer. Disable for flat crisp text." checked={settings.chatGlowEnabled !== false} onChange={(v) => setPatch({ chatGlowEnabled: v })} />
+                            <ToggleRow label="Compact Chat Layout" desc="Tighter bubble padding and vertical message spacing." checked={Boolean(settings.compactChatLayout)} onChange={(v) => setPatch({ compactChatLayout: v })} />
                             <ToggleRow label="Scanlines Overlay" checked={settings.scanlines !== false} onChange={(v) => setPatch({ scanlines: v })} />
                             <ToggleRow label="Cinematic Backdrop" checked={settings.cinematicChatBg !== false} onChange={(v) => setPatch({ cinematicChatBg: v })} />
                             <ToggleRow label="Quick Replies Bar" desc="Hidden by default — optional prompt pills above composer." checked={Boolean(settings.quickRepliesEnabled)} onChange={(v) => setPatch({ quickRepliesEnabled: v })} />

@@ -6,18 +6,18 @@
 export const MOOD_AFFECTS_PROMPT = false;
 
 export const MOOD_CATALOG = Object.freeze({
-    CALM: { label: 'CALM', color: '#00FF41', glyph: '●' },
-    WARM: { label: 'WARM', color: '#FFB000', glyph: '●' },
-    COZY: { label: 'COZY', color: '#FFD54F', glyph: '●' },
-    PLAYFUL: { label: 'PLAYFUL', color: '#39FF14', glyph: '●' },
-    MISCHIEVOUS: { label: 'MISCHIEVOUS', color: '#B533FF', glyph: '●' },
-    CURIOUS: { label: 'CURIOUS', color: '#00E5FF', glyph: '●' },
-    FLUSTERED: { label: 'FLUSTERED', color: '#FF6EC7', glyph: '●' },
-    HEATED: { label: 'HEATED', color: '#FF107A', glyph: '●' },
-    TENSE: { label: 'TENSE', color: '#FF5533', glyph: '●' },
-    SOFT: { label: 'SOFT', color: '#9DF7B1', glyph: '●' },
-    TIRED: { label: 'TIRED', color: '#88A29A', glyph: '●' },
-    FOCUSED: { label: 'FOCUSED', color: '#38BDF8', glyph: '●' },
+    CALM: { label: 'CALM', color: '#00FF41', glyph: '●', intensity: 45, desc: 'Relaxed baseline — steady, unhurried presence.' },
+    WARM: { label: 'WARM', color: '#FFB000', glyph: '●', intensity: 68, desc: 'Affectionate & inviting — golden conversation vibe.' },
+    COZY: { label: 'COZY', color: '#FFD54F', glyph: '●', intensity: 62, desc: 'Wrapped in comfort — soft lounge energy.' },
+    PLAYFUL: { label: 'PLAYFUL', color: '#39FF14', glyph: '●', intensity: 74, desc: 'Lighthearted & bouncy — teasing energy up.' },
+    MISCHIEVOUS: { label: 'MISCHIEVOUS', color: '#B533FF', glyph: '●', intensity: 82, desc: 'Plotting harmless chaos — smug smirk detected.' },
+    CURIOUS: { label: 'CURIOUS', color: '#00E5FF', glyph: '●', intensity: 65, desc: 'Locked in & intrigued — leaning closer.' },
+    FLUSTERED: { label: 'FLUSTERED', color: '#FF6EC7', glyph: '●', intensity: 86, desc: 'Blushing & caught off guard — composure wobbling.' },
+    HEATED: { label: 'HEATED', color: '#FF107A', glyph: '●', intensity: 95, desc: 'High intensity — pulse spiked, electric atmosphere.' },
+    TENSE: { label: 'TENSE', color: '#FF5533', glyph: '●', intensity: 78, desc: 'Sharp edge active — dramatic tension rising.' },
+    SOFT: { label: 'SOFT', color: '#9DF7B1', glyph: '●', intensity: 58, desc: 'Gentle & tender — quiet, close warmth.' },
+    TIRED: { label: 'TIRED', color: '#88A29A', glyph: '●', intensity: 30, desc: 'Sleepy & low-battery — late-night drowsy mood.' },
+    FOCUSED: { label: 'FOCUSED', color: '#38BDF8', glyph: '●', intensity: 70, desc: 'Sharp concentration — dialed into the moment.' },
 });
 
 export const MOOD_KEYS = Object.freeze(Object.keys(MOOD_CATALOG));

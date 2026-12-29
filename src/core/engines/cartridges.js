@@ -223,14 +223,18 @@ export function createDefaultSettings(overrides = {}) {
         customThemePrimary: '#00FF41',
         customThemeSecondary: '#FFB000',
         roleplayTextColor: '',
+        dialogueTextColor: '',
         backdropOpacity: 0.28,
         cinematicChatBg: true,
+        chatGlowEnabled: true,
+        compactChatLayout: false,
         scanlines: true,
         fontSize: 'md',
         quickRepliesEnabled: false,
         quickReplies: [...DEFAULT_QUICK_REPLIES],
         showThoughtChips: true,
         theaterSplitView: true,
+        clineLinkedCharacterId: 'mika',
 
         // Cartridges & Presets
         slottedCartridges: { ...DEFAULT_SLOTTED_CARTRIDGES },

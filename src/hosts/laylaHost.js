@@ -182,6 +182,7 @@ export function createLaylaHost() {
         soulFilesByChar: {},
         settings: createDefaultSettings(saved.settings || {}),
         bridgeStatus: { connected: false, logs: [] },
+        meowCompiling: false,
         laylaEngines: [],
         laylaImageModels: [],
         perchanceStatus: {},
@@ -481,7 +482,11 @@ export function createLaylaHost() {
     const sendImageForMessage = async (thread, msgId, char, hint = '') => {
         const msgIdx = thread.messages.findIndex((m) => m.id === msgId);
         if (msgIdx < 0) return;
-        thread.messages[msgIdx] = { ...thread.messages[msgIdx], photoStatus: 'generating' };
+        thread.messages[msgIdx] = {
+            ...thread.messages[msgIdx],
+            photoStatus: 'generating',
+            photoProgress: { directing: true, status: 'OOB DIRECTOR COMPOSING SCENE...', step: 0, totalSteps: 0, percent: 0, error: '' },
+        };
         emit();
 
         const imgSettings = state.settings.imageSettings || {};
@@ -521,13 +526,42 @@ export function createLaylaHost() {
             strictCensor: Boolean(state.settings.strictImageCensor),
         });
 
+        let lastProgressEmit = 0;
+        thread.messages[msgIdx] = {
+            ...thread.messages[msgIdx],
+            photoProgress: { directing: false, status: 'Dispatching to image engine...', step: 0, totalSteps: 0, percent: 0, error: '' },
+        };
+        notifyOnly();
+
         try {
             const dataUrl = await generateImage(assembled.prompt, assembled.negativePrompt, {
                 referenceImageUrl: char.avatarDataUrl,
+                onProgress: (status, step, totalSteps) => {
+                    const now = Date.now();
+                    if (now - lastProgressEmit < 120 && step < totalSteps) return;
+                    lastProgressEmit = now;
+                    const sNum = Number(step) || 0;
+                    const tNum = Number(totalSteps) || 0;
+                    const pct = tNum > 0 ? Math.min(100, Math.round((sNum / tNum) * 100)) : 0;
+                    thread.messages[msgIdx] = {
+                        ...thread.messages[msgIdx],
+                        photoStatus: 'generating',
+                        photoProgress: {
+                            directing: false,
+                            status: String(status || 'Rendering...').slice(0, 100),
+                            step: sNum,
+                            totalSteps: tNum,
+                            percent: pct,
+                            error: '',
+                        },
+                    };
+                    notifyOnly();
+                },
             });
             thread.messages[msgIdx] = {
                 ...thread.messages[msgIdx],
                 photoStatus: 'done',
+                photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 100, error: '' },
                 imageDataUrl: dataUrl,
                 generatedImagePrompt: assembled.prompt,
                 oobTrace,
@@ -536,6 +570,7 @@ export function createLaylaHost() {
             thread.messages[msgIdx] = {
                 ...thread.messages[msgIdx],
                 photoStatus: 'error',
+                photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 0, error: String(err?.message || err) },
                 generatedImagePrompt: assembled.prompt,
                 oobTrace,
             };
@@ -555,6 +590,8 @@ export function createLaylaHost() {
                 const prompt = buildGeofenceJudgePrompt({
                     characterName: char.name,
                     scheduledPlace: diag.scheduledPlace,
+                    currentLocation: diag.liveLocation?.place || '',
+                    recentMessages: thread.messages.slice(-6),
                     currentText: assistantMsg.content,
                 });
                 const raw = await callLlm([{ role: 'user', content: prompt }], { maxTokens: 80, temperature: 0.1, isOob: true });
@@ -583,7 +620,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.3.1',
+            appVersion: '1.4.0',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -1009,6 +1046,7 @@ export function createLaylaHost() {
                     personality: d?.personality || '',
                     scenario: d?.scenario || '',
                     first_mes: d?.first_mes || '',
+                    alternate_greetings: Array.isArray(d?.alternate_greetings) ? d.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean) : [],
                     system_prompt: d?.system_prompt || '',
                     post_history_instructions: d?.post_history_instructions || '',
                     tags: Array.isArray(d?.tags) ? d.tags.map(String) : [],
@@ -1076,20 +1114,57 @@ export function createLaylaHost() {
             state.groups = state.groups.filter((g) => g.id !== groupId);
             emit();
         },
-        newThread(characterId) {
+        newThread(characterId, opts = {}) {
             const char = state.characters.find((c) => c.id === characterId);
             if (!char) return;
+            const greeting = opts.blank
+                ? ''
+                : (typeof opts.greetingText === 'string' ? opts.greetingText.trim() : (char.first_mes || ''));
             const t = {
                 id: makeId('thr'),
                 characterId,
                 title: `${char.name} #${state.threads.filter((x) => x.characterId === characterId).length + 1}`,
                 anchoredStart: 0,
                 summary: '',
-                messages: char.first_mes ? [{ id: makeId('msg'), role: 'assistant', content: char.first_mes, timestamp: Date.now(), speakerName: char.name, mood: char.mood || 'CALM' }] : [],
+                messages: greeting ? [{ id: makeId('msg'), role: 'assistant', content: greeting, timestamp: Date.now(), speakerName: char.name, mood: char.mood || 'CALM' }] : [],
                 updatedAt: Date.now(),
             };
             state.threads = [t, ...state.threads];
             state.activeThreadId = t.id;
+            emit();
+        },
+        renameThread(threadId, title) {
+            const clean = String(title || '').trim().slice(0, 80);
+            if (!clean) return;
+            state.threads = state.threads.map((t) => (t.id === threadId ? { ...t, title: clean, updatedAt: Date.now() } : t));
+            emit();
+        },
+        deleteThread(threadId) {
+            const target = state.threads.find((t) => t.id === threadId);
+            if (!target) return;
+            const siblings = state.threads.filter((t) => t.characterId === target.characterId);
+            if (siblings.length <= 1) { addToast('Keep at least one thread.'); return; }
+            state.threads = state.threads.filter((t) => t.id !== threadId);
+            if (state.activeThreadId === threadId) {
+                const next = state.threads.find((t) => t.characterId === target.characterId) || state.threads[0];
+                state.activeThreadId = next?.id || '';
+            }
+            emit();
+        },
+        editMessage(threadId, msgId, text) {
+            const thread = state.threads.find((t) => t.id === threadId);
+            if (!thread) return;
+            const msg = thread.messages.find((m) => m.id === msgId);
+            if (!msg) return;
+            msg.content = String(text ?? '');
+            thread.updatedAt = Date.now();
+            emit();
+        },
+        deleteMessage(threadId, msgId) {
+            const thread = state.threads.find((t) => t.id === threadId);
+            if (!thread) return;
+            thread.messages = thread.messages.filter((m) => m.id !== msgId);
+            thread.updatedAt = Date.now();
             emit();
         },
         selectThread(threadId) {
@@ -1292,10 +1367,15 @@ export function createLaylaHost() {
                 await host.sendGroupMessage(groupId, '...');
             }
         },
-        async regenerate(threadId) {
+        async regenerate(threadId, targetMsgId = '') {
             const thread = state.threads.find((t) => t.id === threadId);
             if (!thread || thread.messages.length === 0) return;
-            if (thread.messages[thread.messages.length - 1].role === 'assistant') thread.messages.pop();
+            if (targetMsgId) {
+                const idx = thread.messages.findIndex((m) => m.id === targetMsgId);
+                if (idx >= 0) thread.messages = thread.messages.slice(0, idx);
+            } else if (thread.messages[thread.messages.length - 1].role === 'assistant') {
+                thread.messages.pop();
+            }
             const lastUser = [...thread.messages].reverse().find((m) => m.role === 'user');
             if (lastUser) {
                 thread.messages = thread.messages.filter((m) => m.id !== lastUser.id);
@@ -1335,9 +1415,14 @@ export function createLaylaHost() {
         },
         async meowCompile(charId) {
             const char = state.characters.find((c) => c.id === charId);
-            if (!char) return;
+            if (!char || state.meowCompiling) return;
+            state.meowCompiling = true;
+            notifyOnly();
             try {
-                const raw = await callLlm([{ role: 'user', content: buildMeowCompilePrompt(char) }], { maxTokens: 900, temperature: 0.7, isOob: true });
+                const raw = await callLlm(
+                    [{ role: 'user', content: buildMeowCompilePrompt(char, { variationSeed: Date.now() }) }],
+                    { maxTokens: 900, temperature: 0.78, isOob: true },
+                );
                 const parsed = parseMeowScheduleXml(raw);
                 if (parsed) {
                     host.updateCharacter(charId, { meowRoutine: parsed });
@@ -1346,7 +1431,10 @@ export function createLaylaHost() {
                     addToast('Schedule compile returned incomplete XML.');
                 }
             } catch (err) {
-                addToast(err.message);
+                addToast(`M.E.O.W. compile failed: ${err.message}`);
+            } finally {
+                state.meowCompiling = false;
+                notifyOnly();
             }
         },
         meowSetLiveLocation(charId, liveLocation) {

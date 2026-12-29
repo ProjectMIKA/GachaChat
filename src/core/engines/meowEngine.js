@@ -282,13 +282,19 @@ export function stripMeowXmlTags(text = '') {
     };
 }
 
-export function buildMeowCompilePrompt(character) {
+export function buildMeowCompilePrompt(character, { variationSeed = 0 } = {}) {
+    const seedLine = variationSeed
+        ? `Variation Seed: ${variationSeed} — reroll fresh, authentic, character-faithful daily beats and outfits (avoid repeating a generic template).`
+        : '';
     return [
         'Compile a persistent 7-day M.E.O.W. life schedule in strict XML.',
         'Character:',
         `Name: ${character?.name || 'Character'}`,
         `Bio: ${String(character?.description || '').slice(0, 1200)}`,
         `Personality: ${String(character?.personality || '').slice(0, 600)}`,
+        character?.scenario ? `Scenario: ${String(character.scenario).slice(0, 400)}` : '',
+        character?.coreAppearance ? `Core Appearance: ${String(character.coreAppearance).slice(0, 260)}` : '',
+        seedLine,
         '',
         'Output ONLY this XML structure (no markdown fences):',
         '<meow>',
@@ -306,11 +312,22 @@ export function buildMeowCompilePrompt(character) {
         '  <schedule day="weekend" period="night">...</schedule>',
         '  <schedule day="weekend" period="late_night">...</schedule>',
         '  <place day="weekday" period="early_morning">Short canonical place name</place>',
+        '  <place day="weekday" period="morning">Short canonical place name</place>',
+        '  <place day="weekday" period="afternoon">Short canonical place name</place>',
+        '  <place day="weekday" period="evening">Short canonical place name</place>',
+        '  <place day="weekday" period="night">Short canonical place name</place>',
+        '  <place day="weekday" period="late_night">Short canonical place name</place>',
+        '  <place day="weekend" period="early_morning">Short canonical place name</place>',
+        '  <place day="weekend" period="morning">Short canonical place name</place>',
+        '  <place day="weekend" period="afternoon">Short canonical place name</place>',
+        '  <place day="weekend" period="evening">Short canonical place name</place>',
+        '  <place day="weekend" period="night">Short canonical place name</place>',
+        '  <place day="weekend" period="late_night">Short canonical place name</place>',
         '  <outfit category="work">comma-separated concise clothing tags</outfit>',
         '  <outfit category="casual">comma-separated concise clothing tags</outfit>',
         '  <outfit category="sleep">comma-separated concise sleepwear tags</outfit>',
         '</meow>',
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 }
 
 export function parseMeowScheduleXml(xml = '') {
@@ -352,17 +369,25 @@ export function parseMeowScheduleXml(xml = '') {
     return hasHealthyRoutine(out) ? out : null;
 }
 
-export function buildGeofenceJudgePrompt({ characterName, scheduledPlace, currentText }) {
+export function buildGeofenceJudgePrompt({ characterName, scheduledPlace, currentLocation = '', recentMessages = [], currentText = '' }) {
+    const formattedRecent = Array.isArray(recentMessages) && recentMessages.length > 0
+        ? recentMessages
+            .slice(-6)
+            .map((m) => `${m?.role === 'user' ? 'User' : (m?.speakerName || characterName || 'Character')}: ${String(m?.content || m?.text || '').slice(0, 260)}`)
+            .join('\n')
+        : String(currentText || '').slice(0, 1200);
     return [
-        'You are a strict spatial Geofence Judge.',
+        'You are a strict spatial Geofence Judge tracking where the character physically IS right now.',
         `Character: ${characterName || 'Character'}`,
         `Scheduled Place: ${scheduledPlace || 'Unknown'}`,
-        'Return ONLY JSON: {"moved": boolean, "place": "short place name or empty"}',
-        'Set moved=true ONLY if the message clearly states the character physically moved to a DIFFERENT named location.',
+        currentLocation ? `Current Recorded Location: ${currentLocation}` : '',
+        'Return ONLY JSON: {"moved": boolean, "place": "short canonical place name or empty"}',
+        'Set moved=true if the recent exchange clearly establishes the character is physically at a DIFFERENT named place than Scheduled Place (e.g. "Mountain Campsite", "Forest Trail", "Downtown Cafe", "Rooftop", "Beach").',
+        'Set moved=false ONLY if still at the Scheduled Place or if no physical setting is established (never extract random single words like "grass" or objects).',
         '',
-        'EXCHANGE:',
-        String(currentText || '').slice(0, 1200),
-    ].join('\n');
+        'RECENT EXCHANGE:',
+        formattedRecent,
+    ].filter(Boolean).join('\n');
 }
 
 export function parseGeofenceJudgeResponse(raw = '') {

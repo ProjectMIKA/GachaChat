@@ -1,5 +1,5 @@
 // ✨ GACHACHAT M.E.O.W._DIAGNOSTIC MODAL — Pixel-faithful to GachaSwipe (NO P.A.W.S.) ✨
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
     computeMeowDiagnostic,
     MEOW_PERIOD_LABELS,
@@ -8,7 +8,7 @@ import {
 } from '../engines/meowEngine.js';
 import { CalendarIcon, CloseIcon, RefreshIcon, ShirtIcon } from './Icons.jsx';
 
-export default function MeowDiagnosticModal({ character, host, onClose }) {
+export default function MeowDiagnosticModal({ character, meowCompiling = false, host, onClose }) {
     const [tab, setTab] = useState('diagnostic');
     const [pinInput, setPinInput] = useState('');
     const [closetInput, setClosetInput] = useState(character?.meowClosetOverride || '');
@@ -17,10 +17,20 @@ export default function MeowDiagnosticModal({ character, host, onClose }) {
 
     const diag = useMemo(() => computeMeowDiagnostic(character), [character]);
     const [draftRoutine, setDraftRoutine] = useState(() => normalizeMeowRoutine(character?.meowRoutine));
+    const busy = Boolean(isCompiling || meowCompiling);
+
+    useEffect(() => {
+        setDraftRoutine(normalizeMeowRoutine(character?.meowRoutine));
+    }, [character?.id, character?.meowRoutine?.compiledAt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    useEffect(() => {
+        setClosetInput(character?.meowClosetOverride || '');
+    }, [character?.id, character?.meowClosetOverride]);
 
     if (!character) return null;
 
     const handleRecalibrate = async () => {
+        if (busy) return;
         setIsCompiling(true);
         try {
             await host.meowCompile?.(character.id);
@@ -43,8 +53,10 @@ export default function MeowDiagnosticModal({ character, host, onClose }) {
                         &gt; M.E.O.W._DIAGNOSTIC
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <button type="button" className="gc-circle-btn" title="Recalibrate Schedule" onClick={handleRecalibrate} disabled={isCompiling}>
-                            <RefreshIcon size={14} />
+                        <button type="button" className="gc-circle-btn" title="Recalibrate Schedule" onClick={handleRecalibrate} disabled={busy}>
+                            <span style={{ display: 'inline-flex', animation: busy ? 'gcSpin 1s linear infinite' : 'none' }}>
+                                <RefreshIcon size={14} />
+                            </span>
                         </button>
                         <button type="button" className="gc-circle-btn close" title="Close" onClick={onClose}>
                             <CloseIcon size={14} />
@@ -96,6 +108,11 @@ export default function MeowDiagnosticModal({ character, host, onClose }) {
                 </div>
 
                 <div className="gc-scroll" style={{ padding: '10px 16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    {busy && (
+                        <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-meow)', padding: '7px 10px', borderRadius: 7, border: '1px solid rgba(var(--gc-meow-rgb), 0.5)', background: 'rgba(var(--gc-meow-rgb), 0.1)', textAlign: 'center', letterSpacing: '0.08em' }}>
+                            RECALIBRATING M.E.O.W. ROUTINE FROM PROFILE...
+                        </div>
+                    )}
                     {tab === 'diagnostic' ? (
                         <>
                             <div className="gc-mono" style={{ fontSize: 11, color: 'rgba(235, 245, 238, 0.72)', lineHeight: 1.5 }}>

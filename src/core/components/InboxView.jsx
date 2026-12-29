@@ -5,6 +5,7 @@ import {
     GroupIcon,
     ImageIcon,
     InfoIcon,
+    LockIcon,
     PlusIcon,
     StarIcon,
     TheaterIcon,
@@ -27,6 +28,7 @@ export default function InboxView({
     threads = [],
     activeId = '',
     activeIsGroup = false,
+    settings = {},
     host,
     onSelectChat,
     onOpenSettings,
@@ -210,6 +212,8 @@ export default function InboxView({
                             ? 'Sent a photo'
                             : (last?.content || c.first_mes || c.subtitle || 'Tap to start chatting...');
                         const isActive = !activeIsGroup && activeId === c.id;
+                        const hasClineLink = Boolean(host?.capabilities?.hasMikaSoulMount);
+                        const isProtected = hasClineLink && (c.id === (settings?.clineLinkedCharacterId || 'mika') || (c.id === 'mika' && !settings?.clineLinkedCharacterId));
                         return (
                             <div
                                 key={c.id}
@@ -222,8 +226,13 @@ export default function InboxView({
                                 </div>
                                 <div style={{ flex: 1, minWidth: 0 }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 6 }}>
-                                        <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--gc-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--gc-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                             {c.name}
+                                            {isProtected && (
+                                                <span className="gc-mono" style={{ fontSize: 8, fontWeight: 800, padding: '1px 5px', borderRadius: 4, border: '1px solid var(--gc-secondary)', color: 'var(--gc-secondary)', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                                                    <LockIcon size={8} /> CLINE
+                                                </span>
+                                            )}
                                         </span>
                                         <span className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', flexShrink: 0 }}>
                                             {formatShortTime(info?.updatedAt || c.updatedAt)}
@@ -243,9 +252,11 @@ export default function InboxView({
                                         <button type="button" className={`gc-row-icon-btn ${c.favorite ? 'fav-on' : ''}`} title="Favorite" onClick={() => host.toggleFavorite?.(c.id, false)}>
                                             <StarIcon size={12} filled={c.favorite} />
                                         </button>
-                                        <button type="button" className="gc-row-icon-btn danger" title="Delete" onClick={() => host.deleteCharacter?.(c.id)}>
-                                            <TrashIcon size={12} />
-                                        </button>
+                                        {!isProtected && (
+                                            <button type="button" className="gc-row-icon-btn danger" title="Delete" onClick={() => host.deleteCharacter?.(c.id)}>
+                                                <TrashIcon size={12} />
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
                             </div>

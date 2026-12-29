@@ -1,27 +1,39 @@
-// ✨ GACHACHAT CHARACTER PROFILE & APPEARANCE EDITOR MODAL ✨
-import React, { useState } from 'react';
-import { CloseIcon, LocationPinIcon, SoulGemIcon } from './Icons.jsx';
+// ✨ GACHACHAT CHARACTER PROFILE, CLINE LINK & MULTI-GREETING EDITOR MODAL ✨
+import React, { useEffect, useState } from 'react';
+import { CloseIcon, LocationPinIcon, LockIcon, PlusIcon, SoulGemIcon, TrashIcon } from './Icons.jsx';
 
 export default function CharacterProfileModal({
     character,
+    settings = {},
     host,
     onOpenSoul,
     onOpenMeow,
     onClose,
 }) {
-    const [form, setForm] = useState(() => ({
-        name: character?.name || '',
-        subtitle: character?.subtitle || '',
-        description: character?.description || '',
-        personality: character?.personality || '',
-        scenario: character?.scenario || '',
-        first_mes: character?.first_mes || '',
-        coreAppearance: character?.coreAppearance || '',
-        meowClosetOverride: character?.meowClosetOverride || '',
-        avatarDataUrl: character?.avatarDataUrl || '',
-    }));
+    const buildForm = (c) => ({
+        name: c?.name || '',
+        subtitle: c?.subtitle || '',
+        description: c?.description || '',
+        personality: c?.personality || '',
+        scenario: c?.scenario || '',
+        first_mes: c?.first_mes || '',
+        alternate_greetings: Array.isArray(c?.alternate_greetings) ? [...c.alternate_greetings] : [],
+        coreAppearance: c?.coreAppearance || '',
+        meowClosetOverride: c?.meowClosetOverride || '',
+        avatarDataUrl: c?.avatarDataUrl || '',
+    });
+
+    const [form, setForm] = useState(() => buildForm(character));
+
+    useEffect(() => {
+        if (character) setForm(buildForm(character));
+    }, [character?.id, character?.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!character) return null;
+
+    const hasClineLink = Boolean(host?.capabilities?.hasMikaSoulMount);
+    const linkedId = settings?.clineLinkedCharacterId || 'mika';
+    const isClineLinked = hasClineLink && (character.id === linkedId || (character.id === 'mika' && !settings?.clineLinkedCharacterId));
 
     const handleAvatarFile = (e) => {
         const file = e.target.files?.[0];
@@ -32,7 +44,11 @@ export default function CharacterProfileModal({
     };
 
     const handleSave = async () => {
-        await host.updateCharacter?.(character.id, { ...form, updatedAt: Date.now() });
+        await host.updateCharacter?.(character.id, {
+            ...form,
+            alternate_greetings: form.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean),
+            updatedAt: Date.now(),
+        });
         onClose?.();
     };
 
@@ -47,6 +63,32 @@ export default function CharacterProfileModal({
                 </div>
 
                 <div className="gc-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {hasClineLink && (
+                        <div className="gc-card" style={{ margin: 0, borderColor: isClineLinked ? 'var(--gc-secondary)' : 'rgba(var(--gc-primary-rgb), 0.28)', background: isClineLinked ? 'rgba(var(--gc-secondary-rgb), 0.08)' : 'rgba(0,0,0,0.28)' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                                <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: isClineLinked ? 'var(--gc-secondary)' : 'var(--gc-primary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                                    <LockIcon size={11} />
+                                    {isClineLinked ? 'PRIMARY CLINE-LINKED SOUL (PROTECTED)' : 'CLINE & COMPANION LINK'}
+                                </div>
+                                {!isClineLinked && (
+                                    <button
+                                        type="button"
+                                        className="gc-btn gc-btn-secondary"
+                                        style={{ fontSize: 9.2, padding: '3px 8px' }}
+                                        onClick={() => host.setClineLinkedCharacter?.(character.id)}
+                                    >
+                                        [ LINK AS PRIMARY ]
+                                    </button>
+                                )}
+                            </div>
+                            <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', marginTop: 4, lineHeight: 1.4 }}>
+                                {isClineLinked
+                                    ? 'Synced with MIKA Companion, Cline Mika & ~/Documents/MIKA_Soul. Protected from deletion.'
+                                    : 'Link this character to make them the primary Den soul synced with MIKA Companion & Cline.'}
+                            </div>
+                        </div>
+                    )}
+
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                         <label className="gc-avatar-ring" style={{ width: 64, height: 64, cursor: 'pointer' }} title="Change portrait">
                             {form.avatarDataUrl ? <img src={form.avatarDataUrl} alt={form.name} /> : (form.name || '?')[0].toUpperCase()}
@@ -88,8 +130,51 @@ export default function CharacterProfileModal({
                         <textarea className="gc-textarea" rows={2} value={form.scenario} onChange={(e) => setForm((f) => ({ ...f, scenario: e.target.value }))} />
                     </div>
                     <div>
-                        <div className="gc-micro-label" style={{ marginBottom: 4 }}>FIRST MESSAGE / GREETING</div>
+                        <div className="gc-micro-label" style={{ marginBottom: 4 }}>FIRST MESSAGE / GREETING #1</div>
                         <textarea className="gc-textarea" rows={2} value={form.first_mes} onChange={(e) => setForm((f) => ({ ...f, first_mes: e.target.value }))} />
+                    </div>
+
+                    <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                            <span className="gc-micro-label">ALTERNATE GREETINGS ({form.alternate_greetings.length})</span>
+                            <button
+                                type="button"
+                                className="gc-btn gc-btn-ghost"
+                                style={{ fontSize: 9, padding: '2px 7px' }}
+                                onClick={() => setForm((f) => ({ ...f, alternate_greetings: [...f.alternate_greetings, ''] }))}
+                            >
+                                <PlusIcon size={10} /> ADD
+                            </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {form.alternate_greetings.map((alt, idx) => (
+                                <div key={idx} style={{ display: 'flex', gap: 5, alignItems: 'flex-start' }}>
+                                    <textarea
+                                        className="gc-textarea"
+                                        rows={2}
+                                        placeholder={`Alternate greeting #${idx + 2}...`}
+                                        value={alt}
+                                        onChange={(e) => setForm((f) => {
+                                            const next = [...f.alternate_greetings];
+                                            next[idx] = e.target.value;
+                                            return { ...f, alternate_greetings: next };
+                                        })}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="gc-btn gc-btn-danger"
+                                        style={{ padding: '5px 6px' }}
+                                        title="Remove greeting"
+                                        onClick={() => setForm((f) => ({
+                                            ...f,
+                                            alternate_greetings: f.alternate_greetings.filter((_, i) => i !== idx),
+                                        }))}
+                                    >
+                                        <TrashIcon size={11} />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
                     </div>
                 </div>
 

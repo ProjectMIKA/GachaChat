@@ -66,16 +66,33 @@ test('compactorEngine preserves KV-cache anchored chunks', () => {
     assert.ok(audit.totalTokens > 0);
 });
 
-test('soulEngine builds 6-pillar graph, dedupes memories, matches lore & parses JSON cards', () => {
-    const c = createBlankCharacter({ name: 'Astra', mood: 'WARM' });
-    const graph = buildSoulGraph({ character: c, memories: [{ id: '1', text: 'Shared ramen in rain' }], lorebook: [{ id: 'l1', keys: ['ramen'], content: 'Midnight noodle stall' }] });
+test('soulEngine builds 6-pillar graph with orbiting shards, resonance edges & alternate greetings', () => {
+    const c = createBlankCharacter({ name: 'Astra', mood: 'WARM', alternate_greetings: ['Alt hi!'] });
+    assert.deepEqual(c.alternate_greetings, ['Alt hi!']);
+    const graph = buildSoulGraph({
+        character: c,
+        memories: [{ id: '1', text: 'Shared ramen in rain', keywords: ['ramen'] }],
+        lorebook: [{ id: 'l1', keys: ['ramen'], content: 'Midnight noodle stall' }],
+    });
     assert.equal(graph.pillars.length, 6);
+    assert.ok(graph.center && graph.center.x === 500 && graph.center.y === 360);
+    assert.ok(graph.nodes.length >= 6);
+    assert.ok(graph.edges.some((e) => e.kind === 'shard'));
+    assert.ok(graph.edges.some((e) => e.kind === 'resonance' && e.keyword === 'ramen'));
     const ded = deduplicateMemories([{ text: 'Hello world!' }, { text: 'hello world' }]);
     assert.equal(ded.removed, 1);
     const hits = matchLorebook([{ keys: ['ramen'], content: 'Noodle stall' }], 'Want some ramen tonight?');
     assert.equal(hits.length, 1);
-    const bytes = new TextEncoder().encode(JSON.stringify({ data: { name: 'CardGirl', description: 'Test bio', character_book: { entries: [{ keys: ['moon'], content: 'Moon lore' }] } } }));
+    const bytes = new TextEncoder().encode(JSON.stringify({
+        data: {
+            name: 'CardGirl',
+            description: 'Test bio',
+            alternate_greetings: ['Second hello'],
+            character_book: { entries: [{ keys: ['moon'], content: 'Moon lore' }] },
+        },
+    }));
     const parsed = parseSillyTavernCardBytes(bytes, 'card.json');
     assert.equal(parsed.character.name, 'CardGirl');
+    assert.deepEqual(parsed.character.alternate_greetings, ['Second hello']);
     assert.equal(parsed.lorebook.length, 1);
 });

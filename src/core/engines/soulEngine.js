@@ -21,6 +21,12 @@ export function createBlankCharacter(overrides = {}) {
         personality: String(overrides.personality || '').trim(),
         scenario: String(overrides.scenario || '').trim(),
         first_mes: String(overrides.first_mes || '').trim(),
+        alternate_greetings: Array.isArray(overrides.alternate_greetings)
+            ? overrides.alternate_greetings.map((g) => (typeof g === 'string' ? g : (g?.text || ''))).map((s) => String(s).trim()).filter(Boolean)
+            : [],
+        greetingTitles: Array.isArray(overrides.greetingTitles)
+            ? overrides.greetingTitles.map((t) => String(t || '').trim())
+            : [],
         system_prompt: String(overrides.system_prompt || '').trim(),
         post_history_instructions: String(overrides.post_history_instructions || '').trim(),
         coreAppearance: String(overrides.coreAppearance || '').trim(),
@@ -46,7 +52,22 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
     const loreEntries = Array.isArray(lorebook) ? lorebook : [];
     const files = Array.isArray(soulFiles) ? soulFiles : [];
 
-    const pillars = [
+    const CX = 500;
+    const CY = 360;
+    const PILLAR_R = 195;
+
+    const toXY = (deg, radius) => {
+        const rad = (deg * Math.PI) / 180;
+        return {
+            x: Math.round((CX + Math.cos(rad) * radius) * 10) / 10,
+            y: Math.round((CY + Math.sin(rad) * radius) * 10) / 10,
+        };
+    };
+
+    const heartEntry = journalEntries.find((j) => /heart\s*page/i.test(String(j?.title || j?.id || '')));
+    const heartPageText = heartEntry ? String(heartEntry.text || heartEntry.content || '') : '';
+
+    const rawPillars = [
         {
             id: 'identity',
             label: 'IDENTITY',
@@ -54,11 +75,12 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             color: c.soulColor || '#00FF41',
             summary: c.subtitle || c.personality?.slice(0, 140) || 'Core persona & appearance',
             items: [
-                { id: 'id_bio', title: 'Bio / Description', content: c.description || '(No description yet)' },
-                { id: 'id_pers', title: 'Personality', content: c.personality || '(No personality notes yet)' },
-                { id: 'id_look', title: 'Core Appearance', content: c.coreAppearance || '(No appearance lock tags yet)' },
+                { id: 'id_bio', kind: 'identity', title: 'Bio / Description', content: c.description || '(No description yet)' },
+                { id: 'id_pers', kind: 'identity', title: 'Personality', content: c.personality || '(No personality notes yet)' },
+                { id: 'id_look', kind: 'identity', title: 'Core Appearance', content: c.coreAppearance || '(No appearance lock tags yet)' },
                 ...files.filter((f) => /soul|boot/i.test(f.name || '')).map((f) => ({
                     id: `file_${f.name}`,
+                    kind: 'soul_file',
                     title: f.name,
                     content: String(f.content || ''),
                     readonly: true,
@@ -72,11 +94,13 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             color: '#FF6EC7',
             summary: 'Voice, scenario & emotional core',
             items: [
-                { id: 'ht_scen', title: 'Scenario', content: c.scenario || '(Open hangout scenario)' },
-                { id: 'ht_first', title: 'Greeting', content: c.first_mes || '(No greeting set)' },
-                { id: 'ht_sys', title: 'System Prompt', content: c.system_prompt || '(Default character prompt)' },
+                ...(heartPageText ? [{ id: 'ht_page', kind: 'heart', title: 'Heart Page', content: heartPageText }] : []),
+                { id: 'ht_scen', kind: 'heart', title: 'Scenario', content: c.scenario || '(Open hangout scenario)' },
+                { id: 'ht_first', kind: 'heart', title: 'Greeting', content: c.first_mes || '(No greeting set)' },
+                { id: 'ht_sys', kind: 'heart', title: 'System Prompt', content: c.system_prompt || '(Default character prompt)' },
                 ...files.filter((f) => /heart/i.test(f.name || '')).map((f) => ({
                     id: `file_${f.name}`,
+                    kind: 'soul_file',
                     title: f.name,
                     content: String(f.content || ''),
                     readonly: true,
@@ -91,8 +115,10 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             summary: `${journalEntries.length} chronicle entry(s)`,
             items: journalEntries.map((j, idx) => ({
                 id: j.id || `jrnl_${idx}`,
+                kind: 'journal',
                 title: j.title || j.date || `Entry ${idx + 1}`,
                 content: j.text || j.content || '',
+                tags: Array.isArray(j.tags) ? j.tags : [],
                 createdAt: j.createdAt || 0,
             })),
         },
@@ -104,9 +130,11 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             summary: `${memEntries.length} long-term memory(s)`,
             items: memEntries.map((m) => ({
                 id: m.id,
-                title: (m.pinned ? '★ ' : '') + String(m.text || '').slice(0, 38),
-                content: m.text || '',
-                keywords: m.keywords || [],
+                kind: 'memory',
+                rawId: m.id,
+                title: (m.pinned ? '★ ' : '') + String(m.text || m.fact || '').slice(0, 38),
+                content: m.text || m.fact || '',
+                keywords: Array.isArray(m.keywords) ? m.keywords : [],
                 pinned: Boolean(m.pinned),
                 createdAt: m.createdAt || 0,
             })),
@@ -119,9 +147,12 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             summary: `${loreEntries.length} lorebook trigger(s)`,
             items: loreEntries.map((l) => ({
                 id: l.id,
+                kind: 'lore',
+                rawId: l.id,
                 title: l.name || (Array.isArray(l.keys) ? l.keys.join(', ') : 'Lore'),
                 content: l.content || '',
-                keys: l.keys || [],
+                keys: Array.isArray(l.keys) ? l.keys : [],
+                keywords: Array.isArray(l.keys) ? l.keys : [],
                 enabled: l.enabled !== false,
             })),
         },
@@ -132,9 +163,10 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             color: '#39FF14',
             summary: 'Shared context & user profile',
             items: [
-                { id: 'bd_mood', title: `Current Mood: ${c.mood || 'CALM'}`, content: 'Display-only passive mood indicator. Never gates prompts or consent.' },
+                { id: 'bd_mood', kind: 'bond', title: `Current Mood: ${c.mood || 'CALM'}`, content: 'Display-only passive mood indicator. Never gates prompts or consent.' },
                 ...files.filter((f) => /user/i.test(f.name || '')).map((f) => ({
                     id: `file_${f.name}`,
+                    kind: 'soul_file',
                     title: f.name,
                     content: String(f.content || ''),
                     readonly: true,
@@ -143,6 +175,89 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
         },
     ];
 
+    const pillars = [];
+    const nodes = [];
+    const edges = [];
+
+    for (const p of rawPillars) {
+        const pos = toXY(p.angle, PILLAR_R);
+        const pillarObj = {
+            id: p.id,
+            label: p.label,
+            angle: p.angle,
+            x: pos.x,
+            y: pos.y,
+            color: p.color,
+            summary: p.summary,
+            count: p.items.length,
+            items: p.items,
+        };
+        pillars.push(pillarObj);
+        edges.push({ id: `e_center_${p.id}`, from: 'soul_gem', to: p.id, kind: 'pillar' });
+
+        // Fan out individual sub-module shards around each pillar's radial arc (up to 14 visible shards per pillar)
+        const visibleItems = p.items.slice(0, 14);
+        const n = visibleItems.length;
+        const arcSpan = Math.min(54, Math.max(0, (n - 1) * 10));
+        visibleItems.forEach((item, idx) => {
+            const offsetDeg = n === 1 ? 0 : (-arcSpan / 2) + (arcSpan * idx) / (n - 1);
+            const ringTier = n > 6 ? (idx % 2 === 0 ? 298 : 352) : (n > 3 ? (idx % 2 === 0 ? 296 : 334) : 302);
+            const sPos = toXY(p.angle + offsetDeg, ringTier);
+            const shardId = `shard_${p.id}_${item.id || idx}`;
+            const rawTitle = String(item.title || 'Shard').trim();
+            const shortLabel = rawTitle.length > 20 ? `${rawTitle.slice(0, 18)}…` : rawTitle;
+            nodes.push({
+                id: shardId,
+                pillarId: p.id,
+                kind: item.kind || p.id,
+                rawId: item.rawId || item.id,
+                label: shortLabel,
+                title: rawTitle,
+                content: String(item.content || ''),
+                keywords: Array.isArray(item.keywords) ? item.keywords : (Array.isArray(item.keys) ? item.keys : []),
+                tags: Array.isArray(item.tags) ? item.tags : [],
+                pinned: Boolean(item.pinned),
+                readonly: Boolean(item.readonly),
+                createdAt: item.createdAt || 0,
+                x: sPos.x,
+                y: sPos.y,
+                color: p.color,
+            });
+            edges.push({ id: `e_${p.id}_${shardId}`, from: p.id, to: shardId, kind: 'shard' });
+        });
+    }
+
+    // Build associative keyword resonance edges between memories, lore, and journal shards
+    const kwCandidates = nodes.filter((n) => n.kind === 'memory' || n.kind === 'lore' || n.kind === 'journal');
+    const seenPairs = new Set();
+    let resCount = 0;
+    for (let i = 0; i < kwCandidates.length && resCount < 24; i += 1) {
+        const a = kwCandidates[i];
+        const aTerms = new Set(
+            [...a.keywords, ...a.tags]
+                .map((k) => String(k || '').trim().toLowerCase())
+                .filter((k) => k.length >= 3),
+        );
+        if (aTerms.size === 0) continue;
+        for (let j = i + 1; j < kwCandidates.length && resCount < 24; j += 1) {
+            const b = kwCandidates[j];
+            if (a.pillarId === b.pillarId) continue;
+            const hay = `${b.title} ${b.content} ${b.keywords.join(' ')} ${b.tags.join(' ')}`.toLowerCase();
+            let hit = '';
+            for (const term of aTerms) {
+                if (hay.includes(term)) { hit = term; break; }
+            }
+            if (hit) {
+                const pairKey = `${a.id}|${b.id}`;
+                if (!seenPairs.has(pairKey)) {
+                    seenPairs.add(pairKey);
+                    edges.push({ id: `e_res_${i}_${j}`, from: a.id, to: b.id, kind: 'resonance', keyword: hit });
+                    resCount += 1;
+                }
+            }
+        }
+    }
+
     return {
         characterId: c.id,
         name: c.name,
@@ -150,12 +265,25 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
         mood: c.mood || 'CALM',
         soulColor: c.soulColor || '#00FF41',
         soulAccent: c.soulAccent || '#FFD54F',
+        center: {
+            id: 'soul_gem',
+            x: CX,
+            y: CY,
+            name: c.name,
+            subtitle: c.subtitle || '',
+            mood: c.mood || 'CALM',
+            heartPage: heartPageText,
+            soulColor: c.soulColor || '#00FF41',
+            soulAccent: c.soulAccent || '#FFD54F',
+        },
         counts: {
             memories: memEntries.length,
             journal: journalEntries.length,
             lore: loreEntries.length,
         },
         pillars,
+        nodes,
+        edges,
     };
 }
 
@@ -275,6 +403,7 @@ export function parseSillyTavernCardBytes(bytes, fileName = 'card') {
         personality: data.personality || '',
         scenario: data.scenario || '',
         first_mes: data.first_mes || '',
+        alternate_greetings: Array.isArray(data.alternate_greetings) ? data.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean) : [],
         system_prompt: data.system_prompt || '',
         post_history_instructions: data.post_history_instructions || '',
         tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
