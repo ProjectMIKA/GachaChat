@@ -1,6 +1,6 @@
 // ✨ GACHACHAT ROOT APP — Shared byte-identically between Layla GachaChat & VS Code Den ✨
 import React, { useEffect, useMemo, useState } from 'react';
-import { createDefaultSettings } from './engines/cartridges.js';
+import { createDefaultSettings, mergeSettings } from './engines/cartridges.js';
 import { resolveThemeVars } from './engines/themes.js';
 import { normalizeCapabilities } from './hostContract.js';
 import BootSequence from './components/BootSequence.jsx';
@@ -79,7 +79,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                 ...prev,
                 ...next,
                 loaded: true,
-                settings: createDefaultSettings({ ...prev.settings, ...(next.settings || {}) }),
+                settings: mergeSettings(prev.settings, next.settings || {}),
             }));
         };
         const unsub = host.subscribe?.(apply);

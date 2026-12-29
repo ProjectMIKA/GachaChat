@@ -53,6 +53,7 @@ import {
 } from '../core/engines/perchanceRelay.js';
 
 const STORAGE_KEY = 'gachachat_state_v1';
+const SETTINGS_STORAGE_KEY = 'gachachat_settings_v1';
 
 function isInsideLaylaWebView() {
     return typeof window !== 'undefined' && Boolean(window.ReactNativeWebView);
@@ -71,32 +72,88 @@ function makeId(prefix = 'id') {
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function loadPersisted() {
+function loadSettingsLocal() {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
         if (!raw) return null;
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
     } catch {
         return null;
     }
 }
 
-function savePersisted(snapshot) {
+function saveSettingsLocal(settings) {
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            characters: snapshot.characters,
-            groups: snapshot.groups,
-            threads: snapshot.threads,
-            activeThreadId: snapshot.activeThreadId,
-            activeCharacterId: snapshot.activeCharacterId,
-            memoriesByChar: snapshot.memoriesByChar,
-            lorebookByChar: snapshot.lorebookByChar,
-            journalByChar: snapshot.journalByChar,
-            settings: snapshot.settings,
-        }));
+        if (typeof localStorage === 'undefined') return false;
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+        return true;
     } catch {
-        // Quota exceeded or disabled storage
+        return false;
     }
+}
+
+function buildDataSnapshot(snapshot) {
+    return {
+        characters: snapshot.characters,
+        groups: snapshot.groups,
+        threads: snapshot.threads,
+        activeThreadId: snapshot.activeThreadId,
+        activeCharacterId: snapshot.activeCharacterId,
+        memoriesByChar: snapshot.memoriesByChar,
+        lorebookByChar: snapshot.lorebookByChar,
+        journalByChar: snapshot.journalByChar,
+    };
+}
+
+function hasAnyData(doc) {
+    if (!doc || typeof doc !== 'object') return false;
+    return (Array.isArray(doc.characters) && doc.characters.length > 0)
+        || (Array.isArray(doc.groups) && doc.groups.length > 0)
+        || (Array.isArray(doc.threads) && doc.threads.length > 0)
+        || (doc.memoriesByChar && Object.keys(doc.memoriesByChar).length > 0)
+        || (doc.lorebookByChar && Object.keys(doc.lorebookByChar).length > 0)
+        || (doc.journalByChar && Object.keys(doc.journalByChar).length > 0);
+}
+
+function loadPersisted() {
+    let legacy = {};
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') legacy = parsed;
+            }
+        }
+    } catch {
+        legacy = {};
+    }
+    const dedicatedSettings = loadSettingsLocal();
+    const baseSettings = (legacy.settings && typeof legacy.settings === 'object') ? legacy.settings : {};
+    return {
+        ...legacy,
+        settings: dedicatedSettings ? { ...baseSettings, ...dedicatedSettings } : baseSettings,
+    };
+}
+
+function saveDataLocal(snapshot) {
+    try {
+        if (typeof localStorage === 'undefined') return false;
+        // Intentionally excludes settings & keeps media separate from gachachat_settings_v1
+        // so QuotaExceededError from base64 portraits/images can never drop settings.
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(buildDataSnapshot(snapshot)));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function savePersisted(snapshot) {
+    // ALWAYS persist tiny ~3KB settings first in its own dedicated key.
+    saveSettingsLocal(snapshot.settings);
+    saveDataLocal(snapshot);
 }
 
 export function createLaylaHost() {
@@ -105,6 +162,11 @@ export function createLaylaHost() {
     let keepAliveTimer = null;
     let abortCtrl = null;
     let mainTurnActive = false;
+    let dbReady = null;
+    let dbHydrated = false;
+    let settingsMutatedBeforeHydrate = false;
+    let dataMutatedBeforeHydrate = false;
+    let dataDbTimer = null;
     const listeners = new Set();
 
     const saved = loadPersisted() || {};
@@ -129,11 +191,106 @@ export function createLaylaHost() {
         toast: '',
     };
 
-    const emit = () => {
-        savePersisted(state);
+    const ensureDbTable = (client) => {
+        if (!client?.db?.executeSql) return Promise.resolve(false);
+        if (!dbReady) {
+            dbReady = client.db.executeSql(
+                'CREATE TABLE IF NOT EXISTS gc_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)',
+            ).then(() => true).catch(() => {
+                dbReady = null;
+                return false;
+            });
+        }
+        return dbReady;
+    };
+
+    const dbGet = async (client, key) => {
+        if (!(await ensureDbTable(client))) return null;
+        try {
+            const res = await client.db.executeSql(
+                'SELECT value, updated_at FROM gc_kv WHERE key = ?',
+                [key],
+            );
+            const row = res?.rows?.[0];
+            if (!row || typeof row.value !== 'string') return null;
+            return { value: JSON.parse(row.value), updatedAt: Number(row.updated_at) || 0 };
+        } catch {
+            return null;
+        }
+    };
+
+    const dbSet = async (client, key, obj) => {
+        if (!(await ensureDbTable(client))) return false;
+        try {
+            await client.db.executeSql(
+                'INSERT OR REPLACE INTO gc_kv (key, value, updated_at) VALUES (?, ?, ?)',
+                [key, JSON.stringify(obj), Date.now()],
+            );
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    const ensureSdk = async () => {
+        if (!sdk) sdk = await loadLaylaSdk();
+        return sdk;
+    };
+
+    const persistSettingsNow = () => {
+        saveSettingsLocal(state.settings);
+        if (sdk?.db?.executeSql) {
+            dbSet(sdk, 'settings', state.settings).catch(() => {});
+        } else {
+            ensureSdk().then((client) => {
+                if (client?.db?.executeSql) dbSet(client, 'settings', state.settings).catch(() => {});
+            }).catch(() => {});
+        }
+    };
+
+    const flushDataDb = () => {
+        if (dataDbTimer) {
+            clearTimeout(dataDbTimer);
+            dataDbTimer = null;
+        }
+        if (sdk?.db?.executeSql) {
+            dbSet(sdk, 'data', buildDataSnapshot(state)).catch(() => {});
+        }
+    };
+
+    const scheduleDataDbSave = () => {
+        if (!dbHydrated) dataMutatedBeforeHydrate = true;
+        if (!sdk?.db?.executeSql) return;
+        if (dataDbTimer) clearTimeout(dataDbTimer);
+        dataDbTimer = setTimeout(() => {
+            dataDbTimer = null;
+            dbSet(sdk, 'data', buildDataSnapshot(state)).catch(() => {});
+        }, 250);
+    };
+
+    const notifyOnly = () => {
         const snap = { ...state };
         for (const fn of listeners) fn(snap);
     };
+
+    const emit = () => {
+        savePersisted(state);
+        scheduleDataDbSave();
+        notifyOnly();
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const onFlush = () => {
+            saveSettingsLocal(state.settings);
+            flushDataDb();
+        };
+        window.addEventListener('pagehide', onFlush);
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') onFlush();
+            });
+        }
+    }
 
     const addToast = (msg) => {
         state.toast = msg;
@@ -153,11 +310,6 @@ export function createLaylaHost() {
             logs: [...(state.bridgeStatus.logs || []).slice(-60), { time, text }],
         };
         emit();
-    };
-
-    const ensureSdk = async () => {
-        if (!sdk) sdk = await loadLaylaSdk();
-        return sdk;
     };
 
     const ensureThread = (characterId) => {
@@ -431,7 +583,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.3.0',
+            appVersion: '1.3.1',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -632,6 +784,36 @@ export function createLaylaHost() {
         },
         async loadState() {
             const client = await ensureSdk();
+            if (client?.db?.executeSql) {
+                try {
+                    const dbSettings = await dbGet(client, 'settings');
+                    if (dbSettings?.value && typeof dbSettings.value === 'object' && !settingsMutatedBeforeHydrate) {
+                        state.settings = createDefaultSettings(dbSettings.value);
+                        saveSettingsLocal(state.settings);
+                    } else {
+                        await dbSet(client, 'settings', state.settings);
+                    }
+                    const dbData = await dbGet(client, 'data');
+                    if (dbData?.value && hasAnyData(dbData.value) && !dataMutatedBeforeHydrate) {
+                        const d = dbData.value;
+                        state.characters = Array.isArray(d.characters) ? d.characters : state.characters;
+                        state.groups = Array.isArray(d.groups) ? d.groups : state.groups;
+                        state.threads = Array.isArray(d.threads) ? d.threads : state.threads;
+                        state.activeThreadId = d.activeThreadId || state.activeThreadId;
+                        state.activeCharacterId = d.activeCharacterId || state.activeCharacterId;
+                        state.memoriesByChar = d.memoriesByChar && typeof d.memoriesByChar === 'object' ? d.memoriesByChar : state.memoriesByChar;
+                        state.lorebookByChar = d.lorebookByChar && typeof d.lorebookByChar === 'object' ? d.lorebookByChar : state.lorebookByChar;
+                        state.journalByChar = d.journalByChar && typeof d.journalByChar === 'object' ? d.journalByChar : state.journalByChar;
+                        saveDataLocal(state);
+                    } else if (hasAnyData(state)) {
+                        await dbSet(client, 'data', buildDataSnapshot(state));
+                    }
+                } catch { /* ignore */ }
+                dbHydrated = true;
+                notifyOnly();
+            } else {
+                dbHydrated = true;
+            }
             if (client) {
                 try {
                     const engines = await client.chat?.getInferenceEngines?.();
@@ -641,6 +823,7 @@ export function createLaylaHost() {
                         const r = await client.chat.setInferenceEngine(savedEng);
                         if (!r?.success) {
                             state.settings = mergeSettings(state.settings, { selectedLlmEngine: 'Default (Auto)' });
+                            persistSettingsNow();
                         }
                     }
                 } catch { /* ignore */ }
@@ -654,9 +837,11 @@ export function createLaylaHost() {
             return { ...state };
         },
         updateSettings(patch) {
+            if (!dbHydrated) settingsMutatedBeforeHydrate = true;
             state.settings = mergeSettings(state.settings, patch);
             if (patch?.imageSettings) syncPerchanceBridge();
-            emit();
+            persistSettingsNow();
+            notifyOnly();
         },
         async refreshLaylaEngines() {
             const client = await ensureSdk();
@@ -683,7 +868,8 @@ export function createLaylaHost() {
                     if (next !== 'Default (Auto)' && r && r.success === false) {
                         addToast(`Engine "${next}" unavailable — reset to Default`);
                         state.settings = mergeSettings(state.settings, { selectedLlmEngine: 'Default (Auto)' });
-                        emit();
+                        persistSettingsNow();
+                        notifyOnly();
                         return;
                     }
                 } catch (err) {
@@ -691,8 +877,10 @@ export function createLaylaHost() {
                     return;
                 }
             }
+            if (!dbHydrated) settingsMutatedBeforeHydrate = true;
             state.settings = mergeSettings(state.settings, { selectedLlmEngine: next });
-            emit();
+            persistSettingsNow();
+            notifyOnly();
             addToast(`LLM engine: ${next}`);
         },
         async refreshLaylaImageModels() {

@@ -1376,7 +1376,7 @@ export default function SettingsTerminal({
                                 <div className="gc-card">
                                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5, marginBottom: 8 }}>
                                         {['SFW', 'TEASE', 'NUDE', 'EXTREME'].map((lbl, idx) => (
-                                            <button key={lbl} type="button" className={`gc-btn ${Number(settings.explicitMode) === idx ? '' : 'gc-btn-ghost'}`} onClick={() => { setPatch({ explicitMode: idx }); setImg({ explicitMode: idx }); }}>
+                                            <button key={lbl} type="button" className={`gc-btn ${Number(settings.explicitMode) === idx ? '' : 'gc-btn-ghost'}`} onClick={() => setPatch({ explicitMode: idx, imageSettings: { ...(settings.imageSettings || {}), explicitMode: idx } })}>
                                                 {lbl}
                                             </button>
                                         ))}

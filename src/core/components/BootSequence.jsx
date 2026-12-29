@@ -1,5 +1,5 @@
 // ✨ GACHACHAT 2.4s BOOT SEQUENCE + OPTIONAL POST-BOOT DEN BRIDGE HIJACK GATE ✨
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createBootAudioPlayer } from '../engines/bootAudio.js';
 import { BridgeBoltIcon, SoulGemIcon } from './Icons.jsx';
 
@@ -17,6 +17,10 @@ export default function BootSequence({
 }) {
     const [step, setStep] = useState(0);
     const [showGate, setShowGate] = useState(false);
+    const bridgeInterceptRef = useRef(bridgeIntercept);
+    const onContinueRef = useRef(onContinueChat);
+    bridgeInterceptRef.current = bridgeIntercept;
+    onContinueRef.current = onContinueChat;
 
     const audio = useMemo(() => createBootAudioPlayer({ enabled: audioEnabled }), [audioEnabled]);
 
@@ -26,8 +30,8 @@ export default function BootSequence({
         const t2 = setTimeout(() => setStep(2), 980);
         const t3 = setTimeout(() => setStep(3), 1340);
         const tEnd = setTimeout(() => {
-            if (bridgeIntercept) setShowGate(true);
-            else onContinueChat?.();
+            if (bridgeInterceptRef.current) setShowGate(true);
+            else onContinueRef.current?.();
         }, 2350);
         return () => {
             clearTimeout(t1);
