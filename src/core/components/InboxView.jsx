@@ -32,6 +32,7 @@ export default function InboxView({
     onOpenSettings,
     onOpenProfile,
     onOpenGroupCreator,
+    onOpenLaylaRoster,
     onOpenLightbox,
 }) {
     const [tab, setTab] = useState('characters');
@@ -141,7 +142,7 @@ export default function InboxView({
                                     <PlusIcon size={12} /> Create Blank Character
                                 </button>
                                 {host.capabilities?.hasLaylaRuntime && (
-                                    <button type="button" className="gc-dropdown-item" onClick={() => { setShowAddMenu(false); host.importFromLaylaRoster?.(); }}>
+                                    <button type="button" className="gc-dropdown-item" onClick={() => { setShowAddMenu(false); onOpenLaylaRoster?.(); }}>
                                         <GroupIcon size={12} /> Import from Layla Roster
                                     </button>
                                 )}
@@ -195,7 +196,7 @@ export default function InboxView({
                                         <PlusIcon size={12} /> CREATE CHARACTER
                                     </button>
                                     {host.capabilities?.hasLaylaRuntime && (
-                                        <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.importFromLaylaRoster?.()}>
+                                        <button type="button" className="gc-btn gc-btn-ghost" onClick={() => onOpenLaylaRoster?.()}>
                                             IMPORT FROM LAYLA ROSTER
                                         </button>
                                     )}

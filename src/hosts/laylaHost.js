@@ -36,6 +36,21 @@ import { buildNarrationDirective, stripAsteriskActionsForSpeech, stripThinkingBl
 import { parseArchivePayload } from '../core/engines/archiveFormats.js';
 import { BRIDGE_MSG, normalizePairingCode } from '../core/engines/bridgeProtocol.js';
 import { normalizeSoulSyncCode } from '../core/engines/cloudSoulSync.js';
+import {
+    PERCHANCE_HTML_TEMPLATE,
+    PERCHANCE_LISTS_TEMPLATE,
+    PERCHANCE_MODEL_ID,
+    configurePerchanceBridge,
+    generateImageViaPerchance,
+    generateRandomRelayChannel,
+    getPerchanceBridgeStatus,
+    normalizePerchanceConfig,
+    pingPerchanceBridge,
+    resolvePerchancePageUrl,
+    startRelayListener,
+    stopRelayListener,
+    subscribePerchanceBridgeStatus,
+} from '../core/engines/perchanceRelay.js';
 
 const STORAGE_KEY = 'gachachat_state_v1';
 
@@ -105,6 +120,9 @@ export function createLaylaHost() {
         soulFilesByChar: {},
         settings: createDefaultSettings(saved.settings || {}),
         bridgeStatus: { connected: false, logs: [] },
+        laylaEngines: [],
+        laylaImageModels: [],
+        perchanceStatus: {},
         cloudStatus: { message: '' },
         isStreaming: false,
         streamingText: '',
@@ -209,20 +227,100 @@ export function createLaylaHost() {
         return preview;
     };
 
-    const generateImage = async (prompt, negativePrompt = '', opts = {}) => {
+    const getPerchanceCfg = () => {
+        const img = state.settings.imageSettings || {};
+        return normalizePerchanceConfig({
+            slug: img.perchanceSlug || 'gachaswipe-bridge',
+            relayChannel: img.perchanceChannel || '',
+            stylePreset: img.perchanceStylePreset || 'drawn_anime',
+            resolution: img.perchanceResolution || '512x768',
+            guidanceScale: img.perchanceGuidance || 7,
+            negativePrompt: img.negativePrompt || '',
+            artStyleSuffix: img.perchanceArtStyleSuffix || '',
+            relayConsent: 'allowed',
+            relayNeverAskAgain: true,
+        });
+    };
+
+    const syncPerchanceBridge = () => {
+        const img = state.settings.imageSettings || {};
+        const selectedModel = img.selectedModel || 'auto';
+        const isPerchance = selectedModel === PERCHANCE_MODEL_ID || img.backend === 'perchance';
+        const cfg = getPerchanceCfg();
+        try {
+            configurePerchanceBridge({
+                config: cfg,
+                selectedImageModel: isPerchance ? PERCHANCE_MODEL_ID : selectedModel,
+                relayAuthorized: isPerchance,
+            });
+            state.perchanceStatus = getPerchanceBridgeStatus();
+        } catch {
+            // ignore outside browser
+        }
+    };
+
+    if (typeof window !== 'undefined') {
+        try {
+            subscribePerchanceBridgeStatus((st) => {
+                state.perchanceStatus = st || {};
+                const snap = { ...state };
+                for (const fn of listeners) fn(snap);
+            });
+        } catch { /* ignore */ }
+    }
+
+    const generateImage = async (prompt, _negativePrompt = '', opts = {}) => {
+        const img = state.settings.imageSettings || {};
+        const selectedModel = opts.modelId || img.selectedModel || 'auto';
+        const isPerchance = selectedModel === PERCHANCE_MODEL_ID || img.backend === 'perchance';
+        if (isPerchance) {
+            syncPerchanceBridge();
+            const res = await generateImageViaPerchance(prompt, opts.onProgress || (() => {}), {
+                signal: opts.signal,
+            });
+            return typeof res === 'string' ? res : (res?.dataUrl || res?.url || res?.image || '');
+        }
+        if (selectedModel === 'openai-api' || img.backend === 'openai') {
+            const baseUrl = String(img.openaiImageBaseUrl || '').trim().replace(/\/+$/, '');
+            if (!baseUrl) throw new Error('Set OpenAI Image API Base URL in Settings.');
+            const resp = await fetch(`${baseUrl}/images/generations`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    model: img.openaiImageModel || 'gpt-image-1',
+                    prompt,
+                    size: img.openaiImageSize || '1024x1024',
+                    response_format: 'b64_json',
+                }),
+                signal: opts.signal,
+            });
+            if (!resp.ok) throw new Error(`OpenAI Image HTTP ${resp.status}`);
+            const data = await resp.json();
+            const item = data?.data?.[0];
+            if (item?.b64_json) return `data:image/png;base64,${item.b64_json}`;
+            if (item?.url) return item.url;
+            throw new Error('OpenAI Image API returned empty payload.');
+        }
+
         const client = await ensureSdk();
         if (!client?.images?.generateImage) {
             throw new Error('Layla image engine unavailable in browser preview.');
         }
-        // Exact 5-arg Layla SDK 8.0.2 signature
+        const modelArg = (selectedModel && selectedModel !== 'auto' && selectedModel !== 'Default (Auto)')
+            ? selectedModel
+            : undefined;
+        // Exact 5-arg Layla SDK 8.0.2 signature:
+        // (prompt, onProgress, img2img_base64?, modelId?, { referenceImages?, signal? })
+        // NEVER pass negativePrompt into arg 3 (img2img_base64)!
+        const useRef = Boolean(img.useReferencePortrait && opts.referenceImageUrl && String(opts.referenceImageUrl).startsWith('data:image/'));
         const res = await client.images.generateImage(
             prompt,
             opts.onProgress || (() => {}),
-            negativePrompt,
-            opts.modelId || (state.settings.imageSettings?.selectedModel !== 'auto' ? state.settings.imageSettings?.selectedModel : undefined),
+            undefined,
+            modelArg,
             {
-                useReferenceImage: Boolean(state.settings.imageSettings?.useReferencePortrait),
-                referenceImageUrl: opts.referenceImageUrl || undefined,
+                ...(useRef ? { referenceImages: [opts.referenceImageUrl] } : {}),
+                ...(opts.signal ? { signal: opts.signal } : {}),
             },
         );
         return typeof res === 'string' ? res : (res?.dataUrl || res?.url || res?.image || '');
@@ -424,11 +522,124 @@ export function createLaylaHost() {
             return () => listeners.delete(fn);
         },
         async loadState() {
-            await ensureSdk();
+            const client = await ensureSdk();
+            if (client) {
+                try {
+                    const engines = await client.chat?.getInferenceEngines?.();
+                    if (Array.isArray(engines)) state.laylaEngines = engines;
+                    const savedEng = state.settings.selectedLlmEngine;
+                    if (savedEng && savedEng !== 'Default (Auto)' && client.chat?.setInferenceEngine) {
+                        const r = await client.chat.setInferenceEngine(savedEng);
+                        if (!r?.success) {
+                            state.settings = mergeSettings(state.settings, { selectedLlmEngine: 'Default (Auto)' });
+                        }
+                    }
+                } catch { /* ignore */ }
+                try {
+                    const models = await client.images?.getImageGenerationModels?.();
+                    if (Array.isArray(models)) state.laylaImageModels = models;
+                } catch { /* ignore */ }
+            }
+            syncPerchanceBridge();
             return { ...state };
         },
         updateSettings(patch) {
             state.settings = mergeSettings(state.settings, patch);
+            if (patch?.imageSettings) syncPerchanceBridge();
+            emit();
+        },
+        async refreshLaylaEngines() {
+            const client = await ensureSdk();
+            if (!client?.chat?.getInferenceEngines) {
+                addToast('Saved LLM engines available inside Layla.');
+                return;
+            }
+            try {
+                const engines = await client.chat.getInferenceEngines();
+                state.laylaEngines = Array.isArray(engines) ? engines : [];
+                emit();
+                addToast(`Loaded ${state.laylaEngines.length} LLM engine(s)`);
+            } catch (err) {
+                addToast(`Engine fetch failed: ${err.message}`);
+            }
+        },
+        async setLaylaInferenceEngine(engineName) {
+            const next = engineName || 'Default (Auto)';
+            const client = await ensureSdk();
+            if (client?.chat?.setInferenceEngine) {
+                try {
+                    const r = await client.chat.setInferenceEngine(next === 'Default (Auto)' ? null : next);
+                    if (next !== 'Default (Auto)' && r && r.success === false) {
+                        addToast(`Engine "${next}" unavailable — reset to Default`);
+                        state.settings = mergeSettings(state.settings, { selectedLlmEngine: 'Default (Auto)' });
+                        emit();
+                        return;
+                    }
+                } catch (err) {
+                    addToast(`Engine switch failed: ${err.message}`);
+                    return;
+                }
+            }
+            state.settings = mergeSettings(state.settings, { selectedLlmEngine: next });
+            emit();
+            addToast(`LLM engine: ${next}`);
+        },
+        async refreshLaylaImageModels() {
+            const client = await ensureSdk();
+            if (!client?.images?.getImageGenerationModels) {
+                addToast('Local image models available inside Layla.');
+                return;
+            }
+            try {
+                const models = await client.images.getImageGenerationModels();
+                state.laylaImageModels = Array.isArray(models) ? models : [];
+                emit();
+                addToast(`Loaded ${state.laylaImageModels.length} image model(s)`);
+            } catch (err) {
+                addToast(`Image model fetch failed: ${err.message}`);
+            }
+        },
+        async perchanceAction(action) {
+            const cfg = getPerchanceCfg();
+            const copyText = async (txt, label) => {
+                try {
+                    if (navigator?.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(txt);
+                        addToast(`Copied ${label}!`);
+                        return;
+                    }
+                } catch { /* fallback */ }
+                addToast(`${label}: ${String(txt).slice(0, 60)}`);
+            };
+            if (action === 'connect') {
+                syncPerchanceBridge();
+                startRelayListener(cfg.relayChannel, { force: true });
+                addToast(`Relay connecting on [${cfg.relayChannel}]...`);
+            } else if (action === 'disconnect') {
+                stopRelayListener();
+                addToast('Perchance relay disconnected.');
+            } else if (action === 'ping') {
+                syncPerchanceBridge();
+                const ok = await pingPerchanceBridge(4000);
+                addToast(ok ? 'Perchance relay ONLINE!' : 'No response — open bridge tab in browser.');
+            } else if (action === 'randomizeChannel') {
+                const fresh = generateRandomRelayChannel();
+                state.settings = mergeSettings(state.settings, {
+                    imageSettings: { ...state.settings.imageSettings, perchanceChannel: fresh },
+                });
+                syncPerchanceBridge();
+                emit();
+                addToast(`New relay channel: ${fresh}`);
+            } else if (action === 'copyUrl') {
+                const url = resolvePerchancePageUrl(cfg.slug, cfg.relayChannel);
+                await copyText(url, 'Bridge URL');
+                try { window.open?.(url, '_blank', 'noopener,noreferrer'); } catch { /* ignore */ }
+            } else if (action === 'copyLists') {
+                await copyText(PERCHANCE_LISTS_TEMPLATE, 'Perchance Lists Template');
+            } else if (action === 'copyHtml') {
+                await copyText(PERCHANCE_HTML_TEMPLATE, 'Perchance HTML Template');
+            }
+            state.perchanceStatus = getPerchanceBridgeStatus();
             emit();
         },
         selectCharacter(charId) {
@@ -460,26 +671,39 @@ export function createLaylaHost() {
                 return null;
             }
         },
-        async importFromLaylaRoster() {
+        async listLaylaRoster() {
             const client = await ensureSdk();
             if (!client?.characters?.list) {
-                addToast('Layla roster available only inside Layla app.');
-                return;
+                throw new Error('Open GachaChat inside Layla to browse your character roster.');
             }
-            const list = await client.characters.list();
-            let count = 0;
-            for (const raw of Array.isArray(list) ? list : []) {
-                const id = `layla_${raw.id}`;
-                if (state.characters.some((c) => c.id === id)) continue;
+            const list = await client.characters.list(0, 9999);
+            return (Array.isArray(list) ? list : []).map((raw) => {
                 const d = raw?.data?.data || raw?.data || raw;
-                let avatarDataUrl = '';
-                try {
-                    const img = await client.characters.getImage(raw.id);
-                    avatarDataUrl = typeof img === 'string' ? img : (img?.dataUrl || img?.url || '');
-                } catch { /* optional avatar */ }
-                state.characters.push(createBlankCharacter({
+                return {
+                    id: String(raw.id),
+                    name: String(d?.name || 'Character'),
+                    raw,
+                };
+            });
+        },
+        async getLaylaCharacterImage(characterId) {
+            const client = await ensureSdk();
+            if (!client?.characters?.getImage) return '';
+            const img = await client.characters.getImage(characterId);
+            return typeof img === 'string' ? img : (img?.dataUrl || img?.url || '');
+        },
+        async importLaylaCharacters(items = []) {
+            let count = 0;
+            for (const entry of Array.isArray(items) ? items : []) {
+                const raw = entry?.raw || entry;
+                const rawId = entry?.id ?? raw?.id;
+                if (!rawId) continue;
+                const id = `layla_${rawId}`;
+                const d = raw?.data?.data || raw?.data || raw;
+                const existingIdx = state.characters.findIndex((c) => c.id === id);
+                const charObj = createBlankCharacter({
                     id,
-                    name: d?.name || 'Character',
+                    name: d?.name || entry?.name || 'Character',
                     subtitle: d?.creator_notes ? String(d.creator_notes).slice(0, 80) : '',
                     description: d?.description || '',
                     personality: d?.personality || '',
@@ -488,12 +712,17 @@ export function createLaylaHost() {
                     system_prompt: d?.system_prompt || '',
                     post_history_instructions: d?.post_history_instructions || '',
                     tags: Array.isArray(d?.tags) ? d.tags.map(String) : [],
-                    avatarDataUrl,
-                }));
+                    avatarDataUrl: entry?.avatarDataUrl || '',
+                });
+                if (existingIdx >= 0) {
+                    state.characters[existingIdx] = { ...state.characters[existingIdx], ...charObj };
+                } else {
+                    state.characters.push(charObj);
+                }
                 const bookEntries = Array.isArray(d?.character_book?.entries) ? d.character_book.entries : [];
                 if (bookEntries.length > 0) {
                     state.lorebookByChar[id] = bookEntries.map((e, i) => ({
-                        id: `lore_${raw.id}_${i}`,
+                        id: `lore_${rawId}_${i}`,
                         name: String(e.comment || e.name || (e.keys || [])[0] || `Lore ${i + 1}`),
                         keys: Array.isArray(e.keys) ? e.keys.map(String) : [],
                         content: String(e.content || ''),
@@ -501,10 +730,15 @@ export function createLaylaHost() {
                         constant: Boolean(e.constant),
                     }));
                 }
+                ensureThread(id);
                 count += 1;
             }
             emit();
             addToast(`Imported ${count} character(s) from Layla`);
+        },
+        async importFromLaylaRoster() {
+            const list = await host.listLaylaRoster();
+            await host.importLaylaCharacters(list);
         },
         updateCharacter(charId, patch) {
             state.characters = state.characters.map((c) => (c.id === charId ? { ...c, ...patch, updatedAt: Date.now() } : c));

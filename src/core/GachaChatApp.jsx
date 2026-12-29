@@ -12,6 +12,7 @@ import SoulGemView from './components/SoulGemView.jsx';
 import MeowDiagnosticModal from './components/MeowDiagnosticModal.jsx';
 import CharacterProfileModal from './components/CharacterProfileModal.jsx';
 import GroupCreatorModal from './components/GroupCreatorModal.jsx';
+import LaylaRosterModal from './components/LaylaRosterModal.jsx';
 import OobTraceModal from './components/OobTraceModal.jsx';
 import ArchiveModal from './components/ArchiveModal.jsx';
 import TerminalToast from './components/TerminalToast.jsx';
@@ -35,6 +36,9 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         activeProfileId: '',
         providers: [],
         modelsCache: {},
+        laylaEngines: [],
+        laylaImageModels: [],
+        perchanceStatus: {},
         kvAudit: null,
         freePool: null,
         bridgeStatus: {},
@@ -51,6 +55,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
     const [profileChar, setProfileChar] = useState(null);
     const [soulCharId, setSoulCharId] = useState('');
     const [showGroupCreator, setShowGroupCreator] = useState(false);
+    const [showLaylaRoster, setShowLaylaRoster] = useState(false);
     const [showArchive, setShowArchive] = useState(false);
     const [oobTrace, setOobTrace] = useState(null);
     const [lightbox, setLightbox] = useState(null);
@@ -193,6 +198,9 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     activeProfileId={state.activeProfileId}
                     providers={state.providers}
                     modelsCache={state.modelsCache}
+                    laylaEngines={state.laylaEngines}
+                    laylaImageModels={state.laylaImageModels}
+                    perchanceStatus={state.perchanceStatus}
                     kvAudit={state.kvAudit}
                     freePool={state.freePool}
                     bridgeStatus={state.bridgeStatus}
@@ -230,6 +238,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     onOpenSettings={() => setScreen('settings')}
                     onOpenProfile={(c) => setProfileChar(c)}
                     onOpenGroupCreator={() => setShowGroupCreator(true)}
+                    onOpenLaylaRoster={() => setShowLaylaRoster(true)}
                     onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
                 />
             )}
@@ -290,6 +299,14 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     characters={state.characters}
                     onCreate={(payload) => host.createGroup?.(payload)}
                     onClose={() => setShowGroupCreator(false)}
+                />
+            )}
+
+            {showLaylaRoster && (
+                <LaylaRosterModal
+                    existingIds={state.characters.map((c) => c.id)}
+                    host={host}
+                    onClose={() => setShowLaylaRoster(false)}
                 />
             )}
 

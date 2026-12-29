@@ -35,7 +35,70 @@ export const OOB_TRACE_KIND_LABELS = Object.freeze({
 
 export const DIRECTOR_STYLES = Object.freeze(['dynamic', 'cinematic', 'fashion']);
 
-export const TOKEN_BUDGET_TIERS = Object.freeze([77, 154, 231, 512, 1024, 2048]);
+export const TOKEN_BUDGET_TIERS = Object.freeze([77, 128, 256, 512, 1024, 2048]);
+
+export const LONG_ENCODER_HINTS = /flux|schnell|perchance|sd3(?:\.5)?|sana|pixart|lumina[ _-]?2|qwen[ _-]?image|hidream|chroma|auraflow|hunyuan/i;
+export const STEP_DISTILL_HINTS = /turbo|lightning|hyper|lcm|distill/i;
+
+export function classifyImageModel(id = '', name = '') {
+    const haystack = `${id || ''} ${name || ''}`.trim();
+    if (!haystack) return 'unknown';
+    if (LONG_ENCODER_HINTS.test(haystack)) return 'long_encoder';
+    if (STEP_DISTILL_HINTS.test(haystack)) return 'step_distilled';
+    return 'unknown';
+}
+
+export function getRecommendedImageEngineProfile(modelId = '', modelName = '') {
+    const id = String(modelId || '').trim();
+    const low = id.toLowerCase();
+    if (low === 'perchance-cloud' || low === 'perchance') {
+        return {
+            modelClass: 'perchance',
+            promptingStyle: PROMPTING_STYLES.HYBRID_PERCHANCE,
+            tokenBudget: 512,
+            label: 'PERCHANCE FLUX CHROMA // T5-512',
+        };
+    }
+    if (low === 'openai-api' || low === 'openai' || classifyImageModel(id, modelName) === 'long_encoder') {
+        return {
+            modelClass: 'long_encoder',
+            promptingStyle: PROMPTING_STYLES.FLUX,
+            tokenBudget: 256,
+            label: 'LONG-ENCODER // T5/GEMMA/LLAMA',
+        };
+    }
+    return {
+        modelClass: 'clip_77',
+        promptingStyle: PROMPTING_STYLES.DANBOORU,
+        tokenBudget: 77,
+        label: 'CLIP-77 // SD1.5/SDXL/ILLUSTRIOUS/PONY',
+    };
+}
+
+export function applyAutoEngineTuning(imageSettings = {}, modelId = 'auto', modelName = '') {
+    const rec = getRecommendedImageEngineProfile(modelId, modelName);
+    const base = { ...(imageSettings || {}) };
+    const next = {
+        ...base,
+        selectedModel: modelId || 'auto',
+    };
+    if (modelId === 'perchance-cloud') next.backend = 'perchance';
+    else if (modelId === 'openai-api') next.backend = 'openai';
+    else if (modelId && modelId !== 'auto' && modelId !== 'Default (Auto)') next.backend = 'layla';
+    else next.backend = 'auto';
+
+    if (base.autoTuneEnginePrefs !== false) {
+        next.promptingStylePrefs = {
+            ...(base.promptingStylePrefs || {}),
+            [next.selectedModel]: rec.promptingStyle,
+        };
+        next.deepPromptPrefs = {
+            ...(base.deepPromptPrefs || {}),
+            tokenBudget: rec.tokenBudget,
+        };
+    }
+    return { imageSettings: next, recommended: rec, applied: base.autoTuneEnginePrefs !== false };
+}
 
 const PHOTO_REQUEST_RE = /\b(?:send|show|take|snap|share)\s+(?:me\s+)?(?:a\s+)?(?:pic(?:ture)?|photo|selfie|image|snap|shot)\b|\bcan i see (?:you|what you(?:'re| are) wearing)\b/i;
 
@@ -57,7 +120,7 @@ export function resolvePromptingStyle(imageSettings = {}) {
 export function resolveImageBudgets(deepPrefs = {}) {
     const budget = Number(deepPrefs?.tokenBudget) || 77;
     const style = DIRECTOR_STYLES.includes(deepPrefs?.directorStyle) ? deepPrefs.directorStyle : 'dynamic';
-    const baseMaxTags = budget <= 77 ? 24 : budget <= 154 ? 42 : budget <= 231 ? 60 : 96;
+    const baseMaxTags = budget <= 77 ? 24 : budget <= 128 ? 36 : budget <= 256 ? 52 : budget <= 512 ? 72 : 96;
     const defaults = style === 'cinematic'
         ? { subject: 8, outfit: 5, pose: 4, scene: 9, lighting: 6 }
         : style === 'fashion'

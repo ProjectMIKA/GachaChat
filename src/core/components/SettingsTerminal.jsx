@@ -9,8 +9,20 @@ import {
 } from '../engines/cartridges.js';
 import { THEME_PRESETS } from '../engines/themes.js';
 import { CHAT_STYLES, NARRATION_PERSONS } from '../engines/narrationEngine.js';
-import { DIRECTOR_STYLES, PROMPTING_STYLE_OPTIONS, TOKEN_BUDGET_TIERS } from '../engines/imageDirector.js';
-import { PERCHANCE_STYLE_PRESETS, VALID_PERCHANCE_RESOLUTIONS } from '../engines/perchanceRelay.js';
+import {
+    DIRECTOR_STYLES,
+    PROMPTING_STYLE_OPTIONS,
+    TOKEN_BUDGET_TIERS,
+    applyAutoEngineTuning,
+    getRecommendedImageEngineProfile,
+} from '../engines/imageDirector.js';
+import {
+    PERCHANCE_MODEL_ID,
+    PERCHANCE_MODEL_OPTION,
+    PERCHANCE_STYLE_PRESETS,
+    VALID_PERCHANCE_RESOLUTIONS,
+    getPerchanceStylePreset,
+} from '../engines/perchanceRelay.js';
 import { parsePresetPayload } from '../engines/presetEngine.js';
 import { BackIcon, BridgeBoltIcon, RefreshIcon, RomChipIcon, TrashIcon, UploadIcon } from './Icons.jsx';
 import CyberDropdown from './CyberDropdown.jsx';
@@ -33,6 +45,9 @@ export default function SettingsTerminal({
     activeProfileId = '',
     providers = [],
     modelsCache = {},
+    laylaEngines = [],
+    laylaImageModels = [],
+    perchanceStatus = {},
     kvAudit = null,
     freePool = null,
     bridgeStatus = {},
@@ -295,6 +310,25 @@ export default function SettingsTerminal({
                             <>
                                 <div className="gc-settings-section-title">&gt; LAYLA_ON_DEVICE_ENGINE</div>
                                 <div className="gc-card">
+                                    <div className="gc-micro-label" style={{ marginBottom: 4 }}>SAVED_LLM_ENGINE</div>
+                                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <CyberDropdown
+                                                value={settings.selectedLlmEngine || 'Default (Auto)'}
+                                                options={[
+                                                    { value: 'Default (Auto)', label: 'Default (Auto) — Host default LLM' },
+                                                    ...(Array.isArray(laylaEngines) ? laylaEngines : []).map((eng) => ({
+                                                        value: String(eng),
+                                                        label: String(eng),
+                                                    })),
+                                                ]}
+                                                onChange={(eng) => host.setLaylaInferenceEngine?.(eng)}
+                                            />
+                                        </div>
+                                        <button type="button" className="gc-btn" title="Refresh Saved LLM Engines" onClick={() => host.refreshLaylaEngines?.()}>
+                                            <RefreshIcon size={12} />
+                                        </button>
+                                    </div>
                                     <div className="gc-micro-label" style={{ marginBottom: 4 }}>NEURAL_LINK_MODE</div>
                                     <CyberDropdown
                                         value={settings.neuralLinkMode || 'auto'}
@@ -490,22 +524,66 @@ export default function SettingsTerminal({
 
                         <div className="gc-settings-section-title">&gt; IMAGE_DIFFUSION_ENGINE</div>
                         <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            <div className="gc-micro-label">IMAGE BACKEND</div>
-                            <CyberDropdown
-                                value={imgSettings.backend || 'auto'}
-                                options={caps.hasLaylaRuntime
-                                    ? [
-                                        { value: 'layla', label: 'Layla Local GPU' },
-                                        { value: 'perchance', label: 'Perchance Cloud Relay' },
-                                        { value: 'openai', label: 'OpenAI-Compatible Image API' },
-                                    ]
-                                    : [
+                            <div className="gc-micro-label">IMAGE ENGINE</div>
+                            {caps.hasLaylaRuntime ? (() => {
+                                const installed = Array.isArray(laylaImageModels) ? laylaImageModels : [];
+                                const selectedOpt = installed.find((m) => m.id === imgSettings.selectedModel);
+                                const rec = getRecommendedImageEngineProfile(imgSettings.selectedModel || 'auto', selectedOpt?.name || '');
+                                return (
+                                    <>
+                                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                <CyberDropdown
+                                                    value={imgSettings.selectedModel || 'auto'}
+                                                    options={[
+                                                        { value: 'auto', label: 'Default (Auto) — Host default' },
+                                                        { value: PERCHANCE_MODEL_ID, label: `${PERCHANCE_MODEL_OPTION.name}` },
+                                                        { value: 'openai-api', label: 'OpenAI-Compatible Image API' },
+                                                        ...installed.map((m) => ({
+                                                            value: m.id,
+                                                            label: m.name || m.id,
+                                                        })),
+                                                    ]}
+                                                    onChange={(modelId) => {
+                                                        const entry = installed.find((m) => m.id === modelId);
+                                                        const tuned = applyAutoEngineTuning(imgSettings, modelId, entry?.name || '');
+                                                        setPatch({ imageSettings: tuned.imageSettings });
+                                                        if (tuned.applied) {
+                                                            onToast?.(`Auto-tuned: ${tuned.recommended.promptingStyle.toUpperCase()} // ${tuned.recommended.tokenBudget} tok`);
+                                                        }
+                                                    }}
+                                                />
+                                            </div>
+                                            <button type="button" className="gc-btn" title="Refresh Image Models" onClick={() => host.refreshLaylaImageModels?.()}>
+                                                <RefreshIcon size={12} />
+                                            </button>
+                                        </div>
+                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '3px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                            DETECTED: {rec.label}
+                                        </div>
+                                    </>
+                                );
+                            })() : (
+                                <CyberDropdown
+                                    value={imgSettings.backend || 'auto'}
+                                    options={[
                                         { value: 'auto', label: 'Auto (Phone -> Perchance -> OpenAI)' },
                                         { value: 'phone', label: 'Phone Layla GPU (LAN Bridge)' },
                                         { value: 'perchance', label: 'Perchance Cloud Relay' },
                                         { value: 'openai', label: 'OpenAI-Compatible Image API' },
                                     ]}
-                                onChange={(v) => setImg({ backend: v })}
+                                    onChange={(v) => {
+                                        const mapped = v === 'perchance' ? PERCHANCE_MODEL_ID : (v === 'openai' ? 'openai-api' : 'auto');
+                                        const tuned = applyAutoEngineTuning({ ...imgSettings, backend: v }, mapped, '');
+                                        setPatch({ imageSettings: { ...tuned.imageSettings, backend: v } });
+                                    }}
+                                />
+                            )}
+                            <ToggleRow
+                                label="Auto-Tune Style & Token Budget"
+                                desc="Automatically adjusts Prompting Style & Token Budget when switching image engines."
+                                checked={imgSettings.autoTuneEnginePrefs !== false}
+                                onChange={(v) => setImg({ autoTuneEnginePrefs: v })}
                             />
                             <div className="gc-micro-label">PROMPTING STYLE</div>
                             <CyberDropdown
@@ -541,12 +619,69 @@ export default function SettingsTerminal({
                             />
                             <div className="gc-micro-label">NEGATIVE PROMPT</div>
                             <textarea className="gc-textarea" rows={2} value={imgSettings.negativePrompt || ''} onChange={(e) => setImg({ negativePrompt: e.target.value })} />
-                            <div className="gc-micro-label">PERCHANCE CLOUD RELAY</div>
-                            <input className="gc-input" placeholder="Relay channel id" value={imgSettings.perchanceChannel || ''} onChange={(e) => setImg({ perchanceChannel: e.target.value })} />
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                                <CyberDropdown value={imgSettings.perchanceStylePreset || 'drawn_anime'} options={PERCHANCE_STYLE_PRESETS.map((p) => ({ value: p.id, label: p.label }))} onChange={(v) => setImg({ perchanceStylePreset: v })} />
-                                <CyberDropdown value={imgSettings.perchanceResolution || '512x768'} options={VALID_PERCHANCE_RESOLUTIONS.map((r) => ({ value: r, label: r }))} onChange={(v) => setImg({ perchanceResolution: v })} />
-                            </div>
+
+                            {(imgSettings.selectedModel === PERCHANCE_MODEL_ID || imgSettings.backend === 'perchance') && (() => {
+                                const activePreset = getPerchanceStylePreset(imgSettings.perchanceStylePreset || 'drawn_anime');
+                                const online = Boolean(perchanceStatus?.ready);
+                                return (
+                                    <div style={{ marginTop: 4, padding: 10, borderRadius: 8, border: '1px solid rgba(var(--gc-primary-rgb), 0.38)', background: 'rgba(var(--gc-primary-rgb), 0.04)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                            <span className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-primary)' }}>
+                                                &gt; PERCHANCE_CLOUD_BRIDGE
+                                            </span>
+                                            <span className="gc-mono" style={{ fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999, border: `1px solid ${online ? 'var(--gc-primary)' : 'rgba(255,176,0,0.5)'}`, color: online ? 'var(--gc-primary)' : '#FFB000' }}>
+                                                {online ? '● RELAY ONLINE' : '○ STANDBY'}
+                                            </span>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: 6 }}>
+                                            <input className="gc-input" placeholder="Relay channel id" value={imgSettings.perchanceChannel || ''} onChange={(e) => setImg({ perchanceChannel: e.target.value })} />
+                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.('randomizeChannel')}>RND</button>
+                                        </div>
+                                        <input className="gc-input" placeholder="Perchance slug (default: gachaswipe-bridge)" value={imgSettings.perchanceSlug || 'gachaswipe-bridge'} onChange={(e) => setImg({ perchanceSlug: e.target.value })} />
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.(online ? 'disconnect' : 'connect')}>
+                                                {online ? 'STOP' : 'CONNECT'}
+                                            </button>
+                                            <button type="button" className="gc-btn gc-btn-secondary" onClick={() => host.perchanceAction?.('ping')}>PING</button>
+                                            <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.perchanceAction?.('copyUrl')}>OPEN URL</button>
+                                        </div>
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={() => host.perchanceAction?.('copyLists')}>COPY LISTS</button>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={() => host.perchanceAction?.('copyHtml')}>COPY HTML</button>
+                                        </div>
+                                        <div className="gc-micro-label">STYLE PRESET ({activePreset.badge})</div>
+                                        <CyberDropdown
+                                            value={imgSettings.perchanceStylePreset || 'drawn_anime'}
+                                            options={PERCHANCE_STYLE_PRESETS.map((p) => ({ value: p.id, label: `[${p.badge}] ${p.name}` }))}
+                                            onChange={(v) => setImg({ perchanceStylePreset: v })}
+                                        />
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                                            <CyberDropdown
+                                                value={imgSettings.perchanceResolution || '512x768'}
+                                                options={VALID_PERCHANCE_RESOLUTIONS.map((r) => ({ value: r, label: r }))}
+                                                onChange={(v) => setImg({ perchanceResolution: v })}
+                                            />
+                                            <label className="gc-mono" style={{ fontSize: 9, color: 'var(--gc-text-dim)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                                CFG Guidance ({imgSettings.perchanceGuidance || 7})
+                                                <input type="range" min="1" max="30" value={imgSettings.perchanceGuidance || 7} onChange={(e) => setImg({ perchanceGuidance: Number(e.target.value) })} />
+                                            </label>
+                                        </div>
+                                        <input className="gc-input" placeholder="Art style / quality suffix..." value={imgSettings.perchanceArtStyleSuffix || ''} onChange={(e) => setImg({ perchanceArtStyleSuffix: e.target.value })} />
+                                    </div>
+                                );
+                            })()}
+
+                            {(imgSettings.selectedModel === 'openai-api' || imgSettings.backend === 'openai') && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 8, border: '1px solid rgba(var(--gc-primary-rgb), 0.25)' }}>
+                                    <div className="gc-micro-label">OPENAI IMAGE ENDPOINT</div>
+                                    <input className="gc-input" placeholder="https://api.openai.com/v1" value={imgSettings.openaiImageBaseUrl || ''} onChange={(e) => setImg({ openaiImageBaseUrl: e.target.value })} />
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                                        <input className="gc-input" placeholder="gpt-image-1" value={imgSettings.openaiImageModel || 'gpt-image-1'} onChange={(e) => setImg({ openaiImageModel: e.target.value })} />
+                                        <CyberDropdown value={imgSettings.openaiImageSize || '1024x1024'} options={['1024x1024', '1024x1536', '1536x1024', '512x512', '768x1024'].map((s) => ({ value: s, label: s }))} onChange={(v) => setImg({ openaiImageSize: v })} />
+                                    </div>
+                                </div>
+                            )}
+
                             {caps.hasLaylaRuntime && (
                                 <>
                                     <ToggleRow label="LocalDream Prefix Mode" checked={Boolean(imgSettings.useLocalDreamPrefix)} onChange={(v) => setImg({ useLocalDreamPrefix: v })} />

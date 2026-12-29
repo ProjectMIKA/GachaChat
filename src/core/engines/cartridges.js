@@ -288,6 +288,7 @@ export function createDefaultSettings(overrides = {}) {
             explicitMode: 0,
             dynamicExplicit: true,
             selectedModel: 'auto',
+            autoTuneEnginePrefs: true,
             promptingStylePrefs: {},
             customOobPromptInstructions: '',
             deepPromptPrefs: {
@@ -302,10 +303,11 @@ export function createDefaultSettings(overrides = {}) {
             negativePrompt: 'lowres, bad anatomy, bad hands, text, watermark, blurry, extra fingers',
             useReferencePortrait: false,
             perchanceChannel: '',
-            perchanceSlug: 'ai-text-to-image-generator',
+            perchanceSlug: 'gachaswipe-bridge',
             perchanceStylePreset: 'drawn_anime',
             perchanceResolution: '512x768',
             perchanceGuidance: 7,
+            perchanceArtStyleSuffix: 'masterpiece, best quality, anime style, highly detailed',
             openaiImageSource: 'custom',
             openaiImageBaseUrl: '',
             openaiImageModel: 'gpt-image-1',
@@ -313,6 +315,7 @@ export function createDefaultSettings(overrides = {}) {
         },
 
         // GachaChat (Layla Mini-App) Boot & Native Controls
+        selectedLlmEngine: 'Default (Auto)',
         bootAudioEnabled: true,
         bootBridgeIntercept: false,
         startupScreen: 'inbox',
