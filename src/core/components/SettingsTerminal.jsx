@@ -164,9 +164,12 @@ export default function SettingsTerminal({
                 const shortProv = m?.provider === 'opencode-go'
                     ? 'GO'
                     : (m?.provider === 'opencode-zen' ? 'ZEN' : (m?.provider === 'commandcode' ? 'GOAT' : String(m?.provider || '').toUpperCase()));
-                const status = m?.inCooldown
-                    ? `CD ${Math.max(1, Math.ceil((Number(m.cooldownRemainingSec) || 60) / 60))}m`
-                    : 'OK';
+                const minsLeft = Math.max(1, Math.ceil((Number(m?.cooldownRemainingSec) || 60) / 60));
+                const status = m?.providerBlocked
+                    ? `QUOTA ${minsLeft}m`
+                    : (m?.unavailableUntilAudit
+                        ? `UNAVAIL ${minsLeft}m`
+                        : (m?.inCooldown ? `CD ${minsLeft}m` : 'OK'));
                 return {
                     value,
                     label: `#${idx + 1} ${modelId}${shortProv ? ` [${shortProv} · ${status}]` : ''}`,
@@ -729,6 +732,11 @@ export default function SettingsTerminal({
                                             <span style={{ color: freePoolReadyCount > 0 ? 'var(--gc-primary)' : '#FFB000', fontWeight: 800 }}>
                                                 MIKA FREE OOB: {freePoolReadyCount}/{freePoolTotalCount} READY
                                             </span>
+                                            {Number(freePool?.auditIntervalMin) > 0 && (
+                                                <span style={{ color: 'var(--gc-secondary)', marginLeft: 6 }}>
+                                                    · AUTO {Number(freePool.auditIntervalMin) < 60 ? `${freePool.auditIntervalMin}m` : `${Number(freePool.auditIntervalMin) / 60}h`}
+                                                </span>
+                                            )}
                                             {freePool?.activeModel && (
                                                 <span style={{ color: 'var(--gc-text-dim)', marginLeft: 6 }}>
                                                     · {freePool.activeModel}
