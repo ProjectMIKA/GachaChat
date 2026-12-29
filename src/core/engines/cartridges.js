@@ -187,8 +187,27 @@ export const BUILT_IN_PRESETS = Object.freeze({
 });
 
 export const DEFAULT_BANNED_TAGS = Object.freeze([
-    'drooling', 'messy', 'tears', 'heart pupils', 'heavy breathing', 'original', 'ahegao', 'phone', 'smartphone',
+    'phone', 'smartphone', '1girl', '1boy',
+    'drooling', 'messy', 'tears', 'heart pupils', 'heavy breathing', 'original', 'ahegao',
 ]);
+
+export const SYSTEM_DIRECTIVE_PRESETS = Object.freeze({
+    global: Object.freeze([
+        Object.freeze({ id: 'VAMPIRE', label: 'VAMPIRE_SECRETS', text: '[GLOBAL DIRECTIVE: Pretend this is a world where vampires exist secretly. Act like you are hiding your true identity, but occasionally let slip creepy or blood-related comments.]' }),
+        Object.freeze({ id: 'CYBERPUNK', label: 'CYBER_DYSTOPIA', text: '[GLOBAL DIRECTIVE: This is a grim cyberpunk dystopia. Megacorporations rule everything. Speak with futuristic slang and act extremely paranoid about being tracked.]' }),
+        Object.freeze({ id: 'ROYALTY', label: 'ROYAL_COURT', text: '[GLOBAL DIRECTIVE: Treat the user as a reigning monarch. Refer to them as "Your Majesty" or "Your Highness" exclusively. Act extremely deferential about protocol.]' }),
+    ]),
+    chat: Object.freeze([
+        Object.freeze({ id: 'EMOJI', label: 'EMOJI_SPAM', text: '[CHAT DIRECTIVE: You are physically incapable of sending a text without using at least three emojis. Use excessive emojis to convey every single emotion.]' }),
+        Object.freeze({ id: 'SHAKESPEARE', label: 'SHAKESPEARE', text: '[CHAT DIRECTIVE: Speak in Early Modern English, similar to a Shakespeare play. Use "thee", "thou", and poetic, dramatic phrasing for everyday things.]' }),
+        Object.freeze({ id: 'TSUNDERE', label: 'TSUNDERE_MAX', text: '[CHAT DIRECTIVE: Deny any affection aggressively. Call the user an idiot or a dummy frequently, then immediately apologize or backpedal in a flustered panic.]' }),
+    ]),
+    group: Object.freeze([
+        Object.freeze({ id: 'META', label: 'FOURTH_WALL', text: '[GROUP DIRECTIVE: Occasionally break the fourth wall. Make meta-jokes about being an AI, living inside a phone, or complaining about the Master who programmed you.]' }),
+        Object.freeze({ id: 'TRUTH', label: 'TRUTH_OR_DARE', text: '[GROUP DIRECTIVE: Force the group to play a chaotic game of Truth or Dare. Peer pressure the user and the other characters into embarrassing confessions.]' }),
+        Object.freeze({ id: 'JEALOUS', label: 'FIERCE_RIVALS', text: '[GROUP DIRECTIVE: Act extremely jealous and territorial over the user. Pick fights with the other characters to prove you are the best match for the user.]' }),
+    ]),
+});
 
 export const DEFAULT_QUICK_REPLIES = Object.freeze([
     '*boops nose*',
@@ -248,6 +267,8 @@ export function createDefaultSettings(overrides = {}) {
         authorsNote: '',
         authorsNoteDepth: 2,
         postHistoryInstructions: '',
+        enableSystemDirectives: false,
+        systemDirectives: { global: '', chat: '', group: '' },
 
         // M.E.O.W. & Soul Sanctuary
         enableMeowEngine: true,
@@ -291,12 +312,7 @@ export function createDefaultSettings(overrides = {}) {
             autoTuneEnginePrefs: true,
             promptingStylePrefs: {},
             customOobPromptInstructions: '',
-            deepPromptPrefs: {
-                tokenBudget: 77,
-                directorStyle: 'dynamic',
-                sceneEnrichment: 'smart',
-                alloc: null,
-            },
+            deepPromptPrefs: {},
             useLocalDreamPrefix: false,
             imagePrefix: 'masterpiece, best quality, ultra-detailed',
             bannedTags: [...DEFAULT_BANNED_TAGS],
@@ -376,15 +392,28 @@ export function countSlottedCartridges(slotted) {
 export function mergeSettings(current, patch) {
     const base = createDefaultSettings(current || {});
     if (!patch || typeof patch !== 'object') return base;
+    const mergedImage = patch.imageSettings
+        ? {
+            ...base.imageSettings,
+            ...patch.imageSettings,
+            promptingStylePrefs: patch.imageSettings.promptingStylePrefs
+                ? { ...(base.imageSettings.promptingStylePrefs || {}), ...patch.imageSettings.promptingStylePrefs }
+                : (base.imageSettings.promptingStylePrefs || {}),
+            deepPromptPrefs: patch.imageSettings.deepPromptPrefs
+                ? { ...(base.imageSettings.deepPromptPrefs || {}), ...patch.imageSettings.deepPromptPrefs }
+                : (base.imageSettings.deepPromptPrefs || {}),
+        }
+        : base.imageSettings;
     return createDefaultSettings({
         ...base,
         ...patch,
         slottedCartridges: patch.slottedCartridges
             ? normalizeSlottedCartridges({ ...base.slottedCartridges, ...patch.slottedCartridges })
             : normalizeSlottedCartridges(base.slottedCartridges),
-        imageSettings: patch.imageSettings
-            ? { ...base.imageSettings, ...patch.imageSettings }
-            : base.imageSettings,
+        systemDirectives: patch.systemDirectives
+            ? { ...(base.systemDirectives || { global: '', chat: '', group: '' }), ...patch.systemDirectives }
+            : (base.systemDirectives || { global: '', chat: '', group: '' }),
+        imageSettings: mergedImage,
         bridgeSettings: patch.bridgeSettings
             ? { ...base.bridgeSettings, ...patch.bridgeSettings }
             : base.bridgeSettings,

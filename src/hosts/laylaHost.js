@@ -365,6 +365,7 @@ export function createLaylaHost() {
             wearing: diag.wearing,
             location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
             imageSettings: imgSettings,
+            modelId: imgSettings.selectedModel || 'auto',
             strictCensor: Boolean(state.settings.strictImageCensor),
         });
 
@@ -430,7 +431,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.2.1',
+            appVersion: '1.3.0',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -941,6 +942,9 @@ export function createLaylaHost() {
                 ? buildMeowTailContext(char)
                 : '';
 
+            const dirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
+                ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => String(s || '').trim()).filter(Boolean)
+                : [];
             const systemPrompt = [
                 `You are ${char.name}.`,
                 char.description,
@@ -952,6 +956,7 @@ export function createLaylaHost() {
                 memories.length ? `[RECALLED MEMORIES]\n${memories.map((m) => `- ${m.text}`).join('\n')}` : '',
                 meowTail,
                 state.settings.systemPromptOverride || '',
+                ...dirOverrides,
                 state.settings.postHistoryInstructions || '',
             ].filter(Boolean).join('\n\n');
 
@@ -962,10 +967,18 @@ export function createLaylaHost() {
             });
             thread.anchoredStart = startIdx;
 
+            const windowMsgs = thread.messages.slice(startIdx).map((m) => ({ role: m.role, content: m.content }));
+            const noteText = String(state.settings.authorsNote || '').trim();
+            if (noteText) {
+                const depth = Math.max(0, Math.min(windowMsgs.length, Number(state.settings.authorsNoteDepth ?? 2)));
+                const insertAt = Math.max(0, windowMsgs.length - depth);
+                windowMsgs.splice(insertAt, 0, { role: 'system', content: `[AUTHOR'S NOTE]\n${noteText}` });
+            }
+
             const llmMessages = [
                 { role: 'system', content: systemPrompt },
                 ...(thread.summary ? [{ role: 'system', content: `[EARLIER SUMMARY]\n${thread.summary}` }] : []),
-                ...thread.messages.slice(startIdx).map((m) => ({ role: m.role, content: m.content })),
+                ...windowMsgs,
             ];
 
             let rawReply = '';
@@ -997,12 +1010,15 @@ export function createLaylaHost() {
                 });
             }
 
-            const decision = decideSendsPhoto({
-                userText: text,
-                envelopeWantsPhoto: env.wantsPhoto,
-                selfieAutonomy: state.settings.imageSettings?.selfieAutonomy !== false,
-                proactiveSelfies: Boolean(state.settings.imageSettings?.proactiveSelfies),
-            });
+            const consentMode = state.settings.imageSettings?.consentMode || 'ask';
+            const decision = consentMode === 'manual'
+                ? { send: false, reason: 'manual_only' }
+                : decideSendsPhoto({
+                    userText: text,
+                    envelopeWantsPhoto: env.wantsPhoto,
+                    selfieAutonomy: state.settings.imageSettings?.selfieAutonomy !== false,
+                    proactiveSelfies: Boolean(state.settings.imageSettings?.proactiveSelfies),
+                });
 
             const assistantMsg = {
                 id: makeId('msg'),
@@ -1039,7 +1055,10 @@ export function createLaylaHost() {
                 state.isStreaming = true;
                 state.streamingText = '';
                 emit();
-                const sys = buildGroupParticipantSystemPrompt({
+                const grpDirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
+                    ? [state.settings.systemDirectives.global, state.settings.systemDirectives.group].map((s) => String(s || '').trim()).filter(Boolean)
+                    : [];
+                const sysBase = buildGroupParticipantSystemPrompt({
                     group: grp,
                     speaker,
                     participants,
@@ -1048,6 +1067,7 @@ export function createLaylaHost() {
                     userBio: state.settings.userBio,
                     narrationDirective: buildNarrationDirective({ style: state.settings.groupChatStyleMode, person: state.settings.narrationPerson, charName: speaker.name }),
                 });
+                const sys = [sysBase, ...grpDirOverrides].filter(Boolean).join('\n\n');
                 const history = grp.messages.slice(-(state.settings.groupChatContextLimit || 40)).map((m) => ({
                     role: m.role,
                     content: m.role === 'assistant' ? `${m.speakerName || 'Member'}: ${m.content}` : m.content,

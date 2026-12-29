@@ -4,17 +4,34 @@ import React, { useRef, useState } from 'react';
 import {
     BUILT_IN_PRESETS,
     CARTRIDGE_MANIFEST,
+    SYSTEM_DIRECTIVE_PRESETS,
     countSlottedCartridges,
     normalizeSlottedCartridges,
 } from '../engines/cartridges.js';
 import { THEME_PRESETS } from '../engines/themes.js';
 import { CHAT_STYLES, NARRATION_PERSONS } from '../engines/narrationEngine.js';
 import {
-    DIRECTOR_STYLES,
+    ALLOC_PRESETS,
+    DEEP_ECONOMY_SECTIONS,
+    DEEP_MIXER_SECTIONS,
+    DEEP_PROMPT_TIERS,
+    DEFAULT_BANNED_TAGS,
+    DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS,
+    DEFAULT_IMAGE_PREFIX,
+    PROMPTING_STYLES,
     PROMPTING_STYLE_OPTIONS,
-    TOKEN_BUDGET_TIERS,
+    SCENE_ENRICHMENT_MODES,
+    SYSTEM_SCRUBBER_TAGS,
+    TAG_SCRUBBER_PRESETS,
     applyAutoEngineTuning,
+    classifyImageModel,
+    estimatePromptTokens,
+    getDeepPromptPrefsForModel,
     getRecommendedImageEngineProfile,
+    isOobProsePromptingStyle,
+    resolveImageBudgets,
+    resolvePromptingStyle,
+    stepDeepAlloc,
 } from '../engines/imageDirector.js';
 import {
     PERCHANCE_MODEL_ID,
@@ -68,7 +85,11 @@ export default function SettingsTerminal({
     const caps = host.capabilities || {};
     const [tab, setTab] = useState('MODULES');
     const [customPresetName, setCustomPresetName] = useState('');
-    const [bannedInput, setBannedInput] = useState((settings.imageSettings?.bannedTags || []).join(', '));
+    const [bannedInput, setBannedInput] = useState('');
+    const [activeDirectiveTab, setActiveDirectiveTab] = useState('global');
+    const [isDeepAllocOpen, setIsDeepAllocOpen] = useState(false);
+    const [showAllocManual, setShowAllocManual] = useState(false);
+    const [showDiffusionTroubleshoot, setShowDiffusionTroubleshoot] = useState(false);
     const [presetList, setPresetList] = useState([]);
     const [showQrScanner, setShowQrScanner] = useState(false);
     const [qrRouteMode, setQrRouteMode] = useState('auto');
@@ -122,8 +143,52 @@ export default function SettingsTerminal({
 
     const imgSettings = settings.imageSettings || {};
     const activeModelKey = imgSettings.selectedModel || 'auto';
-    const currentPromptStyle = imgSettings.promptingStylePrefs?.[activeModelKey] || imgSettings.promptingStylePrefs?.auto || 'danbooru';
-    const deepPrefs = imgSettings.deepPromptPrefs || { tokenBudget: 77, directorStyle: 'dynamic', sceneEnrichment: 'smart' };
+    const currentPromptStyle = resolvePromptingStyle(imgSettings);
+    const activeDeepPrefs = getDeepPromptPrefsForModel(imgSettings.deepPromptPrefs, activeModelKey);
+    const activeBudgets = resolveImageBudgets(activeDeepPrefs);
+    const activeBudgetTotal = DEEP_ECONOMY_SECTIONS.reduce((sum, k) => sum + resolveImageBudgets({ ...activeDeepPrefs, alloc: null })[k], 0);
+    const activeBudgetSpent = DEEP_ECONOMY_SECTIONS.reduce((sum, k) => sum + (activeBudgets[k] ?? 0), 0);
+    const imagePrefixTagList = String(imgSettings.imagePrefix ?? DEFAULT_IMAGE_PREFIX)
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+    const bannedTagsList = Array.isArray(imgSettings.bannedTags) ? imgSettings.bannedTags : [...DEFAULT_BANNED_TAGS];
+    const systemDirectives = settings.systemDirectives && typeof settings.systemDirectives === 'object'
+        ? settings.systemDirectives
+        : { global: '', chat: '', group: '' };
+
+    const updateDeepPrefs = (patch) => {
+        const prevMap = (imgSettings.deepPromptPrefs && typeof imgSettings.deepPromptPrefs === 'object' && !Array.isArray(imgSettings.deepPromptPrefs))
+            ? { ...imgSettings.deepPromptPrefs }
+            : {};
+        const nextEntry = {
+            ...activeDeepPrefs,
+            ...patch,
+        };
+        setImg({
+            deepPromptPrefs: {
+                ...prevMap,
+                [activeModelKey]: nextEntry,
+            },
+        });
+    };
+
+    const handleStepDeepAlloc = (section, delta) => {
+        const nextAlloc = stepDeepAlloc(activeBudgets, activeDeepPrefs.alloc, activeDeepPrefs.budget, section, delta);
+        updateDeepPrefs({ alloc: nextAlloc });
+    };
+
+    const addBannedTags = (raw) => {
+        const items = String(raw || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        if (items.length === 0) return;
+        const merged = Array.from(new Set([...bannedTagsList, ...items]));
+        setImg({ bannedTags: merged });
+        setBannedInput('');
+    };
+
+    const removeBannedTag = (tagToRemove) => {
+        setImg({ bannedTags: bannedTagsList.filter((t) => t !== tagToRemove) });
+    };
 
     const handleToggleCartridge = (cart) => {
         const next = !slotted[cart.id];
@@ -529,10 +594,120 @@ export default function SettingsTerminal({
                         </div>
 
                         <div className="gc-settings-section-title">&gt; ADVANCED_PROMPTING</div>
-                        <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            <textarea className="gc-textarea" rows={2} placeholder="System directive override (optional)" value={settings.systemPromptOverride || ''} onChange={(e) => setPatch({ systemPromptOverride: e.target.value })} />
-                            <textarea className="gc-textarea" rows={2} placeholder="Author's Note (injected near tail)" value={settings.authorsNote || ''} onChange={(e) => setPatch({ authorsNote: e.target.value })} />
-                            <textarea className="gc-textarea" rows={2} placeholder="Post-history instructions" value={settings.postHistoryInstructions || ''} onChange={(e) => setPatch({ postHistoryInstructions: e.target.value })} />
+                        <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            <div>
+                                <div className="gc-micro-label" style={{ marginBottom: 4 }}>SYSTEM PROMPT OVERRIDE (OPTIONAL)</div>
+                                <textarea className="gc-textarea" rows={2} placeholder="Supports {{user}} placeholder..." value={settings.systemPromptOverride || ''} onChange={(e) => setPatch({ systemPromptOverride: e.target.value })} />
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 84px', gap: 6, alignItems: 'end' }}>
+                                <div>
+                                    <div className="gc-micro-label" style={{ marginBottom: 4 }}>AUTHOR&apos;S NOTE</div>
+                                    <textarea className="gc-textarea" rows={2} placeholder="Injected near conversation tail..." value={settings.authorsNote || ''} onChange={(e) => setPatch({ authorsNote: e.target.value })} />
+                                </div>
+                                <label className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
+                                    Depth
+                                    <input
+                                        className="gc-input"
+                                        type="number"
+                                        min="0"
+                                        max="20"
+                                        value={settings.authorsNoteDepth ?? 2}
+                                        onChange={(e) => setPatch({ authorsNoteDepth: Math.max(0, Math.min(20, Number(e.target.value) || 0)) })}
+                                    />
+                                </label>
+                            </div>
+                            <div>
+                                <div className="gc-micro-label" style={{ marginBottom: 4 }}>POST-HISTORY INSTRUCTIONS</div>
+                                <textarea className="gc-textarea" rows={2} placeholder="Final directive appended after history..." value={settings.postHistoryInstructions || ''} onChange={(e) => setPatch({ postHistoryInstructions: e.target.value })} />
+                            </div>
+                        </div>
+
+                        <div className="gc-card" style={{ borderColor: settings.enableSystemDirectives ? 'rgba(181, 51, 255, 0.55)' : 'rgba(181, 51, 255, 0.25)', background: 'rgba(181, 51, 255, 0.03)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                <div className="gc-mono" style={{ fontSize: 11, fontWeight: 800, color: '#B533FF', letterSpacing: '0.08em' }}>
+                                    &gt; SYSTEM_DIRECTIVE_OVERRIDES
+                                </div>
+                                <button
+                                    type="button"
+                                    className={`gc-toggle ${settings.enableSystemDirectives ? 'on' : ''}`}
+                                    aria-pressed={Boolean(settings.enableSystemDirectives)}
+                                    onClick={() => setPatch({ enableSystemDirectives: !settings.enableSystemDirectives })}
+                                />
+                            </div>
+                            <div className="gc-mono" style={{ fontSize: 9.5, color: '#FF9A9A', padding: '6px 8px', borderRadius: 4, background: 'rgba(255, 51, 51, 0.09)', borderLeft: '2px solid #FF3333', lineHeight: 1.4 }}>
+                                [!] WARNING: Custom directives can alter tone or break formatting. Disable and clear overrides if replies behave unexpectedly.
+                            </div>
+                            {settings.enableSystemDirectives && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                                        {[
+                                            { id: 'global', label: 'GLOBAL' },
+                                            { id: 'chat', label: '1-ON-1 CHAT' },
+                                            { id: 'group', label: 'GROUP CHAT' },
+                                        ].map((dt) => (
+                                            <button
+                                                key={dt.id}
+                                                type="button"
+                                                className={`gc-btn ${activeDirectiveTab === dt.id ? '' : 'gc-btn-ghost'}`}
+                                                style={{
+                                                    fontSize: 9.5,
+                                                    padding: '4px 9px',
+                                                    borderColor: activeDirectiveTab === dt.id ? '#B533FF' : 'rgba(181, 51, 255, 0.3)',
+                                                    color: activeDirectiveTab === dt.id ? '#E6B8FF' : 'rgba(181, 51, 255, 0.75)',
+                                                    background: activeDirectiveTab === dt.id ? 'rgba(181, 51, 255, 0.18)' : 'transparent',
+                                                }}
+                                                onClick={() => setActiveDirectiveTab(dt.id)}
+                                            >
+                                                {dt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div>
+                                        <div className="gc-mono" style={{ fontSize: 9, fontWeight: 800, color: '#B533FF', marginBottom: 4, letterSpacing: '0.08em' }}>
+                                            &gt; M.I.K.A._PRESETS
+                                        </div>
+                                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                                            {(SYSTEM_DIRECTIVE_PRESETS[activeDirectiveTab] || []).map((preset) => (
+                                                <button
+                                                    key={preset.id}
+                                                    type="button"
+                                                    className="gc-btn gc-btn-ghost"
+                                                    style={{ fontSize: 9, padding: '4px 7px', borderColor: 'rgba(181, 51, 255, 0.35)', color: '#D8A4FF' }}
+                                                    onClick={() => {
+                                                        setPatch({ systemDirectives: { ...systemDirectives, [activeDirectiveTab]: preset.text } });
+                                                        onToast?.(`Loaded directive preset [${preset.label}]`);
+                                                    }}
+                                                >
+                                                    {preset.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <textarea
+                                        className="gc-textarea"
+                                        rows={3}
+                                        style={{ borderColor: 'rgba(181, 51, 255, 0.45)' }}
+                                        value={systemDirectives[activeDirectiveTab] || ''}
+                                        onChange={(e) => setPatch({ systemDirectives: { ...systemDirectives, [activeDirectiveTab]: e.target.value } })}
+                                        placeholder={activeDirectiveTab === 'global'
+                                            ? "e.g., 'Always refer to the user as Your Highness' or set a world rule..."
+                                            : (activeDirectiveTab === 'chat'
+                                                ? "e.g., 'Speak in Shakespearean English' or 'Act overly tsundere'..."
+                                                : "e.g., 'Occasionally break the fourth wall' or 'Turn this into truth or dare'... ")}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="gc-btn gc-btn-danger"
+                                        style={{ fontSize: 9.5, width: '100%' }}
+                                        onClick={() => {
+                                            setPatch({ systemDirectives: { global: '', chat: '', group: '' } });
+                                            onToast?.('System directives cleared.');
+                                        }}
+                                    >
+                                        [ CLEAR_ALL_DIRECTIVES ]
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     </>
                 )}
@@ -732,40 +907,387 @@ export default function SettingsTerminal({
                                 checked={imgSettings.autoTuneEnginePrefs !== false}
                                 onChange={(v) => setImg({ autoTuneEnginePrefs: v })}
                             />
-                            <div className="gc-micro-label">PROMPTING STYLE</div>
-                            <CyberDropdown
-                                value={currentPromptStyle}
-                                options={PROMPTING_STYLE_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
-                                onChange={(style) => setImg({ promptingStylePrefs: { ...(imgSettings.promptingStylePrefs || {}), [activeModelKey]: style } })}
-                            />
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                                <label className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
-                                    Token Budget
-                                    <CyberDropdown
-                                        value={Number(deepPrefs.tokenBudget) || 77}
-                                        options={TOKEN_BUDGET_TIERS.map((t) => ({ value: t, label: `${t} tok` }))}
-                                        onChange={(v) => setImg({ deepPromptPrefs: { ...deepPrefs, tokenBudget: Number(v) } })}
-                                    />
-                                </label>
-                                <label className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
-                                    Director Style
-                                    <CyberDropdown
-                                        value={deepPrefs.directorStyle || 'dynamic'}
-                                        options={DIRECTOR_STYLES.map((s) => ({ value: s, label: s.toUpperCase() }))}
-                                        onChange={(v) => setImg({ deepPromptPrefs: { ...deepPrefs, directorStyle: v } })}
-                                    />
-                                </label>
-                            </div>
-                            <div className="gc-micro-label">BANNED TAG SCRUBBER</div>
-                            <input
-                                className="gc-input"
-                                value={bannedInput}
-                                onChange={(e) => setBannedInput(e.target.value)}
-                                onBlur={() => setImg({ bannedTags: bannedInput.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) })}
-                                placeholder="drooling, messy, tears, phone..."
-                            />
-                            <div className="gc-micro-label">NEGATIVE PROMPT</div>
-                            <textarea className="gc-textarea" rows={2} value={imgSettings.negativePrompt || ''} onChange={(e) => setImg({ negativePrompt: e.target.value })} />
+
+                            {/* ─── > PROMPTING_STYLE (4 styles + Custom OOB Director) ─── */}
+                            {(() => {
+                                const styleColor = currentPromptStyle === PROMPTING_STYLES.CUSTOM
+                                    ? '#FFB454'
+                                    : (isOobProsePromptingStyle(currentPromptStyle) ? '#00FF41' : '#00E5FF');
+                                const styleBadge = currentPromptStyle === PROMPTING_STYLES.HYBRID_PERCHANCE
+                                    ? 'NL / DANBOORU HYBRID'
+                                    : currentPromptStyle === PROMPTING_STYLES.CUSTOM
+                                        ? 'CUSTOM OOB DIRECTOR'
+                                        : currentPromptStyle === PROMPTING_STYLES.FLUX
+                                            ? 'FLUX / NATURAL'
+                                            : 'DANBOORU TAGS';
+                                const activeModelObj = caps.hasLaylaRuntime
+                                    ? (Array.isArray(laylaImageModels) ? laylaImageModels : []).find((m) => m.id === activeModelKey)
+                                    : (Array.isArray(bridgeStatus?.imageModels) ? bridgeStatus.imageModels : []).find((m) => (typeof m === 'string' ? m : m?.id) === activeModelKey);
+                                const activeModelName = typeof activeModelObj === 'string' ? activeModelObj : (activeModelObj?.name || '');
+                                const activeModelClass = classifyImageModel(activeModelKey, activeModelName);
+                                const isExtendedTier = !DEEP_PROMPT_TIERS.includes(activeDeepPrefs.budget);
+
+                                return (
+                                    <>
+                                        <div style={{ marginTop: 4, paddingTop: 10, borderTop: '1px solid rgba(var(--gc-primary-rgb), 0.16)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                <span className="gc-mono" style={{ fontSize: 11, fontWeight: 800, color: styleColor }}>
+                                                    &gt; PROMPTING_STYLE
+                                                </span>
+                                                <span className="gc-mono" style={{ fontSize: 8.5, fontWeight: 800, padding: '2px 6px', borderRadius: 4, color: styleColor, border: `1px solid ${styleColor}66`, background: `${styleColor}18` }}>
+                                                    {styleBadge}
+                                                </span>
+                                            </div>
+                                            <div className="gc-mono" style={{ fontSize: 9.2, color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
+                                                Danbooru suits SD1.5/SDXL/Pony. FLUX outputs pure prose. Natural Language/Danbooru (Perchance default) combines front-loaded prose with unweighted tags.
+                                            </div>
+                                            <CyberDropdown
+                                                value={currentPromptStyle}
+                                                options={PROMPTING_STYLE_OPTIONS.map((o) => ({ value: o.id, label: `${o.label} [${o.badge}]` }))}
+                                                onChange={(style) => {
+                                                    setImg({ promptingStylePrefs: { ...(imgSettings.promptingStylePrefs || {}), [activeModelKey]: style } });
+                                                    onToast?.(`Prompting style: ${style.toUpperCase()}`);
+                                                }}
+                                            />
+                                            {currentPromptStyle === PROMPTING_STYLES.CUSTOM && (
+                                                <div style={{ padding: 9, borderRadius: 6, border: '1px solid rgba(255, 180, 84, 0.45)', background: 'rgba(255, 180, 84, 0.06)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                                    <div className="gc-mono" style={{ fontSize: 9.2, color: '#FFB4A2', padding: '6px 8px', borderRadius: 4, border: '1px solid rgba(255, 82, 82, 0.4)', background: 'rgba(255, 51, 51, 0.1)', lineHeight: 1.4 }}>
+                                                        <strong style={{ color: '#FF5252' }}>WARNING // OOB OVERRIDE:</strong> Altering these instructions can break image prompting if traits or JSON rules are removed. Use <code style={{ color: '#00FF41' }}>{'{{TAGS}}'}</code> where Danbooru tags should inject.
+                                                    </div>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                                        <span className="gc-mono" style={{ fontSize: 9.5, fontWeight: 800, color: '#FFB454' }}>&gt; CUSTOM_OOB_DIRECTOR_INSTRUCTIONS</span>
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn gc-btn-ghost"
+                                                            style={{ fontSize: 9, padding: '2px 7px', color: '#00E5FF', borderColor: 'rgba(0,229,255,0.4)' }}
+                                                            onClick={() => {
+                                                                setImg({ customOobPromptInstructions: DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS });
+                                                                onToast?.('Restored default OOB Director template.');
+                                                            }}
+                                                        >
+                                                            ↺ RESTORE EXAMPLE
+                                                        </button>
+                                                    </div>
+                                                    <textarea
+                                                        className="gc-textarea"
+                                                        rows={6}
+                                                        style={{ borderColor: 'rgba(255, 180, 84, 0.4)', fontSize: 10 }}
+                                                        value={imgSettings.customOobPromptInstructions || DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS}
+                                                        onChange={(e) => setImg({ customOobPromptInstructions: e.target.value })}
+                                                        placeholder={DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS}
+                                                    />
+                                                </div>
+                                            )}
+                                            <div className="gc-mono" style={{ fontSize: 9.2, padding: '6px 8px', borderRadius: 4, border: `1px solid ${isOobProsePromptingStyle(currentPromptStyle) ? 'rgba(0,255,65,0.32)' : 'rgba(var(--gc-primary-rgb),0.18)'}`, background: isOobProsePromptingStyle(currentPromptStyle) ? 'rgba(0,255,65,0.05)' : 'rgba(0,0,0,0.2)', color: isOobProsePromptingStyle(currentPromptStyle) ? '#B9FFD0' : 'var(--gc-text-dim)' }}>
+                                                {isOobProsePromptingStyle(currentPromptStyle)
+                                                    ? '> OOB_DIRECTOR // FLUX_CONVERTER [ACTIVE]'
+                                                    : '> OOB_DIRECTOR // FLUX_CONVERTER [STANDBY]'}
+                                            </div>
+                                        </div>
+
+                                        {/* ─── > DEEP_PROMPT_ENCODER (per-model parity with denImageEngine.js) ─── */}
+                                        <div style={{ marginTop: 4, paddingTop: 10, borderTop: '1px solid rgba(var(--gc-primary-rgb), 0.16)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                            {activeModelKey !== 'auto' && activeModelClass === 'long_encoder' && (
+                                                <div className="gc-mono" style={{ fontSize: 9.2, color: '#00FF41', padding: '5px 8px', borderRadius: 4, border: '1px solid rgba(0,255,65,0.3)', background: 'rgba(0,255,65,0.05)' }}>
+                                                    &gt; T5_CLASS_ENCODER DETECTED // EXTENDED PROMPT BUDGET AVAILABLE
+                                                </div>
+                                            )}
+                                            {activeModelKey !== 'auto' && activeModelClass === 'step_distilled' && (
+                                                <div className="gc-mono" style={{ fontSize: 9.2, color: '#FFC107', padding: '5px 8px', borderRadius: 4, border: '1px solid rgba(255,193,7,0.35)', background: 'rgba(255,193,7,0.06)' }}>
+                                                    &gt; CLIP_77 // STEP-DISTILLED LINEAGE — TURBO ≠ BIGGER ENCODER
+                                                </div>
+                                            )}
+                                            <ToggleRow
+                                                label="> DEEP_PROMPT_ENCODER"
+                                                desc="Extended text-encoder budget (T5/Gemma/Llama). Remembered per model — leave OFF for CLIP-77 models."
+                                                checked={activeDeepPrefs.enabled}
+                                                onChange={(nextEnabled) => {
+                                                    updateDeepPrefs({ enabled: nextEnabled });
+                                                    if (nextEnabled && activeModelClass !== 'long_encoder') {
+                                                        onToast?.('Heads up: CLIP-77 models truncate past 77 tokens.');
+                                                    }
+                                                }}
+                                            />
+                                            {activeDeepPrefs.enabled && activeModelClass !== 'long_encoder' && (
+                                                <div className="gc-mono" style={{ fontSize: 9.2, color: '#FFC107', padding: '4px 7px', borderRadius: 4, border: '1px solid rgba(255,193,7,0.3)', background: 'rgba(255,193,7,0.06)' }}>
+                                                    [!] CLIP-77 model may silently truncate tokens past 77!
+                                                </div>
+                                            )}
+                                            {activeDeepPrefs.enabled && (
+                                                <div style={{ padding: 9, borderRadius: 6, background: 'rgba(0, 229, 255, 0.03)', border: '1px solid rgba(0, 229, 255, 0.2)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                                    <div className="gc-mono" style={{ fontSize: 9.2, color: '#00E5FF' }}>
+                                                        {`> ALLOC (${activeDeepPrefs.alloc ? 'CUSTOM' : 'DYNAMIC'} · ${activeDeepPrefs.sceneMode.toUpperCase()}): prefix ${activeBudgets.prefix} · core ${activeBudgets.core} · outfit ${activeBudgets.outfit} · pose ${activeBudgets.pose} · env ${activeBudgets.env} · scene ${activeBudgets.deep}`}
+                                                    </div>
+                                                    <div className="gc-micro-label">&gt; TOKEN_BUDGET</div>
+                                                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                                                        {DEEP_PROMPT_TIERS.map((tier) => (
+                                                            <button
+                                                                key={tier}
+                                                                type="button"
+                                                                className={`gc-btn ${activeDeepPrefs.budget === tier ? '' : 'gc-btn-ghost'}`}
+                                                                style={{ fontSize: 9.5, padding: '4px 9px' }}
+                                                                onClick={() => updateDeepPrefs({ budget: tier })}
+                                                            >
+                                                                {tier}
+                                                            </button>
+                                                        ))}
+                                                        <button
+                                                            type="button"
+                                                            className={`gc-btn ${isExtendedTier ? '' : 'gc-btn-ghost'}`}
+                                                            style={{ fontSize: 9.5, padding: '4px 9px' }}
+                                                            title="Extended encoder tiers — tap again to cycle 1024 ⇄ 2048"
+                                                            onClick={() => updateDeepPrefs({ budget: activeDeepPrefs.budget === 1024 ? 2048 : 1024 })}
+                                                        >
+                                                            {activeDeepPrefs.budget === 2048 ? '2048' : '1024'}
+                                                        </button>
+                                                    </div>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                                        <span className="gc-micro-label">&gt; DIRECTOR_STYLE</span>
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn gc-btn-ghost"
+                                                            style={{ fontSize: 9.5, padding: '1px 7px', borderRadius: 999 }}
+                                                            title="Open Allocation Field Manual"
+                                                            onClick={() => setShowAllocManual(true)}
+                                                        >
+                                                            ?
+                                                        </button>
+                                                    </div>
+                                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+                                                        {Object.entries(ALLOC_PRESETS).map(([id, preset]) => (
+                                                            <button
+                                                                key={id}
+                                                                type="button"
+                                                                title={preset.desc}
+                                                                className={`gc-btn ${activeDeepPrefs.style === id && !activeDeepPrefs.alloc ? '' : 'gc-btn-ghost'}`}
+                                                                style={{ fontSize: 8.5, padding: '4px 3px' }}
+                                                                onClick={() => updateDeepPrefs({ style: id, alloc: null })}
+                                                            >
+                                                                {preset.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                    <div className="gc-mono" style={{ fontSize: 9, color: 'var(--gc-text-dim)' }}>
+                                                        {`> LIVE EST: prefix ${Math.min(imagePrefixTagList.length, activeBudgets.prefix)}/${activeBudgets.prefix} tags ≈ ${estimatePromptTokens(imagePrefixTagList.slice(0, activeBudgets.prefix))} tokens · tier ${activeBudgets.tier}`}
+                                                    </div>
+                                                    <div style={{ borderTop: '1px dashed rgba(0,229,255,0.22)', paddingTop: 6 }}>
+                                                        <button
+                                                            type="button"
+                                                            className="gc-mono"
+                                                            style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', fontSize: 10, fontWeight: 800, color: activeDeepPrefs.alloc ? '#FFD700' : '#00E5FF' }}
+                                                            onClick={() => setIsDeepAllocOpen((p) => !p)}
+                                                        >
+                                                            <span>&gt; ADVANCED_ALLOCATION {activeDeepPrefs.alloc ? '// CUSTOM' : '// DYNAMIC'}</span>
+                                                            <span>{isDeepAllocOpen ? '▼' : '▶'}</span>
+                                                        </button>
+                                                        {isDeepAllocOpen && (
+                                                            <div style={{ marginTop: 7, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                                                <div className="gc-micro-label">&gt; SCENE_ENRICHMENT:</div>
+                                                                <div style={{ display: 'flex', gap: 5 }}>
+                                                                    {SCENE_ENRICHMENT_MODES.map((mode) => (
+                                                                        <button
+                                                                            key={mode}
+                                                                            type="button"
+                                                                            className={`gc-btn ${activeDeepPrefs.sceneMode === mode ? '' : 'gc-btn-ghost'}`}
+                                                                            style={{ fontSize: 9, padding: '3px 9px', flex: 1 }}
+                                                                            onClick={() => updateDeepPrefs({ sceneMode: mode })}
+                                                                        >
+                                                                            {mode.toUpperCase()}
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                                <div className="gc-mono" style={{ fontSize: 9.2, color: activeDeepPrefs.alloc ? '#FFD700' : '#00E5FF' }}>
+                                                                    {`> ALLOCATION_BUDGET: ${activeBudgetSpent}/${activeBudgetTotal} · ${Math.max(0, activeBudgetTotal - activeBudgetSpent)} unspent`}
+                                                                </div>
+                                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px 10px' }}>
+                                                                    {DEEP_MIXER_SECTIONS.map((k) => (
+                                                                        <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                                                                            <span className="gc-mono" style={{ fontSize: 9.5, color: k === 'deep' ? '#FFD700' : (DEEP_ECONOMY_SECTIONS.includes(k) ? '#00E5FF' : 'var(--gc-text-dim)') }}>
+                                                                                {k === 'deep' ? 'scene' : k}
+                                                                            </span>
+                                                                            <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                                                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '1px 6px', fontSize: 10 }} onClick={() => handleStepDeepAlloc(k, -1)}>−</button>
+                                                                                <span className="gc-mono" style={{ minWidth: 20, textAlign: 'center', fontSize: 10, color: '#00E5FF' }}>{activeBudgets[k]}</span>
+                                                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '1px 6px', fontSize: 10 }} onClick={() => handleStepDeepAlloc(k, 1)}>+</button>
+                                                                            </div>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    className="gc-btn gc-btn-ghost"
+                                                                    style={{ fontSize: 9, width: '100%' }}
+                                                                    onClick={() => updateDeepPrefs({ alloc: null, sceneMode: 'smart' })}
+                                                                >
+                                                                    [ RESTORE_DEFAULT_ALLOCATION ]
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* ─── > ADVANCED_IMAGE_PROMPTING (Prefix + Tag Scrubber + Neg) ─── */}
+                                        <div style={{ marginTop: 4, padding: 10, borderRadius: 8, border: '1px solid rgba(0, 229, 255, 0.2)', background: 'rgba(0, 229, 255, 0.02)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                                <span className="gc-mono" style={{ fontSize: 10.5, fontWeight: 800, color: '#00E5FF' }}>&gt; ADVANCED_IMAGE_PROMPTING</span>
+                                                <button
+                                                    type="button"
+                                                    className="gc-btn gc-btn-ghost"
+                                                    style={{ fontSize: 8.5, padding: '2px 7px' }}
+                                                    onClick={() => {
+                                                        setImg({
+                                                            imagePrefix: DEFAULT_IMAGE_PREFIX,
+                                                            useLocalDreamPrefix: false,
+                                                            bannedTags: [...DEFAULT_BANNED_TAGS],
+                                                        });
+                                                        onToast?.('Image prompt settings restored.');
+                                                    }}
+                                                >
+                                                    [RESTORE_DEFAULTS]
+                                                </button>
+                                            </div>
+                                            <ToggleRow
+                                                label="> LOCAL_DREAM_PREFIX"
+                                                desc="Use host/native prefix instead of ours. Prefix tags switch to SCRUBBER_MODE."
+                                                checked={Boolean(imgSettings.useLocalDreamPrefix)}
+                                                onChange={(v) => setImg({ useLocalDreamPrefix: v })}
+                                            />
+                                            <div style={{ opacity: imgSettings.useLocalDreamPrefix ? 0.55 : 1, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                                <div className="gc-micro-label">&gt; GLOBAL_POSITIVE_PREFIX</div>
+                                                {imgSettings.useLocalDreamPrefix ? (
+                                                    <div className="gc-mono" style={{ fontSize: 9, color: '#FFB000' }}>
+                                                        {'// SCRUBBER_MODE: matching authored tags are purged instead of prepended.'}
+                                                    </div>
+                                                ) : (
+                                                    <div className="gc-mono" style={{ fontSize: 9, color: activeDeepPrefs.enabled ? '#00E5FF' : '#FF8A8A' }}>
+                                                        {activeDeepPrefs.enabled
+                                                            ? `// DEEP_ENCODER ACTIVE: prefix budget ${activeBudgets.prefix} tags (~${estimatePromptTokens(imagePrefixTagList.slice(0, activeBudgets.prefix))} est. tokens).`
+                                                            : '[!] Keep under 10 tags on CLIP-77. Enable Deep Prompt Encoder to wake DORMANT tags.'}
+                                                    </div>
+                                                )}
+                                                <textarea
+                                                    className="gc-textarea"
+                                                    rows={2}
+                                                    disabled={Boolean(imgSettings.useLocalDreamPrefix)}
+                                                    value={imgSettings.imagePrefix ?? DEFAULT_IMAGE_PREFIX}
+                                                    onChange={(e) => setImg({ imagePrefix: e.target.value })}
+                                                    placeholder="masterpiece, best quality, ultra-detailed"
+                                                />
+                                                {imagePrefixTagList.length > 0 && (
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                                        {imagePrefixTagList.map((tag, i) => {
+                                                            const active = i < (activeDeepPrefs.enabled ? activeBudgets.prefix : 10);
+                                                            const deepOnly = i >= 10;
+                                                            return (
+                                                                <span
+                                                                    key={`${tag}-${i}`}
+                                                                    className="gc-mono"
+                                                                    style={{
+                                                                        fontSize: 9,
+                                                                        padding: '2px 6px',
+                                                                        borderRadius: 4,
+                                                                        border: `1px solid ${active ? 'rgba(0,229,255,0.4)' : 'rgba(255,51,51,0.5)'}`,
+                                                                        color: active ? '#00E5FF' : '#FF6B6B',
+                                                                        background: active ? 'rgba(0,229,255,0.06)' : 'rgba(255,51,51,0.06)',
+                                                                    }}
+                                                                >
+                                                                    {tag}{deepOnly ? (activeDeepPrefs.enabled ? ' [DEEP]' : ' [DORMANT]') : ''}
+                                                                </span>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {/* Tag Scrubber */}
+                                            <div style={{ borderTop: '1px solid rgba(255, 16, 122, 0.2)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                                <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: '#FF107A' }}>&gt; IMAGE_TAG_SCRUBBER</div>
+                                                <div className="gc-mono" style={{ fontSize: 9, color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
+                                                    Shreds matching tags from AI output before rendering. System anchors (cyan: phone/smartphone/1girl/1boy) prevent fused phones &amp; gender-bend drift.
+                                                </div>
+                                                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                                    {Object.entries(TAG_SCRUBBER_PRESETS).map(([presetKey, presetTags]) => (
+                                                        <button
+                                                            key={presetKey}
+                                                            type="button"
+                                                            className="gc-btn gc-btn-ghost"
+                                                            style={{ fontSize: 8.5, padding: '3px 6px', borderColor: 'rgba(255,16,122,0.4)', color: '#FF70AD' }}
+                                                            onClick={() => {
+                                                                setImg({ bannedTags: Array.from(new Set([...bannedTagsList, ...presetTags])) });
+                                                                onToast?.(`Added preset + ${presetKey}`);
+                                                            }}
+                                                        >
+                                                            + {presetKey}
+                                                        </button>
+                                                    ))}
+                                                    <button
+                                                        type="button"
+                                                        className="gc-btn gc-btn-ghost"
+                                                        style={{ fontSize: 8.5, padding: '3px 6px', marginLeft: 'auto' }}
+                                                        onClick={() => {
+                                                            setImg({ bannedTags: [] });
+                                                            onToast?.('Cleared scrubber tags.');
+                                                        }}
+                                                    >
+                                                        [ CLEAR_ALL ]
+                                                    </button>
+                                                </div>
+                                                {bannedTagsList.length > 0 && (
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                                        {[...bannedTagsList].sort((a, b) => {
+                                                            const aSys = SYSTEM_SCRUBBER_TAGS.includes(a);
+                                                            const bSys = SYSTEM_SCRUBBER_TAGS.includes(b);
+                                                            return aSys === bSys ? 0 : (aSys ? -1 : 1);
+                                                        }).map((tag) => {
+                                                            const isSys = SYSTEM_SCRUBBER_TAGS.includes(tag);
+                                                            return (
+                                                                <button
+                                                                    key={tag}
+                                                                    type="button"
+                                                                    className="gc-mono"
+                                                                    title="Click to remove tag"
+                                                                    onClick={() => removeBannedTag(tag)}
+                                                                    style={{
+                                                                        cursor: 'pointer',
+                                                                        fontSize: 9.5,
+                                                                        padding: '2px 7px',
+                                                                        borderRadius: 4,
+                                                                        color: isSys ? '#00E5FF' : '#FF70AD',
+                                                                        border: `1px solid ${isSys ? 'rgba(0,229,255,0.4)' : 'rgba(255,16,122,0.4)'}`,
+                                                                        background: isSys ? 'rgba(0,229,255,0.08)' : 'rgba(255,16,122,0.08)',
+                                                                    }}
+                                                                >
+                                                                    {tag} ✕
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                                <div style={{ display: 'flex', gap: 5 }}>
+                                                    <input
+                                                        className="gc-input"
+                                                        value={bannedInput}
+                                                        onChange={(e) => setBannedInput(e.target.value)}
+                                                        onKeyDown={(e) => {
+                                                            if (e.key === 'Enter' && bannedInput.trim()) {
+                                                                e.preventDefault();
+                                                                addBannedTags(bannedInput);
+                                                            }
+                                                        }}
+                                                        placeholder="add_word_to_shred... (comma-separated)"
+                                                    />
+                                                    <button type="button" className="gc-btn" disabled={!bannedInput.trim()} onClick={() => addBannedTags(bannedInput)}>+</button>
+                                                </div>
+                                            </div>
+
+                                            <div className="gc-micro-label">&gt; NEGATIVE_PROMPT</div>
+                                            <textarea className="gc-textarea" rows={2} value={imgSettings.negativePrompt || ''} onChange={(e) => setImg({ negativePrompt: e.target.value })} />
+                                        </div>
+                                    </>
+                                );
+                            })()}
 
                             {(imgSettings.selectedModel === PERCHANCE_MODEL_ID || imgSettings.backend === 'perchance') && (() => {
                                 const activePreset = getPerchanceStylePreset(imgSettings.perchanceStylePreset || 'drawn_anime');
@@ -776,9 +1298,14 @@ export default function SettingsTerminal({
                                             <span className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-primary)' }}>
                                                 &gt; PERCHANCE_CLOUD_BRIDGE
                                             </span>
-                                            <span className="gc-mono" style={{ fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999, border: `1px solid ${online ? 'var(--gc-primary)' : 'rgba(255,176,0,0.5)'}`, color: online ? 'var(--gc-primary)' : '#FFB000' }}>
-                                                {online ? '● RELAY ONLINE' : '○ STANDBY'}
-                                            </span>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 8.5, padding: '2px 6px' }} onClick={() => setShowDiffusionTroubleshoot(true)}>
+                                                    [?] TROUBLESHOOT
+                                                </button>
+                                                <span className="gc-mono" style={{ fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999, border: `1px solid ${online ? 'var(--gc-primary)' : 'rgba(255,176,0,0.5)'}`, color: online ? 'var(--gc-primary)' : '#FFB000' }}>
+                                                    {online ? '● RELAY ONLINE' : '○ STANDBY'}
+                                                </span>
+                                            </div>
                                         </div>
                                         <div style={{ display: 'flex', gap: 6 }}>
                                             <input className="gc-input" placeholder="Relay channel id" value={imgSettings.perchanceChannel || ''} onChange={(e) => setImg({ perchanceChannel: e.target.value })} />
@@ -829,13 +1356,18 @@ export default function SettingsTerminal({
                                 </div>
                             )}
 
-                            {caps.hasLaylaRuntime && (
-                                <>
-                                    <ToggleRow label="LocalDream Prefix Mode" checked={Boolean(imgSettings.useLocalDreamPrefix)} onChange={(v) => setImg({ useLocalDreamPrefix: v })} />
-                                    <ToggleRow label="Reference Portrait (img2img)" checked={Boolean(imgSettings.useReferencePortrait)} onChange={(v) => setImg({ useReferencePortrait: v })} />
-                                </>
-                            )}
-                            <ToggleRow label="Deferred Photo Consent (Ask First)" checked={(imgSettings.consentMode || 'ask') === 'ask'} onChange={(v) => setImg({ consentMode: v ? 'ask' : 'auto' })} />
+                            <div className="gc-micro-label" style={{ marginTop: 4 }}>PHOTO CONSENT MODE</div>
+                            <CyberDropdown
+                                value={imgSettings.consentMode || 'ask'}
+                                options={[
+                                    { value: 'ask', label: 'Ask First (Deferred Consent Bubble)' },
+                                    { value: 'auto', label: 'Auto-Generate Immediately' },
+                                    { value: 'manual', label: 'Manual Only (Request Button)' },
+                                ]}
+                                onChange={(v) => setImg({ consentMode: v })}
+                            />
+                            <ToggleRow label="Selfie Autonomy" desc="Allow characters to proactively decide to share a photo moment." checked={imgSettings.selfieAutonomy !== false} onChange={(v) => setImg({ selfieAutonomy: v })} />
+                            <ToggleRow label="Reference Portrait (img2img)" desc="Attach character avatar as visual reference when supported." checked={Boolean(imgSettings.useReferencePortrait)} onChange={(v) => setImg({ useReferencePortrait: v })} />
                         </div>
 
                         {slotted.late_night && (
@@ -1047,6 +1579,71 @@ export default function SettingsTerminal({
                     );
                 })()}
             </div>
+
+            {showAllocManual && (
+                <div onClick={() => setShowAllocManual(false)} style={{ position: 'fixed', inset: 0, zIndex: 10002, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(2, 8, 12, 0.88)', backdropFilter: 'blur(8px)', padding: 14 }}>
+                    <div onClick={(e) => e.stopPropagation()} className="gc-mono" style={{ background: '#041014', border: '1px solid #00E5FF', borderRadius: 12, boxShadow: '0 0 30px rgba(0,229,255,0.3)', maxWidth: 420, width: '100%', maxHeight: '82vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid rgba(0,229,255,0.3)' }}>
+                            <span style={{ color: '#00E5FF', fontWeight: 800, fontSize: 12 }}>&gt; ALLOCATION_FIELD_MANUAL</span>
+                            <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 7px', fontSize: 10 }} onClick={() => setShowAllocManual(false)}>✕</button>
+                        </div>
+                        <div className="gc-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 9, fontSize: 10.5, lineHeight: 1.5, color: 'rgba(235,244,250,0.88)' }}>
+                            <div style={{ border: '1px solid rgba(0,229,255,0.4)', borderRadius: 7, padding: '8px 10px', background: 'rgba(0,229,255,0.06)' }}>
+                                <div style={{ color: '#00E5FF', fontWeight: 800, marginBottom: 4 }}>&gt; RECOMMENDED: DYNAMIC</div>
+                                Leave Director Style on DYNAMIC and skip the manual mixer — the director reads the live scene and spends tokens only where the shot earns them.
+                            </div>
+                            <div style={{ border: '1px solid rgba(0,229,255,0.22)', borderRadius: 7, padding: '8px 10px' }}>
+                                <div style={{ color: '#00E5FF', fontWeight: 800, marginBottom: 4 }}>&gt; TOKEN_BUDGET</div>
+                                77 = classic CLIP chunk. 128/256/512 = extended anchors. 1024 ⇄ 2048 = derived long-encoder tiers. Never raise above 77 on CLIP-77 models or tail tags truncate!
+                            </div>
+                            <div style={{ border: '1px solid rgba(0,229,255,0.22)', borderRadius: 7, padding: '8px 10px' }}>
+                                <div style={{ color: '#00E5FF', fontWeight: 800, marginBottom: 4 }}>&gt; DIRECTOR_STYLE</div>
+                                <div>• DYNAMIC — scene-driven spending</div>
+                                <div>• CINEMATIC — camera, lighting &amp; atmosphere</div>
+                                <div>• FASHION — wardrobe &amp; fabric detail</div>
+                                <div>• SCENIC — environment &amp; vista depth</div>
+                            </div>
+                            <div style={{ border: '1px solid rgba(255,215,0,0.35)', borderRadius: 7, padding: '8px 10px' }}>
+                                <div style={{ color: '#FFD700', fontWeight: 800, marginBottom: 4 }}>&gt; ADVANCED_ALLOCATION // OVERRIDE</div>
+                                Touching any stepper switches to manual zero-sum control. <b>core</b> keeps a sacred 8-tag identity floor. Pick any Director Style above to hand control back.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {showDiffusionTroubleshoot && (
+                <div onClick={() => setShowDiffusionTroubleshoot(false)} style={{ position: 'fixed', inset: 0, zIndex: 10003, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(2, 8, 12, 0.88)', backdropFilter: 'blur(8px)', padding: 14 }}>
+                    <div onClick={(e) => e.stopPropagation()} className="gc-mono" style={{ background: '#041014', border: '1px solid #00E5FF', borderRadius: 12, boxShadow: '0 0 30px rgba(0,229,255,0.3)', maxWidth: 440, width: '100%', maxHeight: '82vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid rgba(0,229,255,0.3)' }}>
+                            <span style={{ color: '#00E5FF', fontWeight: 800, fontSize: 12 }}>&gt; DIFFUSION_BRIDGE // TROUBLESHOOT_TERMINAL</span>
+                            <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 7px', fontSize: 10 }} onClick={() => setShowDiffusionTroubleshoot(false)}>✕</button>
+                        </div>
+                        <div className="gc-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 10.2, lineHeight: 1.5, color: 'rgba(235,244,250,0.88)' }}>
+                            <div style={{ border: '1px solid rgba(255,16,122,0.4)', borderRadius: 7, padding: '8px 10px', background: 'rgba(255,16,122,0.06)' }}>
+                                <div style={{ color: '#FF107A', fontWeight: 800, marginBottom: 3 }}>&gt; 01 // ADBLOCKER &amp; DNS WHITELIST</div>
+                                Whitelist <code style={{ color: '#00FF41' }}>broker.emqx.io</code> and <code style={{ color: '#00FF41' }}>broker.hivemq.com</code> if WebSockets fail.
+                            </div>
+                            <div style={{ border: '1px solid rgba(0,229,255,0.35)', borderRadius: 7, padding: '8px 10px', background: 'rgba(0,229,255,0.05)' }}>
+                                <div style={{ color: '#00E5FF', fontWeight: 800, marginBottom: 3 }}>&gt; 02 // LAYLA ALLOWED URLS</div>
+                                Add <code style={{ color: '#00FF41' }}>*</code> (or both brokers) in Layla Settings → Mini-app Settings → Allowed URLs.
+                            </div>
+                            <div style={{ border: '1px solid rgba(0,255,65,0.35)', borderRadius: 7, padding: '8px 10px', background: 'rgba(0,255,65,0.05)' }}>
+                                <div style={{ color: '#00FF41', fontWeight: 800, marginBottom: 3 }}>&gt; 03 // CHROME BACKGROUND KEEP-ALIVE</div>
+                                On the Perchance browser tab, tap <b>START RELAY</b> so Chrome keeps the tab awake while switching back.
+                            </div>
+                            <div style={{ border: '1px solid rgba(255,193,7,0.35)', borderRadius: 7, padding: '8px 10px', background: 'rgba(255,193,7,0.05)' }}>
+                                <div style={{ color: '#FFC107', fontWeight: 800, marginBottom: 3 }}>&gt; 04 // CHANNEL SYNC &amp; 18+ CHECK</div>
+                                Ensure the Perchance tab channel ID matches above and clear the one-time age verification prompt in Chrome.
+                            </div>
+                            <div style={{ border: '1px solid rgba(168,85,247,0.4)', borderRadius: 7, padding: '8px 10px', background: 'rgba(168,85,247,0.06)' }}>
+                                <div style={{ color: '#c084fc', fontWeight: 800, marginBottom: 3 }}>&gt; 05 // PROMPTING_STYLE GUIDE</div>
+                                Use <b>Natural Language/Danbooru</b> (512 tok) for Perchance Cloud, <b>Flux / Natural Language</b> (256+) for FLUX/Chroma, and <b>Danbooru Tags</b> (77) for SD1.5/SDXL/Pony.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {showQrScanner && (
                 <QrScannerModal
