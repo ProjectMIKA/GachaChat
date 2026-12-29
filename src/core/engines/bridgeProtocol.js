@@ -40,6 +40,45 @@ export function normalizePairingCode(raw) {
     return PAIRING_CODE_RE.test(fmt) ? fmt : null;
 }
 
+/**
+ * Tailscale uses CGNAT range 100.64.0.0/10 (100.64.x.x – 100.127.x.x).
+ */
+export function isTailscaleIp(value = '') {
+    const m = String(value || '').match(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/);
+    if (!m) return false;
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return a === 100 && b >= 64 && b <= 127;
+}
+
+/**
+ * Build an authenticated WebSocket URL accepted by VS Code Den's denBridgeServer.
+ * Accepts bare IP (LAN or Tailscale 100.x.x.x), MagicDNS hostname, or full ws(s):// URL.
+ */
+export function buildBridgeWsUrl(hostInput = '', port = 8794, pairingCode = '') {
+    const raw = String(hostInput || '').trim();
+    if (!raw) return null;
+    const token = normalizePairingCode(pairingCode);
+    if (!token) return null;
+    const safePort = Math.max(1, Math.min(65535, Math.floor(Number(port) || 8794)));
+    let candidate = raw;
+    if (!/^wss?:\/\//i.test(candidate)) {
+        if (/^https?:\/\//i.test(candidate)) {
+            candidate = candidate.replace(/^http/i, 'ws');
+        } else {
+            const hasPort = /:\d+(?:\/|$)/.test(candidate);
+            candidate = `ws://${candidate}${hasPort ? '' : `:${safePort}`}`;
+        }
+    }
+    try {
+        const u = new URL(candidate);
+        u.searchParams.set('token', token);
+        return u.toString();
+    } catch {
+        return null;
+    }
+}
+
 export function mergeRecordsByUpdatedAt(localList = [], remoteList = []) {
     const map = new Map();
     for (const item of [...localList, ...remoteList]) {

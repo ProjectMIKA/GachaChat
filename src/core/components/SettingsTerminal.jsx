@@ -24,6 +24,7 @@ import {
     getPerchanceStylePreset,
 } from '../engines/perchanceRelay.js';
 import { parsePresetPayload } from '../engines/presetEngine.js';
+import { isTailscaleIp } from '../engines/bridgeProtocol.js';
 import { BackIcon, BridgeBoltIcon, RefreshIcon, RomChipIcon, TrashIcon, UploadIcon } from './Icons.jsx';
 import CyberDropdown from './CyberDropdown.jsx';
 
@@ -733,18 +734,20 @@ export default function SettingsTerminal({
                         <div className="gc-settings-section-title">&gt; LAN_BRIDGE // {caps.hasBridgeServer ? 'DEN SERVER' : 'PHONE CLIENT'}</div>
                         <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                             <div className="gc-mono" style={{ fontSize: 11, color: bridgeStatus?.connected ? 'var(--gc-primary)' : 'var(--gc-text-dim)' }}>
-                                STATUS: {bridgeStatus?.connected ? '● CONNECTED' : '○ STANDBY'}
+                                STATUS: {bridgeStatus?.connected ? `● CONNECTED${bridgeStatus?.deviceName ? ` (${bridgeStatus.deviceName})` : ''}` : '○ STANDBY'}
                             </div>
                             {caps.hasBridgeClient && (
                                 <>
-                                    <input className="gc-input" placeholder="Laptop LAN IP (e.g. 192.168.1.42)" value={settings.bridgeSettings?.host || ''} onChange={(e) => setBridge({ host: e.target.value })} />
+                                    <input className="gc-input" placeholder="Laptop LAN or Tailscale IP (e.g. 100.x.x.x / 192.168.x.x)" value={settings.bridgeSettings?.host || ''} onChange={(e) => setBridge({ host: e.target.value })} />
+                                    <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
+                                        Tip: On work/guest Wi-Fi, connect both devices to Tailscale and use your laptop&apos;s 100.x.x.x IP or MagicDNS name.
+                                    </div>
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 6 }}>
                                         <input className="gc-input" type="number" placeholder="Port" value={settings.bridgeSettings?.port || 8794} onChange={(e) => setBridge({ port: Number(e.target.value) })} />
                                         <input className="gc-input" placeholder="DEN-XXXX-XXXX" value={settings.bridgeSettings?.pairingCode || ''} onChange={(e) => setBridge({ pairingCode: e.target.value.toUpperCase() })} />
                                     </div>
                                     <ToggleRow label="Expose Phone GPU (Image Gen)" checked={settings.bridgeSettings?.exposeGpu !== false} onChange={(v) => setBridge({ exposeGpu: v })} />
                                     <ToggleRow label="Expose Phone Local LLM" checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
-                                    <ToggleRow label="Keep-Awake Mode (22Hz)" checked={settings.bridgeSettings?.keepAwake !== false} onChange={(v) => setBridge({ keepAwake: v })} />
                                     <div style={{ display: 'flex', gap: 6 }}>
                                         <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.bridgeAction?.(bridgeStatus?.connected ? 'disconnect' : 'connect')}>
                                             <BridgeBoltIcon size={12} /> {bridgeStatus?.connected ? 'DISCONNECT' : 'CONNECT'}
@@ -763,6 +766,21 @@ export default function SettingsTerminal({
                                     <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-primary)' }}>
                                         PAIRING CODE: {bridgeStatus?.pairingCode || settings.bridgeSettings?.pairingCode || '(generating...)'}
                                     </div>
+                                    {Array.isArray(bridgeStatus?.lanUrls) && bridgeStatus.lanUrls.length > 0 && (
+                                        <div className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
+                                            {bridgeStatus.lanUrls.map((url) => {
+                                                const ts = isTailscaleIp(url);
+                                                return (
+                                                    <div key={url} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                        <span style={{ color: ts ? '#00E5FF' : 'var(--gc-primary)', fontWeight: 800 }}>
+                                                            {ts ? '[TAILSCALE]' : '[LAN]'}
+                                                        </span>
+                                                        <span>{url}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
                                     <div style={{ display: 'flex', gap: 6 }}>
                                         <button type="button" className="gc-btn" onClick={() => host.bridgeAction?.('rotateCode')}>ROTATE CODE</button>
                                         <button type="button" className="gc-btn gc-btn-secondary" onClick={() => host.bridgeAction?.('syncNow')}>SYNC NOW</button>

@@ -34,7 +34,7 @@ import {
 } from '../core/engines/soulEngine.js';
 import { buildNarrationDirective, stripAsteriskActionsForSpeech, stripThinkingBlocks } from '../core/engines/narrationEngine.js';
 import { parseArchivePayload } from '../core/engines/archiveFormats.js';
-import { BRIDGE_MSG, normalizePairingCode } from '../core/engines/bridgeProtocol.js';
+import { BRIDGE_MSG, buildBridgeWsUrl, normalizePairingCode } from '../core/engines/bridgeProtocol.js';
 import { normalizeSoulSyncCode } from '../core/engines/cloudSoulSync.js';
 import {
     PERCHANCE_HTML_TEMPLATE,
@@ -427,36 +427,45 @@ export function createLaylaHost() {
     const connectBridge = () => {
         const bs = state.settings.bridgeSettings || {};
         if (!bs.host) {
-            addToast('Set laptop LAN IP in Settings > SYNC & BRIDGE');
+            addToast('Set laptop LAN or Tailscale IP in Settings > SYNC & BRIDGE');
+            return;
+        }
+        const pairingCode = normalizePairingCode(bs.pairingCode);
+        if (!pairingCode) {
+            addToast('Enter a valid pairing code (DEN-XXXX-XXXX).');
+            return;
+        }
+        const url = buildBridgeWsUrl(bs.host, bs.port || 8794, pairingCode);
+        if (!url) {
+            addToast('Invalid bridge host or port.');
             return;
         }
         if (bridgeWs) {
             try { bridgeWs.close(); } catch {}
             bridgeWs = null;
         }
-        const url = `ws://${bs.host.trim()}:${Number(bs.port) || 8794}`;
-        logBridge(`Connecting to ${url}...`);
+        logBridge(`Connecting to ${bs.host.trim()}:${Number(bs.port) || 8794}...`);
         try {
             const ws = new WebSocket(url);
             bridgeWs = ws;
             ws.onopen = () => {
                 ws.send(JSON.stringify({
                     type: BRIDGE_MSG.HELLO,
-                    device: 'GachaChat-Layla',
-                    pairingCode: normalizePairingCode(bs.pairingCode) || bs.pairingCode || '',
-                    capabilities: {
-                        imageGen: bs.exposeGpu !== false,
-                        llm: bs.exposeLlm !== false,
-                    },
+                    deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
+                    deviceName: 'GachaChat (Layla)',
+                    appVersion: '1.1.1',
+                    scope: 'all',
+                    imageModels: state.laylaImageModels || [],
+                    llmEngines: state.laylaEngines || [],
                 }));
                 state.bridgeStatus = { ...state.bridgeStatus, connected: true };
-                logBridge('Handshake sent to VS Code Den.');
-                if (bs.keepAwake !== false && !keepAliveTimer) {
+                logBridge('Authenticated handshake sent to VS Code Den.');
+                if (!keepAliveTimer) {
                     keepAliveTimer = setInterval(() => {
                         if (bridgeWs?.readyState === 1) {
                             bridgeWs.send(JSON.stringify({ type: BRIDGE_MSG.PING, ts: Date.now() }));
                         }
-                    }, 22000);
+                    }, 25000);
                 }
             };
             ws.onmessage = async (ev) => {
@@ -464,27 +473,74 @@ export function createLaylaHost() {
                 try { msg = JSON.parse(String(ev.data || '')); } catch { return; }
                 if (msg.type === BRIDGE_MSG.HOST_HELLO) {
                     logBridge(`Linked with ${msg.hostName || 'VS Code Den'}`);
+                } else if (msg.type === BRIDGE_MSG.RPC_ABORT) {
+                    if (abortCtrl) abortCtrl.abort();
+                    sdk?.chat?.cancel?.().catch?.(() => {});
+                    state.isStreaming = false;
+                    state.streamingText = '';
+                    emit();
+                    logBridge(`Aborted request (${msg.requestId || '?'})`);
                 } else if (msg.type === BRIDGE_MSG.RPC_IMAGE_GEN && bs.exposeGpu !== false) {
+                    const requestId = msg.requestId || msg.id || '';
                     logBridge(`IMAGE_GEN RPC: ${String(msg.prompt || '').slice(0, 48)}...`);
                     try {
-                        const dataUrl = await generateImage(msg.prompt, msg.negativePrompt || '', msg.opts || {});
-                        ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_IMAGE_RESULT, id: msg.id, ok: true, dataUrl }));
-                        logBridge(`IMAGE_GEN done (${msg.id})`);
+                        const dataUrl = await generateImage(msg.prompt, msg.negativePrompt || '', {
+                            modelId: msg.modelId && msg.modelId !== 'auto' ? msg.modelId : undefined,
+                            referenceImageUrl: Array.isArray(msg.referenceImages) ? msg.referenceImages[0] : undefined,
+                            onProgress: (status, step, totalSteps) => {
+                                if (ws.readyState === 1) {
+                                    ws.send(JSON.stringify({
+                                        type: BRIDGE_MSG.RPC_IMAGE_PROGRESS,
+                                        requestId,
+                                        status: String(status || 'Rendering...'),
+                                        step: Number(step) || 0,
+                                        totalSteps: Number(totalSteps) || 0,
+                                    }));
+                                }
+                            },
+                        });
+                        ws.send(JSON.stringify({
+                            type: BRIDGE_MSG.RPC_IMAGE_RESULT,
+                            requestId,
+                            ok: true,
+                            image: dataUrl,
+                            modelId: String(msg.modelId || ''),
+                        }));
+                        logBridge(`IMAGE_GEN done (${requestId})`);
                     } catch (err) {
-                        ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_IMAGE_RESULT, id: msg.id, ok: false, error: err.message }));
+                        ws.send(JSON.stringify({
+                            type: BRIDGE_MSG.RPC_IMAGE_RESULT,
+                            requestId,
+                            ok: false,
+                            error: err.message,
+                        }));
                         logBridge(`IMAGE_GEN error: ${err.message}`);
                     }
                 } else if (msg.type === BRIDGE_MSG.RPC_CHAT_STREAM && bs.exposeLlm !== false) {
-                    logBridge(`LLM RPC (${msg.id})`);
+                    const requestId = msg.requestId || msg.id || '';
+                    logBridge(`LLM RPC (${requestId})`);
                     try {
-                        const text = await callLlm(msg.messages || [], {
-                            maxTokens: msg.maxTokens || 512,
-                            temperature: msg.temperature ?? 0.85,
-                            onDelta: (delta) => ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_CHAT_DELTA, id: msg.id, delta })),
+                        const rawText = await callLlm(msg.messages || [], {
+                            maxTokens: msg.sampler?.maxTokens || msg.maxTokens || 512,
+                            temperature: msg.sampler?.temperature ?? msg.temperature ?? 0.85,
+                            onDelta: (delta) => {
+                                if (ws.readyState === 1) {
+                                    ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_CHAT_DELTA, requestId, delta }));
+                                }
+                            },
                         });
-                        ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_CHAT_DONE, id: msg.id, text }));
+                        ws.send(JSON.stringify({
+                            type: BRIDGE_MSG.RPC_CHAT_DONE,
+                            requestId,
+                            rawText,
+                            model: state.settings.selectedLlmEngine || 'layla-default',
+                        }));
                     } catch (err) {
-                        ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_CHAT_ERROR, id: msg.id, error: err.message }));
+                        ws.send(JSON.stringify({
+                            type: BRIDGE_MSG.RPC_CHAT_ERROR,
+                            requestId,
+                            error: err.message,
+                        }));
                     }
                 }
             };

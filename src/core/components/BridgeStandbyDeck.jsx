@@ -31,7 +31,6 @@ export default function BridgeStandbyDeck({ bridgeStatus = {}, settings = {}, ho
                     <div>HOST: {bs.host || '(not configured in Settings)'}:{bs.port || 8794}</div>
                     <div>CODE: {bs.pairingCode || '(unset)'}</div>
                     <div>GPU RELAY: {bs.exposeGpu !== false ? 'ENABLED' : 'OFF'} · LLM RELAY: {bs.exposeLlm !== false ? 'ENABLED' : 'OFF'}</div>
-                    <div>KEEP-AWAKE: {bs.keepAwake !== false ? 'ACTIVE (22Hz)' : 'OFF'}</div>
                 </div>
             </div>
 

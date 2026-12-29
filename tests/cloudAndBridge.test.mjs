@@ -7,7 +7,7 @@ import {
     generateSoulSyncCode,
     normalizeSoulSyncCode,
 } from '../src/core/engines/cloudSoulSync.js';
-import { generatePairingCode, mergeRecordsByUpdatedAt, normalizePairingCode } from '../src/core/engines/bridgeProtocol.js';
+import { buildBridgeWsUrl, generatePairingCode, isTailscaleIp, mergeRecordsByUpdatedAt, normalizePairingCode } from '../src/core/engines/bridgeProtocol.js';
 import { buildArchivePayload, parseArchivePayload } from '../src/core/engines/archiveFormats.js';
 
 test('SOUL sync code normalizer preserves valid L character (never corrupts L -> 1)', () => {
@@ -25,9 +25,15 @@ test('E2E AES-256-GCM soul payload round-trips cleanly', async () => {
     assert.deepEqual(out.memories, ['m1']);
 });
 
-test('LAN bridge pairing codes & updatedAt merge', () => {
+test('LAN bridge pairing codes, Tailscale IP detection, ws URL token & updatedAt merge', () => {
     const code = generatePairingCode();
     assert.equal(normalizePairingCode(code), code);
+    assert.equal(isTailscaleIp('100.78.130.17'), true);
+    assert.equal(isTailscaleIp('192.168.1.42'), false);
+    assert.equal(buildBridgeWsUrl('100.78.130.17', 8794, 'DEN-ABCD-EFGH'), 'ws://100.78.130.17:8794/?token=DEN-ABCD-EFGH');
+    assert.equal(buildBridgeWsUrl('dell-7310-popos', 8794, 'DEN-ABCD-EFGH'), 'ws://dell-7310-popos:8794/?token=DEN-ABCD-EFGH');
+    assert.equal(buildBridgeWsUrl('ws://192.168.1.42:9000', 8794, 'DEN-ABCD-EFGH'), 'ws://192.168.1.42:9000/?token=DEN-ABCD-EFGH');
+    assert.equal(buildBridgeWsUrl('100.78.130.17', 8794, 'bad'), null);
     const merged = mergeRecordsByUpdatedAt(
         [{ id: '1', name: 'old', updatedAt: 10 }],
         [{ id: '1', name: 'new', updatedAt: 20 }, { id: '2', name: 'extra', updatedAt: 5 }],
