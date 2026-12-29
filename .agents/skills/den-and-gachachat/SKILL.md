@@ -1,18 +1,18 @@
 ---
 name: den-and-gachachat
-description: Complete architecture, shared-core parity contract, file maps, wire protocol, persistence, scars, and build/release runbook for MIKA's Den (VS Code Extension) and GachaChat (Layla Mini-App). Invoke when working on MIKA's Den, GachaChat, sync-den-core.cjs, the LAN/Tailscale GPU/LLM bridge, QR pairing, Soul Gem constellation, M.E.O.W. schedules, OOB Image Director, Deep Prompt Encoder, System Directive Overrides, settings persistence, or cutting releases across either repo.
+description: Complete architecture, shared-core parity contract, file maps, wire protocol, persistence, scars, and build/release runbook for MIKA's Den (VS Code Extension) and GachaChat (Layla Mini-App). Invoke when working on MIKA's Den, GachaChat, sync-den-core.cjs, the LAN/Tailscale GPU/LLM bridge, QR pairing, Soul Gem constellation, M.E.O.W. schedules, OOB Image Director, Deep Prompt Encoder, System Directive Overrides, the MIKA FREE OOB pool / free model waterfall, two-stage OOB routing, settings persistence, or cutting releases across either repo.
 ---
 
 # MIKA's Den & GachaChat — Architecture & Runbook
 
 ## 1. Identity & Relationship (Read First)
 
-Two companion apps sharing **one byte-identical UI/engine core** (`37` files) via thin platform host adapters:
+Two companion apps sharing **one byte-identical UI/engine core** (`39` files) via thin platform host adapters:
 
 | App | Location & Repo | Version | Role |
 |---|---|---|---|
-| **MIKA's Den** | `MIKA-Engine/vscode-extension/` (`ProjectMIKA/MIKA-Engine`) | `v0.38.1` (`projectmika.mika-engine-vscode@0.38.1`) | Private VS Code hangout & roleplay sanctuary sharing Mika's soul with Cline (`~/Documents/MIKA_Soul`). Sidebar + full-screen Theater + full-screen Madoka Soul Gem panels, Smart KV-Cache anchored window + compactor, Cline inference profile discovery + Free OOB pool + paid fallback, Companion Voice bridge, and **LAN/Tailscale Bridge Server**. |
-| **GachaChat** | `/home/projectmika/Documents/ProjectMIKA/GachaChat` (**PRIVATE** `ProjectMIKA/GachaChat`) | `v1.3.1` (`GachaChat_v1.3.1.zip`) | Focused obsidian-glass Layla mini-app (`@layla-network/sdk ^8.0.2`). Standalone mobile chat **AND** LAN/Tailscale GPU + Local LLM coprocessor bridge for VS Code Den. |
+| **MIKA's Den** | `MIKA-Engine/vscode-extension/` (`ProjectMIKA/MIKA-Engine`) | `v0.39.2` (`projectmika.mika-engine-vscode@0.39.2`) | Private VS Code hangout & roleplay sanctuary sharing Mika's soul with Cline (`~/Documents/MIKA_Soul`). Sidebar + full-screen Theater + full-screen Madoka Soul Gem panels, Smart KV-Cache anchored window + compactor, Cline inference profile discovery + two-stage OOB router (live MIKA FREE OOB waterfall + opt-in fallback), Companion Voice bridge, and **LAN/Tailscale Bridge Server**. |
+| **GachaChat** | `/home/projectmika/Documents/ProjectMIKA/GachaChat` (**PRIVATE** `ProjectMIKA/GachaChat`) | `v1.4.0` (`GachaChat_v1.4.0.zip`) | Focused obsidian-glass Layla mini-app (`@layla-network/sdk ^8.0.2`). Standalone mobile chat **AND** LAN/Tailscale GPU + Local LLM coprocessor bridge for VS Code Den. |
 
 ### Hard Boundary Law (GachaChat vs GachaSwipe vs Den)
 - **GachaChat has ZERO gamification** — deliberately excludes Swipe Deck, Sparks, Pending/Blocked tabs, VIP/GachaFans, P.A.W.S. RPG, experimental POV Positions Engine, Obsession Stalker, Cyberdeck DAW, and M.I.K.A. Proxy sprite.
@@ -23,7 +23,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
 
 ## 2. Shared-Core Parity Contract
 
-- **Single source of truth:** `GachaChat/src/core/**` (`37` files)
+- **Single source of truth:** `GachaChat/src/core/**` (`39` files)
 - **Mirrored target:** `MIKA-Engine/vscode-extension/webview/den/core/**`
 - **Host adapters (platform-only logic):**
   - `GachaChat/src/hosts/laylaHost.js` — Layla SDK `^8.0.2`, SQLite `layla.db`, dedicated `localStorage`, Perchance MQTT relay, LAN/Tailscale WS **client**.
@@ -33,7 +33,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
   cd /home/projectmika/Documents/ProjectMIKA/GachaChat
   node scripts/sync-den-core.cjs --apply
   node scripts/sync-den-core.cjs --check
-  # Must print: SYNC OK: all 37 shared-core file(s) match byte-for-byte.
+  # Must print: SYNC OK: all 39 shared-core file(s) match byte-for-byte.
   ```
 - Capability gating lives in `src/core/hostContract.js` (`hasBootSequence`, `hasBridgeIntercept`, `hasLaylaRuntime`, `hasBridgeClient`, `hasClineProfiles`, `hasFreeOobPool`, `hasMikaSoulMount`, `hasCompanionVoice`, `hasTheaterPanel`, `hasSoulPanel`, `hasBridgeServer`, `hasKvAudit`).
 
@@ -48,7 +48,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
   - `imageDirector.js` — 4 prompting styles, `DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS`, `stripTagWeights`, `composeHybridPerchancePrompt`, `buildCustomOobAsk`, Deep Prompt Encoder (`getDeepPromptPrefsForModel`, `resolveImageBudgets`, `stepDeepAlloc`, `estimatePromptTokens`), `applyAutoEngineTuning`, tag scrubber + presets, LocalDream Scrubber Mode
   - `meowEngine.js` — 6-block schedules, sleep-outranks-work law, strict XML `<current_location>`, Indoor Time Law, wardrobe rotation
   - `moodEngine.js` — display-only `MOOD` HUD pill (`MOOD_AFFECTS_PROMPT = false`)
-  - `themes.js` — `terminal_green` default + 5 switchable themes + custom hex
+  - `themes.js` — `terminal_green` default + 5 switchable themes + custom hex (+ `styles/themes.css`)
   - `narrationEngine.js` — chat styles, narration person, `<think>` stripping, `*asterisk*` action speech filter
   - `groupChatEngine.js` — `@mention` speaker picking, participant detail token budgets
   - `compactorEngine.js` — KV-cache-safe anchored chunking, first-person memory prompt/parser, payload audit
@@ -59,6 +59,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
   - `perchanceRelay.js` — zero-dep MQTT 3.1.1-over-WSS Perchance relay, slug/URL sanitizer, 7 style presets, templates
   - `presetEngine.js` — RisuAI (`.risup`/`.risum`), CharX (`.charx`), SillyTavern (`.json`) preset parser
   - `bootAudio.js` — procedural Web Audio boot chimes
+  - `qrBridge.js` — pure-JS QR engine (`qrcode-generator` matrix gen + `jsqr` ImageData decode, zero native deps)
 - **Components (`components/`):**
   - `InboxView.jsx`, `ChatCanvas.jsx`, `SettingsTerminal.jsx`, `CyberDropdown.jsx`, `Icons.jsx`, `TerminalToast.jsx`
   - `SoulGemView.jsx` (full-screen Madoka Soul Gem constellation, hover-echo / click-to-rise glass drawer)
@@ -66,6 +67,8 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
   - `OobTraceModal.jsx`, `ArchiveModal.jsx`
   - `BootSequence.jsx` (2.4s animated boot + optional `BOOT_BRIDGE_INTERCEPT` gate), `BridgeStandbyDeck.jsx`
   - `QrCodeSvg.jsx` (`qrcode-generator`), `QrScannerModal.jsx` (`jsqr` + paste fallback)
+  - `ThreadsModal.jsx` (Threads Deck — multi-thread manager), `MoodSyncModal.jsx` (Mood Sync)
+  - `themes.css` (shared theme stylesheet)
 
 ### B. GachaChat Host (`GachaChat/`)
 - `src/main.jsx` — `DOMContentLoaded` mount guard + `BootErrorBoundary`
@@ -75,7 +78,8 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
 - `package-app.cjs` — emits `builds/GachaChat_v<ver>.zip` (`app.json`, `icon.png`, `bg.png`, `index.html` at root)
 
 ### C. VS Code Den Backend (`MIKA-Engine/vscode-extension/src/`)
-- **Core orchestrator & persistence:** `denRoom.js`, `denStore.js`, `denProfiles.js`, `denPersona.js`, `denCore.js`, `denLane.js`, `denCharacters.js`
+- **Core orchestrator & persistence:** `denRoom.js`, `denStore.js`, `denProfiles.js`, `denPersona.js`, `denCore.js`, `denLane.js` (also `resolveDenTarget`: profile → direct/failover candidates for chat AND OOB explicit targets), `denCharacters.js`
+- **OOB engine & MIKA FREE OOB pool:** `oobEngine.js` (OOB lanes, prompt builders, fail-closed `validateOobReaction`, **two-stage OOB router**, 24-entry trace ring persisted to `~/.mika-vscode/oob-trace-tail.json`), `freeModelPool.js` (auto-ranked zero-cost waterfall at `~/.mika-vscode/free-oob-pool.json` + `reportFreeModelOutcome` shared reporter), `usageDeckProvider.js` (MIKA Usage deck incl. **FREE OOB live panel**: readiness rows, quota/unavail badges, auto-audit interval cycler)
 - **Image & M.E.O.W.:** `denImageEngine.js`, `denImageDispatch.js`, `denPerchanceRelay.js`, `denMeowEngine.js`
 - **Bridge & sync:** `denBridgeServer.js`, `denSyncProtocol.js`, `denSoulCloudSync.js`
 - **Soul, memory & awareness:** `denSoulBridge.js`, `denSoulGraph.js`, `denCompactor.js`, `denMemory.js`, `denLorebook.js`, `denHeat.js`, `denAwareness.js`
@@ -107,6 +111,16 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
 6. **Den Cline Profiles & Phone Engine Selection:**
    - `CLINE_INFERENCE_PROFILES` merges `provider.models` + `endpointModelsCache` + `bridgeStatus.llmEngines` (for `layla-phone`), includes `Default (Phone Active Engine)`, status badges, and `+ NEW` / `DUPE` / `DEL` / `+ PHONE LLM` controls.
    - `IMAGE & SYSTEM` includes both `IMAGE BACKEND` and `PHONE / RELAY IMAGE MODEL` populated from `bridgeStatus.imageModels` with auto-tuning and `DETECTED:` architecture badge.
+7. **MIKA FREE OOB Pool & Two-Stage OOB Router (`freeModelPool.js` + `oobEngine.js`, v0.39.x):**
+   - **Zero-cost safety law:** `isStrictFreeModel` — OpenCode Go/Zen admit only `cost.text.{input,output}.price === 0` chat-completions models (no `systemone`), CommandCode only `*:free` ids with `/chat/completions`. A paid model can NEVER enter the roster.
+   - **Pool state:** atomic JSON at `~/.mika-vscode/free-oob-pool.json` (PID-tmp + rename save, mtime-synced across extension hosts); default roster seeded from `DEFAULT_FREE_ROSTER` (14 entries across opencode-go / opencode-zen / commandcode); `reportFreeModelOutcome()` = shared reporter so any MIKA extension feeds the same pool.
+   - **Cascade & scoring:** `scoreFreeModel` (family base + reasoning/vision/context bonuses + provider bump, −5×consecutiveFailures capped −18); free-lane waterfalls try up to **8 ready candidates**, per-attempt timeout clamped 8–18s so sluggish free endpoints fail over fast.
+   - **Transient-outage law:** transport failures (status 0, timeouts, 408/502/503/504) take a 60s rotation cooldown ONLY and never stack `consecutiveFailures`; a healthy provider audit heals stale outage scars but never active 429 quotas.
+   - **Provider circuit breaker:** ≥2 models of one provider hitting an account-level quota 429 (`FreeUsageLimitError`) within 10 min cools the whole PROVIDER for 90 min (skipped in `pickCandidates` and mid-loop); a live success lifts the breaker.
+   - **Two-stage router (v0.39.1):** Stage 1 Main OOB = full live free waterfall (`free-pool`) OR explicit Cline/local/custom model; Stage 2 opt-in Fallback OOB supports BOTH Free Pool (Paid→Free) AND explicit models (Free→Paid). `resolveExplicitCandidate` is the ONLY paid path (Master-chosen `provider:model` spec, never enters roster/audit/state). Settings defaults: `oobMainProvider: 'free-pool'`, `oobFallbackEnabled: true`, `oobFallbackProvider: 'opencode-go'` (both platforms, `SettingsTerminal.jsx` MAIN/FALLBACK OOB pickers + `auditFreePool()` button).
+   - **Reasoning rescue & token floor:** `max_tokens` floor is **2048** (never silently lower — starving reasoning models yields empty replies); empty content with `reasoning_content` gets a trailing-brace JSON extraction rescued through `validateResponse` before failover; `empty_reply:<finishReason>` recorded with status 200 + `untilNextAudit` on free lanes.
+   - **Trace:** 24-entry ring with `askHead`/`replyHead` (240-char caps), debounced persist to `~/.mika-vscode/oob-trace-tail.json`; `OobTraceModal` shows askHead/replyHead/attempts + live free-pool badges (both platforms, shared core).
+   - **Audit:** per-provider `/models` discovery → strict-free filter; roster preserved for providers that failed audit (outage protection); `needsAudit` flag on total outage; user-controlled auto-audit interval `10/30/60/120/240/360` min (default 60), cycled from the MIKA Usage FREE OOB panel (`setFreeAuditInterval`).
 
 ---
 
@@ -127,7 +141,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
 
 ## 6. Persistence Architecture
 
-- **VS Code Den (`denStore.js`):** Atomic temp-file + `renameSync` JSON under `~/.mika-vscode/den/` (`settings.json`, `profiles.json`, `threads/`, `characters/`, `media/`, `endpoint-models.json`, `tombstones.json`). `denProfiles.js` preserves **all** shared settings fields (including `activePresetId: ''`, `late_night`, `explicitMode`, TTS toggles, `cloudSync`, `proactiveSelfies`, context/group/memory limits) and deep-merges `slottedCartridges`, `cloudSync`, `systemDirectives`, `promptingStylePrefs`, and `deepPromptPrefs`.
+- **VS Code Den (`denStore.js`):** Atomic temp-file + `renameSync` JSON under `~/.mika-vscode/den/` (`settings.json`, `profiles.json`, `threads/`, `characters/`, `media/`, `endpoint-models.json`, `tombstones.json`). `denProfiles.js` preserves **all** shared settings fields (including `activePresetId: ''`, `late_night`, `explicitMode`, TTS toggles, `cloudSync`, `proactiveSelfies`, context/group/memory limits) and deep-merges `slottedCartridges`, `cloudSync`, `systemDirectives`, `promptingStylePrefs`, `deepPromptPrefs`, and the two-stage OOB router fields (`oobMainProvider` default `'free-pool'`, `oobMainModel`, `oobFallbackEnabled` default `true`, `oobFallbackProvider` default `'opencode-go'`).
 - **GachaChat (`laylaHost.js`):** Dual-layer so settings NEVER vanish:
   1. Dedicated tiny `localStorage` key **`gachachat_settings_v1`** (~3 KB, isolated from base64 portraits/images in `gachachat_state_v1` so `QuotaExceededError` cannot silently drop settings).
   2. Durable private Layla SQLite via `client.db.executeSql` (table `gc_kv` with rows `'settings'` written immediately and `'data'` debounced 250ms + flushed on `pagehide` / hidden `visibilitychange`), protected by pre-hydrate mutation flags (`settingsMutatedBeforeHydrate`, `dataMutatedBeforeHydrate`).
@@ -149,6 +163,9 @@ Two companion apps sharing **one byte-identical UI/engine core** (`37` files) vi
 7. **Node 18 vs `@vscode/vsce`:** `npx @vscode/vsce` crashes on Node 18. Hand-repackage `.vsix` via Python `zipfile` from the previous `.vsix` template (bump `Version="..."` in `extension.vsixmanifest`, replace every existing `extension/<rel>` file from disk), then run `code --install-extension <file>.vsix --force`.
 8. **Node 18 `webcrypto`:** Pass `webcrypto` explicitly in Node 18 unit tests instead of assuming `globalThis.crypto`.
 9. **Keep `ProjectMIKA/GachaChat` PRIVATE.**
+10. **Free OOB `empty_reply` is an HTTP-200 shape:** record `recordOutcome` with `status: 200` + `untilNextAudit: true` on free lanes (status 0 would poison the transient-outage law and under-cool the model). Keep the `max_tokens` floor at 2048.
+11. **Reasoning-only replies:** free reasoning models often emit the JSON inside `reasoning_content` only — rescue the trailing `{...}` via brace-scan through `validateResponse` before failing the attempt over.
+12. **Loopback proxy bypass:** providers.json may point at the localhost proxies (CommandCode `127.0.0.1:8791/cc/v1`, OpenCode relay); pool audits and OOB calls talk to the canonical upstream directly (`resolveDirectProviderBase` / loopback rewrite) — never depend on a local proxy being up.
 
 ---
 
@@ -168,7 +185,7 @@ gh release create vX.Y.Z builds/GachaChat_vX.Y.Z.zip --title "GachaChat vX.Y.Z" 
 ### VS Code Den
 ```bash
 cd /home/projectmika/Documents/ProjectMIKA/MIKA-Engine/vscode-extension
-node --test test/den*.test.mjs test/voiceCatalogDsp.test.mjs   # currently 82/82
+node --test test/den*.test.mjs test/voiceCatalogDsp.test.mjs   # currently 88/88
 npm run build
 grep -rn "acquireVsCodeApi(" webview/den/                       # only vscodeBridge.js line 12 calls it
 # Repackage mika-engine-vscode-X.Y.Z.vsix via Python zipfile from prior .vsix, then:
