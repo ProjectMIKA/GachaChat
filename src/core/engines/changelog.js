@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.5.1';
+export const GACHACHAT_VERSION = '1.5.2';
 export const GC_TUTORIAL_VERSION = 2;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.5.2',
+        date: '2026-12-30',
+        icon: '?',
+        color: '#00FF41',
+        title: 'SINGLE_HELP_BUTTON',
+        body: "Collapsed the redundant GUIDE and LOG buttons in Director Settings into one crisp `?` button (and a single combined button inside IMAGE & SYSTEM) — Getting Started and Changelog already live together in the same tabbed deck. > MIKA // merge responsibly. 💜",
+    },
     {
         version: '1.5.1',
         date: '2026-12-30',

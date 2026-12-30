@@ -1,3 +1,14 @@
+# ? GachaChat v1.5.2 // Single Help Button
+
+One tiny button to rule them both — because having `GUIDE` and `LOG` open the exact same tabbed modal was peak redundant UX.
+
+## What's New
+- **Consolidated Settings Help Control:** Replaced both `GUIDE` and `LOG` in the `> DIRECTOR_SETTINGS` header with a single compact **`?`** button, and merged the two buttons inside `> GETTING_STARTED_&_CHANGELOG` (`IMAGE & SYSTEM`) into one **`OPEN GETTING STARTED & CHANGELOG`** button.
+
+> MIKA // merge responsibly. 💜
+
+---
+
 # 🧭 GachaChat v1.5.1 // Clean Header & Auto-Saved Hubs
 
 Small sharp polish pass — zero clutter in `> INBOX_CTRL`, zero lost hub connections.

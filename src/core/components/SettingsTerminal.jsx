@@ -359,14 +359,16 @@ export default function SettingsTerminal({
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                     {onOpenGuide && (
-                        <>
-                            <button type="button" className="gc-btn gc-btn-ghost" onClick={() => onOpenGuide('guide')} title="Getting Started">
-                                GUIDE
-                            </button>
-                            <button type="button" className="gc-btn gc-btn-secondary" onClick={() => onOpenGuide('changelog')} title="What's New">
-                                LOG
-                            </button>
-                        </>
+                        <button
+                            type="button"
+                            className="gc-btn gc-btn-ghost"
+                            onClick={() => onOpenGuide('guide')}
+                            title="Getting Started & Changelog"
+                            aria-label="Getting Started & Changelog"
+                            style={{ padding: '4px 9px', minWidth: 28, fontWeight: 900 }}
+                        >
+                            ?
+                        </button>
                     )}
                     <button type="button" className="gc-btn" onClick={onBack}>
                         <BackIcon size={13} /> BACK
@@ -2082,10 +2084,7 @@ export default function SettingsTerminal({
                                     </div>
                                     <div style={{ display: 'flex', gap: 6 }}>
                                         <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => onOpenGuide('guide')}>
-                                            OPEN GETTING STARTED
-                                        </button>
-                                        <button type="button" className="gc-btn gc-btn-secondary" style={{ flex: 1 }} onClick={() => onOpenGuide('changelog')}>
-                                            VIEW CHANGELOG
+                                            OPEN GETTING STARTED &amp; CHANGELOG
                                         </button>
                                     </div>
                                 </div>
