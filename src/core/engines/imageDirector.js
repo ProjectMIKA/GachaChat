@@ -857,35 +857,254 @@ export function formatRecentDialogueForDirector(messages = [], limit = 8) {
         .join('\n');
 }
 
+export const MIKA_NUDE_REQ_RE = /\b(?:nude|naked|completely\s+nude|fully\s+nude|butt\s*naked|stark\s+naked|undressed|unclothed|no\s+clothes|nothing\s+on|in\s+the\s+buff|birthday\s+suit|fully\s+exposed|bare\s+body|all\s+clothes\s+off|clothes\s+off|strip(?:ped|ping)?\s+(?:naked|bare|everything|down\s+to\s+nothing)|kick(?:ed|ing)?\s+(?:off\s+)?(?:my|her|the)\s+(?:clothes|shorts\s+and\s+panties|panties\s+and\s+shorts))\b/i;
+export const MIKA_TOPLESS_REQ_RE = /\b(?:topless|bare\s+breasts?|exposed\s+breasts?|breasts?\s+out|tits\s+out|boobs\s+out|shirt\s+off|top\s+off|tee\s+off|hoodie\s+off|bra\s+off|braless|no\s+bra|no\s+shirt|no\s+top|peeled?\s+off\s+(?:my|her|the)\s+(?:shirt|top|tee|hoodie|sweater))\b/i;
+export const MIKA_BOTTOMLESS_REQ_RE = /\b(?:bottomless|no\s+pants|no\s+shorts|no\s+skirt|no\s+panties|no\s+underwear|pants\s+off|shorts\s+off|skirt\s+off|panties\s+off|underwear\s+off|kick(?:ed|ing)?\s+(?:my|her|the)\s+(?:shorts|pants|skirt|panties)\b|slip(?:ped|ping)?\s+off\s+(?:my|her|the)\s+(?:shorts|pants|skirt|panties)|pulled?\s+down\s+(?:my|her|the)\s+(?:shorts|pants|skirt|panties)|without\s+(?:shorts|pants|skirt|panties|underwear))\b/i;
+export const MIKA_UNDERGARMENT_REQ_RE = /\b(?:panties|panty|underwear|undergarments|bra|lingerie|thong|pantyshot|panty-shot|upskirt|skirt\s+lift|lifting\s+skirt)\b/i;
+export const MIKA_TEASE_TAG_RE = /\b(?:revealing|cleavage|bare shoulders|navel|midriff|crop top|unbuttoned|lingerie|bra|panties|underwear|see-through|swimsuit|bikini|upskirt|pantyshot|thighhighs|exposed skin)\b/i;
+export const TOP_CLOTHING_RE = /\b(?:shirt|t-?shirt|tee|cropped\s+tee|crop\s+top|tank\s+top|hoodie|sweater|cardigan|blouse|jacket|coat|vest|camisole|bra|bralette|sports\s+bra|top\b|upper\s+clothes)\b/i;
+export const BOTTOM_CLOTHING_RE = /\b(?:shorts|pants|jeans|skirt|joggers|trousers|leggings|panties|underwear|thong|bottoms?|lower\s+clothes)\b/i;
+export const OUTERWEAR_TAG_RE = /\b(?:dress|skirt|shirt|t-?shirt|tee|cropped\s+tee|blouse|uniform|jacket|coat|hoodie|sweater|cardigan|vest|pants|jeans|shorts|joggers|apron|kimono|yukata|robe|gown|suit|pajamas|loungewear|corset|maid|leotard|bodysuit|cape|cloak|armor|tunic|sarong|tank\s+top|crop\s+top|camisole|sleeveless|clothes|clothing|outfit|dressed)\b/i;
+// Deliberately excludes `collar` / `silver bell collar` so signature collars stay protected.
+export const MIKA_CLOTHING_TAG_RE = /\b(?:dress|skirt|shirt|t-?shirt|tee|cropped\s+tee|blouse|uniform|jacket|coat|hoodie|sweater|cardigan|vest|pants|jeans|shorts|joggers|apron|kimono|yukata|robe|gown|suit|pajamas|pantyhose|socks|shoes|boots|heels|sandals|sneakers|gloves|scarf|clothes|clothing|outfit|loungewear|corset|maid|leotard|bodysuit|cape|cloak|armor|tunic|sarong|tank\s+top|crop\s+top|camisole|sleeveless|undergarments|panties|bra|bralette|lingerie|underwear|thong|bikini|swimsuit)\b/i;
+
+const UNDRESS_NEGATION_RE = /\b(?:not|never|don'?t|won'?t|can'?t|wouldn'?t|no\s+way|refuse\s+to|without\s+being|not\s+even)\s+(?:[a-z']+\s+){0,2}$/i;
+const REDRESSED_RE = /\b(?:got\s+dressed|put\s+(?:my|her|the)\s+clothes\s+back\s+on|putting\s+(?:my|her|the)\s+clothes\s+back\s+on|dressed\s+again|back\s+in\s+(?:my|her)\s+clothes)\b/i;
+const EXPLICIT_GENITAL_RE = /\b(?:penis|dick|cock|futa|futanari|gutanari|phallus|testicles|ballsack|erection|erect penis|huge penis|small penis|pussy|vagina|cameltoe|clitoris|anus|anal)\b/i;
+const EXPLICIT_NAKED_RE = /\b(?:nude|naked|topless|bottomless|nipples?|pussy|vagina|penis|cock|cum|sex|ahegao|nsfw|explicit|uncensored|spread_legs|masturbat\w*)\b/i;
+const ANATOMY_SPREAD_RE = /\b(?:spread\s+legs|legs\s+spread|legs\s+up|spread\s+(?:pussy|anus|vagina)|pussy\s+drop|crotch(?:less)?|all\s+fours|doggystyle|doggy\s+style|missionary|from\s+behind|from\s+below|panty\s*shot|upskirt|skirt\s+lift|lifting\s+skirt|exposed\s+(?:pussy|vagina|crotch|anus)|wide\s+open)\b/i;
+const ANATOMY_CAMELTOE_RE = /\b(?:cameltoe|camel\s+toe|tight\s+(?:pants|leggings|shorts|jeans|swimsuit|bodysuit))\b/i;
+const ANATOMY_EXTREME_RE = /\b(?:sex|creampie|penetration|oral|fellatio|cunnilingus|cum|masturbat\w*|doggystyle|all\s+fours)\b/i;
+const KEEP_PANTIES_RE = /\b(?:panties\s+still\s+on|still\s+wearing\s+panties|kept\s+(?:my|her)\s+panties\s+on|only\s+(?:my|her)\s+panties|in\s+(?:my|her)\s+panties)\b/i;
+const PANTIES_OFF_RE = /\b(?:panties\s+off|no\s+panties|kicked?\s+off\s+(?:my|her)\s+panties|slipped?\s+off\s+(?:my|her)\s+panties|without\s+panties|stripped?\s+(?:my|her)\s+panties)\b/i;
+const UNDRESS_DESCRIPTOR_RE = /^(?:nude|naked|completely\s+nude|fully\s+nude|topless|bottomless|undressed|unclothed)$/i;
+const ANATOMY_TAG_RE = /^(?:nipples?|areolae?|pussy|vagina|anus|penis|erect\s+penis|bare\s+breasts?|bare\s+skin|futanari|cameltoe)$/i;
+const SUBJECT_HINT_RE = /\b(1girl|1boy|solo|girl|boy|woman|man|lady|catgirl|fox|cat|wolf|elf|demon|angel|kemonomimi|neko|kitsune|hair|eyes|skin|chest|breasts|bust|petite|slender|curvy|tall|short|ears|tail|horns|wings|fang|fangs|collar|freckles|glasses|ponytail|twintails|braid|bangs|ahoge)\b/i;
+const QUALITY_STYLE_HINT_RE = /\b(masterpiece|best quality|highres|high quality|anime|anime style|illustration|digital painting|photorealistic|cinematic|detailed|4k|8k|cel shaded|watercolor|ultra-detailed)\b/i;
+const ENV_PRIORITY_HINT_RE = /\b(street|alley|room|bedroom|classroom|cafe|shrine|forest|beach|rooftop|city|park|garden|library|office|kitchen|bathroom|balcony|hallway|indoors|outdoors|background|courtyard|temple|couch|desk|den|sofa|bed|window|camp|campsite)\b/i;
+
+function hasUnnegatedMatch(text, re) {
+    const src = String(text || '');
+    if (!src) return -1;
+    const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    let lastPos = -1;
+    let m;
+    while ((m = global.exec(src)) !== null) {
+        const before = src.slice(Math.max(0, m.index - 28), m.index);
+        if (UNDRESS_NEGATION_RE.test(before)) continue;
+        lastPos = m.index;
+    }
+    return lastPos;
+}
+
+export function resolveSceneUndressState({
+    recentText = '',
+    rawTags = '',
+    explicitMode = 0,
+    dynamicExplicit = true,
+} = {}) {
+    const level = Math.max(0, Math.min(3, Math.floor(Number(explicitMode) || 0)));
+    if (level === 0) {
+        return { state: 'dressed', isNude: false, isTopless: false, isBottomless: false, isUndergarments: false };
+    }
+    if (!dynamicExplicit && level >= 2) {
+        return { state: 'nude', isNude: true, isTopless: true, isBottomless: true, isUndergarments: false };
+    }
+    const text = `${String(recentText || '').slice(-1400)} ${String(rawTags || '')}`.trim();
+    if (!text) {
+        return { state: 'dressed', isNude: false, isTopless: false, isBottomless: false, isUndergarments: false };
+    }
+    const redressedPos = hasUnnegatedMatch(text, REDRESSED_RE);
+    const nudePos = hasUnnegatedMatch(text, MIKA_NUDE_REQ_RE);
+    const toplessPos = hasUnnegatedMatch(text, MIKA_TOPLESS_REQ_RE);
+    const bottomlessPos = hasUnnegatedMatch(text, MIKA_BOTTOMLESS_REQ_RE);
+    const underPos = hasUnnegatedMatch(text, MIKA_UNDERGARMENT_REQ_RE);
+    const activeAfterRedress = (pos) => pos >= 0 && (redressedPos < 0 || pos > redressedPos);
+
+    let isNude = level >= 2 && activeAfterRedress(nudePos);
+    let isTopless = level >= 2 && (isNude || activeAfterRedress(toplessPos));
+    let isBottomless = level >= 2 && (isNude || activeAfterRedress(bottomlessPos));
+    const isUndergarments = activeAfterRedress(underPos);
+
+    if (level >= 2 && isTopless && isBottomless && !isNude) {
+        const keepsPanties = hasUnnegatedMatch(text, KEEP_PANTIES_RE) >= 0 && hasUnnegatedMatch(text, PANTIES_OFF_RE) < 0;
+        if (!keepsPanties) isNude = true;
+    }
+
+    if (level === 1) {
+        return {
+            state: isUndergarments ? 'undergarments' : 'dressed',
+            isNude: false,
+            isTopless: false,
+            isBottomless: false,
+            isUndergarments,
+        };
+    }
+
+    const state = isNude ? 'nude' : isTopless ? 'topless' : isBottomless ? 'bottomless' : isUndergarments ? 'undergarments' : 'dressed';
+    return { state, isNude, isTopless, isBottomless, isUndergarments };
+}
+
+export function modulateExplicitAnatomyTags(tagsOrPrompt, character = null, {
+    explicitMode = 0,
+    dynamicExplicit = true,
+    strictImageCensor = false,
+    enableExplicitAnatomy = true,
+    contextText = '',
+} = {}) {
+    const inputIsArray = Array.isArray(tagsOrPrompt);
+    const list = inputIsArray
+        ? tagsOrPrompt.map((t) => String(t || '').trim()).filter(Boolean)
+        : String(tagsOrPrompt || '').split(',').map((t) => t.trim()).filter(Boolean);
+    const expMode = Math.max(0, Math.min(3, Math.floor(Number(explicitMode) || 0)));
+
+    if (strictImageCensor && expMode <= 1) {
+        const scrubbed = list.filter((t) => !EXPLICIT_GENITAL_RE.test(t) && !EXPLICIT_NAKED_RE.test(t));
+        return { result: inputIsArray ? scrubbed : scrubbed.join(', '), injected: [] };
+    }
+    if (expMode < 2 || !enableExplicitAnatomy) {
+        return { result: inputIsArray ? list : list.join(', '), injected: [] };
+    }
+
+    const tagStr = list.join(', ');
+    const coreStr = (typeof character === 'string'
+        ? character
+        : [
+            character?.coreAppearance || character?.core_appearance || '',
+            character?.description || '',
+            character?.gender || '',
+            Array.isArray(character?.tags) ? character.tags.join(' ') : (character?.tags || ''),
+        ].join(' ')).toLowerCase();
+
+    const isFuta = /\b(?:futa|futanari|dickgirl|shemale|intersex|hermaphrodite)\b/i.test(coreStr);
+    const isMale = !isFuta && /\b(?:1boy|male|boy|man)\b/i.test(coreStr);
+    const isFemale = !isFuta && !isMale;
+
+    const undress = resolveSceneUndressState({ recentText: contextText, rawTags: tagStr, explicitMode: expMode, dynamicExplicit });
+    const sceneCtx = `${tagStr} ${String(contextText || '')}`.toLowerCase();
+    const isSpread = ANATOMY_SPREAD_RE.test(sceneCtx);
+    const isExtremeAction = expMode === 3 && ANATOMY_EXTREME_RE.test(sceneCtx);
+    const isAnusJustified = (undress.isBottomless || undress.isNude) && (isSpread || isExtremeAction);
+    const wantsCameltoe = !undress.isBottomless && !undress.isNude && ANATOMY_CAMELTOE_RE.test(sceneCtx);
+
+    const injected = [];
+    if (isFuta) {
+        if (undress.isTopless && !/\bnipples?\b/i.test(tagStr)) injected.push('nipples');
+        if (!/\b(?:futa|futanari)\b/i.test(tagStr)) injected.push('futanari');
+        if ((undress.isBottomless || undress.isNude) && !/\b(?:penis|dick|cock|phallus)\b/i.test(tagStr)) {
+            injected.push(isExtremeAction ? 'erect penis' : 'penis');
+        }
+        if (isAnusJustified && !/\banus\b/i.test(tagStr)) injected.push('anus');
+    } else if (isFemale) {
+        if (undress.isTopless && !/\bnipples?\b/i.test(tagStr)) injected.push('nipples');
+        if ((undress.isBottomless || undress.isNude) && !/\b(?:pussy|vagina|cameltoe)\b/i.test(tagStr)) injected.push('pussy');
+        if (isAnusJustified && !/\banus\b/i.test(tagStr)) injected.push('anus');
+        if (injected.length === 0 && wantsCameltoe && !/\b(?:pussy|vagina|cameltoe)\b/i.test(tagStr)) injected.push('cameltoe');
+    } else if ((undress.isBottomless || undress.isNude) && !/\b(?:penis|dick|cock|phallus)\b/i.test(tagStr)) {
+        injected.push(isExtremeAction ? 'erect penis' : 'penis');
+    }
+
+    const next = injected.length > 0 ? [...list, ...injected] : list;
+    return { result: inputIsArray ? next : next.join(', '), injected };
+}
+
+export function buildDeterministicFluxPrompt(tagPrompt = '') {
+    const raw = String(tagPrompt || '').trim();
+    if (!raw) return '';
+    const seen = new Set();
+    const cleaned = [];
+    for (const part of raw.split(',')) {
+        const tag = stripTagWeights(part).replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!tag) continue;
+        const low = tag.toLowerCase();
+        if (seen.has(low)) continue;
+        seen.add(low);
+        cleaned.push(tag);
+    }
+    if (cleaned.length === 0) return raw;
+
+    const buckets = { style: [], subject: [], undress: [], anatomy: [], outfit: [], pose: [], env: [] };
+    for (const tag of cleaned) {
+        if (QUALITY_STYLE_HINT_RE.test(tag)) buckets.style.push(tag);
+        else if (SUBJECT_HINT_RE.test(tag)) buckets.subject.push(tag);
+        else if (UNDRESS_DESCRIPTOR_RE.test(tag)) buckets.undress.push(tag);
+        else if (ANATOMY_TAG_RE.test(tag)) buckets.anatomy.push(tag);
+        else if (MIKA_CLOTHING_TAG_RE.test(tag)) buckets.outfit.push(tag);
+        else if (ENV_PRIORITY_HINT_RE.test(tag)) buckets.env.push(tag);
+        else buckets.pose.push(tag);
+    }
+    const lead = [buckets.subject.length > 0 ? `A detailed anime-style illustration of ${buckets.subject.join(', ')}` : 'A detailed anime-style illustration'];
+    if (buckets.undress.length > 0) {
+        const hasNude = buckets.undress.some((u) => /^(?:nude|naked|completely\s+nude|fully\s+nude|unclothed|undressed)$/i.test(u));
+        lead.push(hasNude ? 'completely nude' : buckets.undress.join(', '));
+    }
+    if (buckets.outfit.length > 0) lead.push(`wearing ${buckets.outfit.join(', ')}`);
+    if (buckets.anatomy.length > 0) lead.push(`showing ${buckets.anatomy.join(', ')}`);
+    if (buckets.pose.length > 0) lead.push(buckets.pose.join(', '));
+    const sentences = [`${lead.join(', ')}.`];
+    if (buckets.env.length > 0) sentences.push(`Set in ${buckets.env.join(', ')}.`);
+    return sentences.join(' ');
+}
+
 export function buildOobPhotoTagsPrompt({
     character,
     recentMessages = [],
     hint = '',
     location = '',
     wearing = '',
+    undergarments = '',
     explicitMode = 0,
+    dynamicExplicit = true,
+    strictCensor = false,
     style = PROMPTING_STYLES.DANBOORU,
     customInstructions = '',
 } = {}) {
-    const intensityLabel = explicitMode >= 3 ? 'EXTREME' : explicitMode === 2 ? 'NUDE' : explicitMode === 1 ? 'TEASE' : 'SFW';
-    const seedTags = [character?.coreAppearance, wearing, location, hint].filter(Boolean).join(', ');
+    const level = strictCensor ? 0 : Math.max(0, Math.min(3, Math.floor(Number(explicitMode) || 0)));
+    const intensityLabel = level >= 3 ? 'EXTREME' : level === 2 ? 'NUDE' : level === 1 ? 'TEASE' : 'SFW';
+    const dialogueBlock = formatRecentDialogueForDirector(recentMessages, 6);
+    const undress = resolveSceneUndressState({
+        recentText: `${dialogueBlock} ${hint || ''}`,
+        explicitMode: level,
+        dynamicExplicit,
+    });
+    const effectiveWearing = (level >= 2 && undress.isNude)
+        ? ''
+        : (level >= 2 && undress.isTopless)
+            ? String(wearing || '').split(',').map((t) => t.trim()).filter((t) => t && !TOP_CLOTHING_RE.test(t)).join(', ')
+            : (level >= 2 && undress.isBottomless)
+                ? String(wearing || '').split(',').map((t) => t.trim()).filter((t) => t && !BOTTOM_CLOTHING_RE.test(t)).join(', ')
+                : (level >= 1 && undress.isUndergarments)
+                    ? (undergarments || 'panties, bra')
+                    : wearing;
+
+    const undressOverride = (level >= 2 && undress.isNude)
+        ? 'LIVE SCENE ATTIRE OVERRIDE (M.E.O.W. wardrobe suspended): COMPLETELY NUDE — NO shirt, NO shorts, NO underwear. Explicitly depict full nudity.'
+        : (level >= 2 && undress.isTopless)
+            ? 'LIVE SCENE ATTIRE OVERRIDE: TOPLESS — bare breasts, NO shirt/top/bra.'
+            : (level >= 2 && undress.isBottomless)
+                ? 'LIVE SCENE ATTIRE OVERRIDE: BOTTOMLESS — NO shorts/pants/skirt.'
+                : '';
+
+    const seedTags = [character?.coreAppearance, undress.isNude ? 'nude' : effectiveWearing, location, hint].filter(Boolean).join(', ');
     if (style === PROMPTING_STYLES.CUSTOM) {
-        return buildCustomOobAsk(seedTags || character?.name || 'character portrait', customInstructions);
+        const baseCustom = buildCustomOobAsk(seedTags || character?.name || 'character portrait', customInstructions);
+        return undressOverride ? `${undressOverride}\n\n${baseCustom}` : baseCustom;
     }
     const baseLines = [
+        level >= 2 ? 'PRIVATE ADULT ROLEPLAY CAMERA DESK (CONSENTING ADULTS, AUTHORIZED BY USER SETTING).' : '',
         'You are an OOB Camera Desk Director authoring a single vivid image prompt directly from the live chat moment.',
         `Character: ${character?.name || 'Character'}`,
         `Core Appearance (MUST PRESERVE): ${character?.coreAppearance || character?.description?.slice(0, 260) || 'distinctive character appearance'}`,
-        wearing ? `Current Outfit (M.E.O.W.): ${wearing}` : '',
+        undressOverride || (effectiveWearing ? `Current Outfit (M.E.O.W.): ${effectiveWearing}` : ''),
         location ? `Current Location: ${location}` : '',
         hint ? `Character Photo Intent: ${hint}` : '',
-        `Intensity Ceiling: ${intensityLabel}`,
+        `Intensity Ceiling: ${intensityLabel}${dynamicExplicit ? ' (DYNAMIC)' : ' (MANDATORY)'}`,
         'Recent Chat Context:',
-        formatRecentDialogueForDirector(recentMessages, 6),
+        dialogueBlock,
         '',
         style === PROMPTING_STYLES.FLUX || style === PROMPTING_STYLES.HYBRID_PERCHANCE
-            ? 'Write 2-3 cohesive natural-language sentences describing pose, expression, outfit, setting, lighting, and camera framing. No meta text.'
-            : 'Return ONLY comma-separated Danbooru-style tags (expression, action/pose, outfit, setting, lighting, framing). No sentences, no quotes, no meta text.',
+            ? `Write 2-3 cohesive natural-language sentences describing pose, expression, exact state of dress/undress, setting, lighting, and camera framing.${undress.isNude && level >= 2 ? ' Character is COMPLETELY NUDE — explicitly describe full nudity with NO clothing.' : ''} No meta text.`
+            : `Return ONLY comma-separated Danbooru-style tags (state of dress/undress, expression, action/pose, setting, lighting, framing).${undress.isNude && level >= 2 ? ' MUST include "nude" and NO clothing tags.' : ''} No sentences, no quotes, no meta text.`,
     ].filter(Boolean);
     return baseLines.join('\n');
 }
@@ -894,7 +1113,12 @@ export function assembleImagePrompt({
     character,
     sceneTags = '',
     wearing = '',
+    undergarments = '',
     location = '',
+    recentText = '',
+    explicitMode = 0,
+    dynamicExplicit = true,
+    enableExplicitAnatomy = true,
     imageSettings = {},
     modelId = '',
     strictCensor = false,
@@ -917,19 +1141,103 @@ export function assembleImagePrompt({
         prefixScrubSet.size === 0 ? tags : tags.filter((t) => !prefixScrubSet.has(t.toLowerCase()))
     );
 
+    const censorActive = Boolean(strictCensor || imageSettings?.strictImageCensor);
+    const effectiveExp = censorActive ? 0 : Math.max(0, Math.min(3, Math.floor(Number(explicitMode) || 0)));
+    const effectiveDyn = Boolean(dynamicExplicit);
+    const undress = resolveSceneUndressState({
+        recentText,
+        rawTags: sceneTags,
+        explicitMode: effectiveExp,
+        dynamicExplicit: effectiveDyn,
+    });
+
     const coreAppearance = String(character?.coreAppearance || '').trim();
     const banned = imageSettings.bannedTags || DEFAULT_BANNED_TAGS;
 
+    let effectiveWearingList = String(wearing || '').split(',').map((s) => s.trim()).filter(Boolean);
+    let sceneTagList = String(sceneTags || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+    if (censorActive || effectiveExp === 0) {
+        sceneTagList = sceneTagList.filter((t) => !EXPLICIT_GENITAL_RE.test(t) && !EXPLICIT_NAKED_RE.test(t));
+    } else if (effectiveExp === 1) {
+        sceneTagList = sceneTagList.filter((t) => !EXPLICIT_GENITAL_RE.test(t) && !/\b(?:nude|naked|topless|bottomless|nipples?|uncensored)\b/i.test(t));
+        if (undress.isUndergarments) {
+            effectiveWearingList = String(undergarments || 'panties, bra').split(',').map((s) => s.trim()).filter(Boolean);
+        } else if (!effectiveDyn && !sceneTagList.some((t) => MIKA_TEASE_TAG_RE.test(t))) {
+            sceneTagList.unshift('revealing outfit', 'cleavage');
+        }
+    } else if (effectiveExp >= 2) {
+        if (undress.isNude) {
+            effectiveWearingList = ['nude'];
+            sceneTagList = sceneTagList.filter((t) => !MIKA_CLOTHING_TAG_RE.test(t) || MIKA_NUDE_REQ_RE.test(t));
+            if (!sceneTagList.some((t) => /^(?:nude|naked|completely\s+nude|fully\s+nude)$/i.test(t))) {
+                sceneTagList.unshift('nude');
+            }
+        } else if (undress.isTopless) {
+            effectiveWearingList = effectiveWearingList.filter((t) => !TOP_CLOTHING_RE.test(t));
+            sceneTagList = sceneTagList.filter((t) => !TOP_CLOTHING_RE.test(t));
+            if (!sceneTagList.some((t) => /\btopless\b/i.test(t))) sceneTagList.unshift('topless');
+        } else if (undress.isBottomless) {
+            effectiveWearingList = effectiveWearingList.filter((t) => !BOTTOM_CLOTHING_RE.test(t));
+            sceneTagList = sceneTagList.filter((t) => !BOTTOM_CLOTHING_RE.test(t));
+            if (!sceneTagList.some((t) => /\bbottomless\b/i.test(t))) sceneTagList.unshift('bottomless');
+        } else if (undress.isUndergarments) {
+            effectiveWearingList = String(undergarments || 'panties, bra').split(',').map((s) => s.trim()).filter(Boolean);
+        }
+    }
+
+    const anatomyMod = modulateExplicitAnatomyTags(
+        [...effectiveWearingList, ...sceneTagList],
+        character,
+        {
+            explicitMode: effectiveExp,
+            dynamicExplicit: effectiveDyn,
+            strictImageCensor: censorActive,
+            enableExplicitAnatomy,
+            contextText: recentText,
+        },
+    );
+    const shieldedAnatomy = anatomyMod.injected || [];
+
+    const coreTags = dropPrefixDupes(
+        coreAppearance.split(',').map((s) => s.trim()).filter(Boolean),
+    ).slice(0, Math.max(LEGACY_CORE_FLOOR, budgets.core));
+    const bodyBase = dropPrefixDupes(
+        scrubTags(
+            [
+                ...(undress.isNude && effectiveExp >= 2 ? [] : effectiveWearingList),
+                ...sceneTagList,
+                location,
+            ],
+            banned,
+            { strictCensor: censorActive },
+        ),
+    ).slice(0, Math.max(budgets.dynamic, budgets.outfit + budgets.pose + budgets.env + budgets.deep));
+    const bodyTags = [...new Set([...bodyBase, ...shieldedAnatomy])];
+    const danbooruPrompt = [...prefixParts, ...coreTags, ...bodyTags].join(', ');
+
+    // Prudishness guard for natural-language prose (FLUX / Hybrid)
+    const cleanRawProse = String(sceneTags || '').trim();
+    const looksLikeProse = cleanRawProse.split(/\s+/).length >= 8 && /[.!?]/.test(cleanRawProse);
+    let safeProse = looksLikeProse ? cleanRawProse : '';
+    if (safeProse && effectiveExp >= 2 && !censorActive) {
+        if (undress.isNude) {
+            const mentionsNudity = /\b(?:nude|naked|unclothed|undressed|bare\s+body|nothing\s+on|no\s+clothes)\b/i.test(safeProse);
+            if (!mentionsNudity || MIKA_CLOTHING_TAG_RE.test(safeProse)) safeProse = '';
+        } else if (undress.isTopless && !undress.isNude) {
+            if (!/\b(?:topless|bare\s+breasts?|exposed\s+breasts?)\b/i.test(safeProse) && TOP_CLOTHING_RE.test(safeProse)) safeProse = '';
+        } else if (undress.isBottomless && !undress.isNude) {
+            if (!/\b(?:bottomless|bare\s+(?:hips|crotch|pussy))\b/i.test(safeProse) && BOTTOM_CLOTHING_RE.test(safeProse)) safeProse = '';
+        }
+    }
+
     if (style === PROMPTING_STYLES.FLUX) {
-        const chunks = [
-            coreAppearance,
-            wearing ? `wearing ${wearing}` : '',
-            sceneTags,
-            location ? `in ${location}` : '',
-        ].filter(Boolean);
+        const prose = safeProse || buildDeterministicFluxPrompt(danbooruPrompt);
         return {
             style,
-            prompt: chunks.join(', ').replace(/\s+/g, ' ').trim(),
+            prompt: prose.replace(/\s+/g, ' ').trim(),
+            danbooruPrompt,
+            undressState: undress.state,
             negativePrompt: String(imageSettings.negativePrompt || '').trim(),
         };
     }
@@ -937,38 +1245,32 @@ export function assembleImagePrompt({
     if (style === PROMPTING_STYLES.HYBRID_PERCHANCE) {
         const anchorTags = dropPrefixDupes(
             scrubTags(
-                [...prefixParts, ...coreAppearance.split(','), ...String(wearing || '').split(','), location],
+                [
+                    ...prefixParts,
+                    ...coreAppearance.split(','),
+                    ...(undress.isNude && effectiveExp >= 2 ? ['nude'] : effectiveWearingList),
+                    ...shieldedAnatomy,
+                    location,
+                ],
                 banned,
-                { strictCensor },
+                { strictCensor: censorActive },
             ),
         ).join(', ');
-        const prose = String(sceneTags || '').trim();
+        const prose = safeProse || buildDeterministicFluxPrompt(danbooruPrompt);
         return {
             style,
             prompt: composeHybridPerchancePrompt(prose, anchorTags),
+            danbooruPrompt,
+            undressState: undress.state,
             negativePrompt: String(imageSettings.negativePrompt || '').trim(),
         };
     }
 
-    const coreTags = dropPrefixDupes(
-        coreAppearance.split(',').map((s) => s.trim()).filter(Boolean),
-    ).slice(0, Math.max(LEGACY_CORE_FLOOR, budgets.core));
-    const bodyTags = dropPrefixDupes(
-        scrubTags(
-            [
-                ...String(wearing || '').split(','),
-                ...String(sceneTags || '').split(','),
-                location,
-            ],
-            banned,
-            { strictCensor },
-        ),
-    ).slice(0, Math.max(budgets.dynamic, budgets.outfit + budgets.pose + budgets.env + budgets.deep));
-
-    const combined = [...prefixParts, ...coreTags, ...bodyTags];
     return {
         style,
-        prompt: combined.join(', '),
+        prompt: danbooruPrompt,
+        danbooruPrompt,
+        undressState: undress.state,
         negativePrompt: String(imageSettings.negativePrompt || '').trim(),
     };
 }

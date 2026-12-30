@@ -640,6 +640,9 @@ export function recallGroupMemories({
     recentTexts = [],
     memoriesByChar = {},
     excludeTexts = [],
+    contextMemories = [],
+    activeContextText = '',
+    activeWindowStartTs = 0,
     maxTotal = 3,
 } = {}) {
     const cap = Math.max(0, Math.floor(Number(maxTotal) || 0));
@@ -652,7 +655,12 @@ export function recallGroupMemories({
     for (const p of participants) {
         if (!p?.id) continue;
         const list = Array.isArray(memoriesByChar?.[p.id]) ? memoriesByChar[p.id] : [];
-        const hits = recallMemories(list, query, Math.min(2, cap), { excludeTexts });
+        const hits = recallMemories(list, query, Math.min(2, cap), {
+            excludeTexts,
+            contextMemories,
+            activeContextText,
+            activeWindowStartTs,
+        });
         for (const m of hits) {
             const text = String(m?.text || m?.fact || '').trim();
             const key = text.toLowerCase().replace(/\s+/g, ' ');

@@ -338,8 +338,24 @@ function tokenizeMemoryText(text) {
     return out;
 }
 
+export function normalizeMemoryCompareKey(text) {
+    const s = String(text ?? '').trim();
+    if (!s) return '';
+    const monologueMatch = s.match(/»([\s\S]*?)«/);
+    const core = monologueMatch ? monologueMatch[1] : s.replace(/^\s*\[[^\]]+\]\s*/g, '').replace(/\([^)]*\)/g, ' ');
+    return core
+        .toLowerCase()
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[^\w\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 export function recallMemories(memories = [], queryText = '', budget = 6, {
     excludeTexts = [],
+    contextMemories = [],
+    activeContextText = '',
+    activeWindowStartTs = 0,
     minRelevance = 3.0,
     nowMs = Date.now(),
 } = {}) {
@@ -355,6 +371,23 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
             .map((t) => String(typeof t === 'string' ? t : (t?.text || t?.fact || '')).replace(/\s+/g, ' ').trim().toLowerCase())
             .filter(Boolean),
     );
+    const contextMemKeys = (Array.isArray(contextMemories) ? contextMemories : [])
+        .map((m) => normalizeMemoryCompareKey(typeof m === 'string' ? m : (m?.text || m?.fact || '')))
+        .filter(Boolean);
+    const isAlreadyInContextMemories = (rawText) => {
+        if (contextMemKeys.length === 0) return false;
+        const key = normalizeMemoryCompareKey(rawText);
+        if (!key) return false;
+        return contextMemKeys.some((ck) => {
+            if (ck === key) return true;
+            if (ck.length > 12 && key.length > 12) {
+                return ck.includes(key) || key.includes(ck);
+            }
+            return false;
+        });
+    };
+    const contextTokens = activeContextText ? tokenizeMemoryText(activeContextText) : new Set();
+    const winStartTs = Number(activeWindowStartTs) || 0;
 
     const docCount = list.length;
     const dfMap = new Map();
@@ -380,6 +413,20 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
 
     const scored = [];
     for (const { m, kwSet, factTokens } of prepared) {
+        const rawText = String(m.text || m.fact || '').replace(/\s+/g, ' ').trim();
+        const ts = Number(m.timestamp || m.createdAt || 0);
+
+        // Unconditional active-context suppression (no relevance override!)
+        if (winStartTs > 0 && ts > 0 && ts >= winStartTs) continue;
+        if (isAlreadyInContextMemories(rawText)) continue;
+        if (contextTokens.size > 0 && factTokens.size >= 4) {
+            let overlap = 0;
+            for (const tok of factTokens) {
+                if (contextTokens.has(tok)) overlap += 1;
+            }
+            if (overlap / factTokens.size >= 0.60) continue;
+        }
+
         let relevanceScore = 0;
         for (const qt of queryTokens) {
             const scale = idfScaleOf(qt);
@@ -387,10 +434,9 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
             else if (factTokens.has(qt)) relevanceScore += 1.5 * scale;
         }
         if (relevanceScore < minRelevance) continue;
-        const normText = String(m.text || m.fact || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const normText = rawText.toLowerCase();
         if (excludedSet.has(normText) && relevanceScore < 6.0) continue;
 
-        const ts = Number(m.timestamp || m.createdAt || 0);
         const ageDays = ts > 0 ? Math.max(0, (nowMs - ts) / (24 * 60 * 60 * 1000)) : 30;
         const recencyBoost = 1 / (1 + ageDays / 14);
         const pinBoost = m.pinned ? 1.8 : 0;

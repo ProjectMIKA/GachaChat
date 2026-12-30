@@ -525,6 +525,11 @@ export function createLaylaHost() {
         const oobTrace = [...(thread.messages[msgIdx].oobTrace || [])];
         let sceneTags = hint || 'warm candid portrait, natural lighting, expressive gaze';
         const style = resolvePromptingStyle(imgSettings);
+        const effectiveExplicitMode = state.settings.slottedCartridges?.late_night
+            ? Math.max(0, Math.min(3, Math.floor(Number(state.settings.explicitMode) || 0)))
+            : 0;
+        const dynamicExplicit = state.settings.dynamicExplicit !== false;
+        const recentText = thread.messages.slice(-6).map((m) => String(m.content || '')).join('\n');
 
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
             const t0 = Date.now();
@@ -535,11 +540,13 @@ export function createLaylaHost() {
                     hint,
                     location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
                     wearing: diag.wearing,
-                    explicitMode: state.settings.explicitMode || 0,
+                    explicitMode: effectiveExplicitMode,
+                    dynamicExplicit,
+                    strictCensor: Boolean(state.settings.strictImageCensor),
                     style,
                     customInstructions: imgSettings.customOobPromptInstructions,
                 });
-                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 180, temperature: 0.7, isOob: true });
+                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 240, temperature: 0.7, isOob: true });
                 if (reply.trim()) sceneTags = reply.trim();
                 oobTrace.push({ kind: 'photo_tags', ok: true, latencyMs: Date.now() - t0, prompt: dirPrompt, reply: sceneTags });
             } catch (err) {
@@ -552,6 +559,9 @@ export function createLaylaHost() {
             sceneTags,
             wearing: diag.wearing,
             location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+            recentText,
+            explicitMode: effectiveExplicitMode,
+            dynamicExplicit,
             imageSettings: imgSettings,
             modelId: imgSettings.selectedModel || 'auto',
             strictCensor: Boolean(state.settings.strictImageCensor),
@@ -654,7 +664,7 @@ export function createLaylaHost() {
                     });
                     const rawMem = await callLlm(
                         [{ role: 'user', content: prompt }],
-                        { maxTokens: 220, temperature: 0.35, isOob: true },
+                        { maxTokens: 480, temperature: 0.35, isOob: true },
                     );
                     const parsedMem = parseFirstPersonMemoryResponse(rawMem);
                     oobTrace.push({ kind: 'memoryExtract', ok: Boolean(parsedMem), latencyMs: Date.now() - tMem, prompt, reply: rawMem });
@@ -687,7 +697,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.2',
+            appVersion: '1.4.3',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -935,6 +945,11 @@ export function createLaylaHost() {
         const diag = computeMeowDiagnostic(speaker);
         let sceneTags = hint || 'warm candid portrait, natural lighting';
         const style = resolvePromptingStyle(imgSettings);
+        const effectiveExplicitMode = state.settings.slottedCartridges?.late_night
+            ? Math.max(0, Math.min(3, Math.floor(Number(state.settings.explicitMode) || 0)))
+            : 0;
+        const dynamicExplicit = state.settings.dynamicExplicit !== false;
+        const recentText = grp.messages.slice(-6).map((m) => String(m.content || '')).join('\n');
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
             try {
                 const dirPrompt = buildOobPhotoTagsPrompt({
@@ -943,11 +958,13 @@ export function createLaylaHost() {
                     hint,
                     location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
                     wearing: diag.wearing,
-                    explicitMode: state.settings.explicitMode || 0,
+                    explicitMode: effectiveExplicitMode,
+                    dynamicExplicit,
+                    strictCensor: Boolean(state.settings.strictImageCensor),
                     style,
                     customInstructions: imgSettings.customOobPromptInstructions,
                 });
-                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 180, temperature: 0.7, isOob: true });
+                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 240, temperature: 0.7, isOob: true });
                 if (reply.trim()) sceneTags = reply.trim();
             } catch { /* fallback */ }
         }
@@ -956,6 +973,9 @@ export function createLaylaHost() {
             sceneTags,
             wearing: diag.wearing,
             location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+            recentText,
+            explicitMode: effectiveExplicitMode,
+            dynamicExplicit,
             imageSettings: imgSettings,
             modelId: imgSettings.selectedModel || 'auto',
             strictCensor: Boolean(state.settings.strictImageCensor),
@@ -1010,7 +1030,7 @@ export function createLaylaHost() {
                 messages: grp.messages.slice(-10),
                 otherNames,
             });
-            const rawMem = await callLlm([{ role: 'user', content: prompt }], { maxTokens: 220, temperature: 0.35, isOob: true });
+            const rawMem = await callLlm([{ role: 'user', content: prompt }], { maxTokens: 480, temperature: 0.35, isOob: true });
             const parsedMem = parseFirstPersonMemoryResponse(rawMem);
             if (!parsedMem || parsedMem.skipped || !parsedMem.text) return;
             for (const p of participants) {
@@ -1153,6 +1173,15 @@ export function createLaylaHost() {
             meowActive,
         });
 
+        const contextLimit = Math.max(8, Math.min(200, Number(state.settings.groupChatContextLimit) || 40));
+        const activeGrpSlice = grp.messages.slice(-contextLimit);
+        const activeGrpMemories = activeGrpSlice.flatMap((m) => [
+            ...(Array.isArray(m.injectedMemories) ? m.injectedMemories : []),
+            ...(m.memoryLogged ? [m.memoryLogged] : []),
+        ]);
+        const activeGrpContextText = activeGrpSlice.map((m) => String(m.content || '')).join('\n').slice(-12000);
+        const activeGrpWindowStartTs = Number(activeGrpSlice[0]?.timestamp || 0);
+
         const recentAssistantMsgs = grp.messages.filter((m) => m.role === 'assistant').slice(-6);
         const excludeTexts = recentAssistantMsgs
             .flatMap((m) => (Array.isArray(m.injectedMemories) ? m.injectedMemories : []))
@@ -1167,11 +1196,12 @@ export function createLaylaHost() {
                 recentTexts: [lastUserText, lastBotText].filter(Boolean).map((s) => String(s).slice(0, 400)),
                 memoriesByChar: state.memoriesByChar,
                 excludeTexts,
+                contextMemories: activeGrpMemories,
+                activeContextText: activeGrpContextText,
+                activeWindowStartTs: activeGrpWindowStartTs,
                 maxTotal: Math.min(3, recallBudget),
             })
             : { formatted: '', recalledList: [] };
-
-        const contextLimit = Math.max(8, Math.min(200, Number(state.settings.groupChatContextLimit) || 40));
         const pendingAsHistory = isUserInteraction
             ? []
             : (groupQueues.get(groupId) || []).map((q) => ({ role: 'assistant', speakerName: q.speakerName, content: q.content }));
@@ -1676,6 +1706,20 @@ export function createLaylaHost() {
             mainTurnActive = true;
             emit();
 
+            const startIdx = resolveAnchoredStartIndex(thread.messages, {
+                maxMessages: state.settings.chatContextLimit || 50,
+                anchoredWindowEnabled: state.settings.anchoredWindowEnabled !== false,
+                existingAnchor: thread.anchoredStart || 0,
+            });
+            thread.anchoredStart = startIdx;
+            const activeSlice = thread.messages.slice(startIdx);
+            const activeContextMemories = activeSlice.flatMap((m) => [
+                ...(Array.isArray(m.injectedMemories) ? m.injectedMemories : []),
+                ...(m.memoryLogged ? [m.memoryLogged] : []),
+            ]);
+            const activeContextText = activeSlice.map((m) => String(m.content || '')).join('\n').slice(-12000);
+            const activeWindowStartTs = Number(activeSlice[0]?.timestamp || 0);
+
             const recentAssistantMsgs = thread.messages.filter((m) => m.role === 'assistant').slice(-6);
             const excludeTexts = recentAssistantMsgs
                 .flatMap((m) => (Array.isArray(m.injectedMemories) ? m.injectedMemories : []))
@@ -1686,7 +1730,12 @@ export function createLaylaHost() {
                 .join(' ');
             const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 3)));
             const memories = (state.settings.autoMemoryEnabled && recallBudget > 0)
-                ? recallMemories(state.memoriesByChar[char.id] || [], focusedQuery, Math.min(3, recallBudget), { excludeTexts })
+                ? recallMemories(state.memoriesByChar[char.id] || [], focusedQuery, Math.min(3, recallBudget), {
+                    excludeTexts,
+                    contextMemories: activeContextMemories,
+                    activeContextText,
+                    activeWindowStartTs,
+                })
                 : [];
             const loreHits = state.settings.lorebookEnabled
                 ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-6).map((m) => m.content).join('\n'))
@@ -1736,13 +1785,6 @@ export function createLaylaHost() {
                 ...dirOverrides,
                 state.settings.postHistoryInstructions || '',
             ].filter(Boolean).join('\n\n');
-
-            const startIdx = resolveAnchoredStartIndex(thread.messages, {
-                maxMessages: state.settings.chatContextLimit || 50,
-                anchoredWindowEnabled: state.settings.anchoredWindowEnabled !== false,
-                existingAnchor: thread.anchoredStart || 0,
-            });
-            thread.anchoredStart = startIdx;
 
             const windowMsgs = thread.messages.slice(startIdx).map((m) => ({ role: m.role, content: m.content }));
             const noteText = String(state.settings.authorsNote || '').trim();

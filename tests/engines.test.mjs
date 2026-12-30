@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
     PROMPTING_STYLES,
     assembleImagePrompt,
+    buildOobPhotoTagsPrompt,
     createProseStreamFilter,
     extractPhotoEnvelope,
+    resolveSceneUndressState,
     scrubAssistantReply,
 } from '../src/core/engines/imageDirector.js';
 import {
@@ -175,4 +177,69 @@ test('pooled group engine builds XML prompts, parses progressive replies, paces 
     const memMap = { mika: [{ id: '1', text: 'Master loves midnight ramen.', keywords: ['ramen'] }] };
     assert.equal(recallGroupMemories({ participants, recentTexts: ['nothing relevant'], memoriesByChar: memMap }).recalledList.length, 0);
     assert.equal(recallGroupMemories({ participants, recentTexts: ['want ramen?'], memoriesByChar: memMap }).recalledList.length, 1);
+});
+
+test('memory boundary trimming and active-context recall suppression match Den v0.40.4', () => {
+    const longMem = 'Master teased me about our forest camp hike and we laughed while roasting marshmallows beside the campfire. My tail curled as the stars came out over the pines and we promised to return next autumn for stargazing and hot cocoa together. Even when the breeze turned chilly I stayed warm beside him watching the glowing embers fade into night.';
+    assert.ok(longMem.length > 340);
+    const parsed = parseFirstPersonMemoryResponse(JSON.stringify({ text: longMem, keywords: ['campfire', 'stars'] }));
+    assert.equal(parsed.text, longMem);
+
+    const huge = `${'word '.repeat(220)}end.`;
+    const parsedHuge = parseFirstPersonMemoryResponse(JSON.stringify({ text: huge, keywords: ['word'] }));
+    assert.ok(parsedHuge.text.length <= 801);
+    assert.ok(parsedHuge.text.endsWith('…') || parsedHuge.text.endsWith('.'));
+
+    const mems = [
+        { id: '1', text: longMem, keywords: ['campfire', 'stars'], timestamp: 2_000_000 },
+        { id: '2', text: 'We played arcade basketball in Shinjuku last winter.', keywords: ['arcade', 'basketball'], timestamp: 500_000 },
+    ];
+    // Suppressed by activeWindowStartTs
+    assert.equal(recallMemories(mems, 'campfire stars', 3, { activeWindowStartTs: 1_500_000 }).length, 0);
+    // Suppressed by contextMemories (even with strong multi-keyword hit)
+    assert.equal(recallMemories(mems, 'campfire stars', 3, { contextMemories: [`( Mika )\n»${longMem}«`] }).length, 0);
+    // Suppressed by activeContextText overlap >= 60%
+    assert.equal(recallMemories(mems, 'campfire stars', 3, { activeContextText: longMem }).length, 0);
+    // Older unrelated-to-window memory still recalls
+    const hit = recallMemories(mems, 'remember arcade basketball?', 3, {
+        activeWindowStartTs: 1_500_000,
+        contextMemories: [longMem],
+    });
+    assert.equal(hit.length, 1);
+    assert.equal(hit[0].id, '2');
+});
+
+test('imageDirector enforces nude undress override and anatomy modulation across DANBOORU/FLUX/HYBRID', () => {
+    const char = { name: 'Mika', coreAppearance: '1girl, catgirl, silver bell collar' };
+    assert.equal(resolveSceneUndressState({ recentText: 'I strip completely nude', explicitMode: 2 }).isNude, true);
+    assert.equal(resolveSceneUndressState({ recentText: 'I strip completely nude', explicitMode: 0 }).isNude, false);
+
+    const dirPrompt = buildOobPhotoTagsPrompt({
+        character: char,
+        recentMessages: [{ role: 'assistant', content: 'I strip completely nude in the forest camp.' }],
+        wearing: 'black cropped tee, black shorts',
+        explicitMode: 2,
+        dynamicExplicit: true,
+        style: PROMPTING_STYLES.FLUX,
+    });
+    assert.match(dirPrompt, /COMPLETELY NUDE/);
+    assert.ok(!dirPrompt.includes('black cropped tee'));
+
+    for (const style of [PROMPTING_STYLES.DANBOORU, PROMPTING_STYLES.FLUX, PROMPTING_STYLES.HYBRID_PERCHANCE]) {
+        const res = assembleImagePrompt({
+            character: char,
+            sceneTags: 'smiling in a black cropped tee and black shorts at forest camp',
+            wearing: 'black cropped tee, black shorts',
+            recentText: 'completely nude in the forest camp',
+            explicitMode: 2,
+            dynamicExplicit: true,
+            imageSettings: { promptingStylePrefs: { auto: style } },
+        });
+        assert.equal(res.undressState, 'nude');
+        assert.ok(!/black cropped tee|black shorts/i.test(res.prompt), `${style} leaked outerwear: ${res.prompt}`);
+        assert.ok(!/wearing nude/i.test(res.prompt), `${style} emitted 'wearing nude'`);
+        assert.match(res.prompt, /\bnude\b/i);
+        assert.match(res.danbooruPrompt, /\bnipples\b/i);
+        assert.match(res.danbooruPrompt, /\bpussy\b/i);
+    }
 });

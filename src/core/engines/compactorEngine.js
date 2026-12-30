@@ -75,6 +75,26 @@ export function parseCompactionResponse(raw = '') {
     return String(raw || '').replace(/```[\s\S]*?```/g, '').trim().slice(0, 2200);
 }
 
+export const MAX_MEMORY_FACT_CHARS = 800;
+
+export function trimToCleanBoundary(raw, maxLen = MAX_MEMORY_FACT_CHARS) {
+    const clean = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const cap = Math.max(1, Math.floor(Number(maxLen) || MAX_MEMORY_FACT_CHARS));
+    if (clean.length <= cap) return clean;
+    const minSentenceIdx = Math.floor(cap * 0.65);
+    for (let i = Math.min(clean.length - 1, cap - 1); i >= minSentenceIdx; i -= 1) {
+        const ch = clean[i];
+        if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
+            return clean.slice(0, i + 1).trim();
+        }
+    }
+    const slice = clean.slice(0, cap);
+    const lastSpace = slice.lastIndexOf(' ');
+    const cut = lastSpace >= Math.floor(cap * 0.5) ? slice.slice(0, lastSpace) : slice;
+    return `${cut.replace(/[,;:\s]+$/, '').trimEnd()}…`;
+}
+
 export function buildFirstPersonMemoryPrompt({ characterName = 'Character', userName = 'Master', messages = [], otherNames = [] } = {}) {
     const others = (Array.isArray(otherNames) ? otherNames : []).map((n) => String(n || '').trim()).filter(Boolean);
     const groupLine = others.length > 0
@@ -88,7 +108,7 @@ export function buildFirstPersonMemoryPrompt({ characterName = 'Character', user
         `Write ONE durable first-person diary/memory note AS ${characterName} (using "I", "me", "my") about something meaningful worth remembering from this exchange.`,
         groupLine,
         'If the exchange is purely mundane filler, small talk, or greetings with NOTHING meaningful worth remembering long-term, reply with ONLY: {"skip": true}',
-        'Otherwise return ONLY JSON: {"text": "first-person memory (1-2 sentences)", "keywords": ["specific_kw1", "specific_kw2", "specific_kw3"]}',
+        'Otherwise return ONLY JSON: {"text": "first-person memory (1-3 complete sentences)", "keywords": ["specific_kw1", "specific_kw2", "specific_kw3"]}',
         '',
         transcript,
     ].filter(Boolean).join('\n');
@@ -102,7 +122,7 @@ export function parseFirstPersonMemoryResponse(raw = '') {
         if (parsed?.skip === true) return { skipped: true };
         const rawText = String(parsed?.text ?? parsed?.memory ?? '').trim();
         if (rawText.toUpperCase() === 'NONE') return { skipped: true };
-        const text = rawText.slice(0, 420);
+        const text = trimToCleanBoundary(rawText, MAX_MEMORY_FACT_CHARS);
         if (!text) return null;
         const keywords = Array.isArray(parsed.keywords)
             ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
