@@ -9,6 +9,7 @@ import {
     resolveSceneUndressState,
     scrubAssistantReply,
 } from '../src/core/engines/imageDirector.js';
+import { createDefaultSettings } from '../src/core/engines/cartridges.js';
 import {
     buildGroupParticipantSystemPrompt,
     buildPooledGroupSystemPrompt,
@@ -242,4 +243,29 @@ test('imageDirector enforces nude undress override and anatomy modulation across
         assert.match(res.danbooruPrompt, /\bnipples\b/i);
         assert.match(res.danbooruPrompt, /\bpussy\b/i);
     }
+
+    // Default toggle is ON, disabling suppresses anatomy tags while keeping nude
+    assert.equal(createDefaultSettings().enableExplicitAnatomy, true);
+    const noAnat = assembleImagePrompt({
+        character: char,
+        sceneTags: 'smiling, lying, forest camp, sunlight',
+        recentText: 'completely nude',
+        explicitMode: 2,
+        enableExplicitAnatomy: false,
+    });
+    assert.match(noAnat.danbooruPrompt, /\bnude\b/i);
+    assert.ok(!/\bnipples\b|\bpussy\b/i.test(noAnat.danbooruPrompt));
+
+    // Anatomy is interwoven after pose and BEFORE environment/lighting (never dumped at the tail!)
+    const woven = assembleImagePrompt({
+        character: char,
+        sceneTags: 'smiling, lying, forest camp, sunlight',
+        recentText: 'completely nude',
+        explicitMode: 2,
+        enableExplicitAnatomy: true,
+    });
+    const tokens = woven.danbooruPrompt.split(', ');
+    assert.ok(tokens.indexOf('nipples') > tokens.indexOf('lying'));
+    assert.ok(tokens.indexOf('nipples') < tokens.indexOf('forest camp'));
+    assert.ok(tokens.indexOf('pussy') < tokens.indexOf('sunlight'));
 });

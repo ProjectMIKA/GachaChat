@@ -879,6 +879,87 @@ const KEEP_PANTIES_RE = /\b(?:panties\s+still\s+on|still\s+wearing\s+panties|kep
 const PANTIES_OFF_RE = /\b(?:panties\s+off|no\s+panties|kicked?\s+off\s+(?:my|her)\s+panties|slipped?\s+off\s+(?:my|her)\s+panties|without\s+panties|stripped?\s+(?:my|her)\s+panties)\b/i;
 const UNDRESS_DESCRIPTOR_RE = /^(?:nude|naked|completely\s+nude|fully\s+nude|topless|bottomless|undressed|unclothed)$/i;
 const ANATOMY_TAG_RE = /^(?:nipples?|areolae?|pussy|vagina|anus|penis|erect\s+penis|bare\s+breasts?|bare\s+skin|futanari|cameltoe)$/i;
+const CAMERA_FRAMING_RE = /\b(?:pov|first person view|pov hands|pov legs|pov crotch|from below|from above|from behind|view from behind|directly above|eye level|close up|close-up|upper body(?: focus)?|cowboy shot|portrait|dutch angle|wide shot|full body|selfie|front view|three-quarter view|over-the-shoulder shot|looking back|dynamic angle|foreshortening|cinematic angle|cinematic composition|low angle|high angle|profile|straight-on)\b/i;
+const LIGHTING_ATMOSPHERE_RE = /\b(?:lighting|sunlight|sunshine|sunbeams|moonlight|starlight|candlelight|firelight|lamplight|dim lighting|dimly lit|backlighting|rim (?:light|lighting)|soft (?:light|lighting)|volumetric lighting|cinematic lighting|golden hour(?: lighting)?|neon (?:lights?|lighting)|god rays|lens flare|dappled sunlight|dappled light|dark ambient|moody lighting|ambient light|morning light|afternoon light|sunset|sunrise|dusk|dawn|midnight|night|dark|shadows?|light particles|floating particles|particles|dust motes|sparkles|glow|mist|fog|haze|steam|smoke|rain|snow|snowing|clouds|cloudy|cherry blossoms|falling leaves|petals|fireflies|city lights|bokeh|detailed background|blurry background|gradient background|scenery|warm (?:colors|tones|palette)|cool (?:colors|tones|palette)|pastel (?:colors|tones|palette)|vivid (?:colors|tones|palette)|muted (?:colors|tones|palette)|dark (?:colors|tones|palette)|contrasting colors)\b/i;
+const CANONICAL_OUTFIT_TAG_RE = /\b(?:dress|skirt|shirt|blouse|uniform|bikini|swimsuit|lingerie|underwear|undergarments|panties|bra|jacket|coat|hoodie|sweater|cardigan|vest|pants|jeans|shorts|apron|kimono|yukata|robe|gown|suit|pajamas|pantyhose|stockings|thighhighs|socks|shoes|boots|heels|sandals|sneakers|gloves|scarf|hat|cap|clothes|clothing|outfit|wear|wearing|dressed|undressed|nude|naked|topless|bottomless|corset|maid|leotard|bodysuit|choker|ribbon|bow|cape|cloak|armor|tunic|sarong|tank top|crop top|sleeveless|collar|bare shoulders|bare chest|bare skin|navel|cleavage|pantyshot|upskirt|thong|garter|slippers|loafers|barefoot)\b/i;
+const CANONICAL_ENV_TAG_RE = /\b(?:bedroom|bed|kitchen|bathroom|cafe|cafeteria|restaurant|bar|office|cubicle|classroom|school|campus|library|store|shop|mall|street|alley|alleyway|sidewalk|pavement|downtown|city|town|park|beach|ocean|sea|lake|river|pool|onsen|bathhouse|gym|dojo|train|station|platform|bus|car|taxi|subway|metro|tram|ferry|forest|woods|mountain|garden|rooftop|balcony|window|doorway|hallway|corridor|stairs|attic|basement|hospital|clinic|church|shrine|temple|castle|tavern|inn|dungeon|field|farm|dock|harbor|bridge|tunnel|cave|desert|island|indoors|outdoors|inside|outside|marketplace|market|plaza|courtyard|boardwalk|pier|crosswalk|intersection|arcade|nightclub|club|pub|diner|storefront|hot spring|meadow|couch|sofa|table|chair|desk|counter|bench|wall|floor|door|patio|camp|campsite|grass|tent|campfire)\b/i;
+const CANONICAL_POSE_ACTION_RE = /\b(?:selfie|looking at viewer|looking away|looking back|looking up|looking down|sitting|standing|kneeling|crouching|lying|laying|walking|running|leaning|posing|smile|smiling|smirk|frown|pout|pouty|pouting|blush|blushing|wink|winking|laughing|crying|peace sign|victory sign|waving|arms up|head tilt|chin up|salute|shushing|holding|hugging|stretching|yawning|sleeping|dancing|jumping|open mouth|closed eyes|half-closed eyes|parted lips|eye contact|contrapposto|crossed legs|knees together|hands on hips|hand on hip|hand in hair|hands clasped|arms crossed|arms behind head|hand on own cheek|hand up to mouth|finger to lips|one hand on chest|hand reaching out|arms relaxed|resting chin|shoulder shrug|adjusting clothes|arched back|straddling|doggystyle|missionary|cowgirl|ahegao|spread legs|presenting|nipples?|anus|cameltoe|futanari|erection|erect penis|cum(?:shot|drip)?|pussy juice|pussy|penis|sex|areolae?|clitoris|testicles|bare breasts?)\b/i;
+const COMPACT_DEPTH_RULE = 'Decompose tags into orthogonal scene facets — outfit: garments, fabric/fit, accessories; pose: posture, hand/arm placement, camera angle & framing, gaze/expression; environment: venue, props, directional light & atmosphere.';
+
+export function categorizeDynamicTag(t) {
+    const tag = String(t || '').trim().toLowerCase();
+    if (!tag) return 'other';
+    if (CAMERA_FRAMING_RE.test(tag)) return 'pose';
+    if (LIGHTING_ATMOSPHERE_RE.test(tag)) return 'lighting';
+    if (CANONICAL_OUTFIT_TAG_RE.test(tag)) return 'outfit';
+    if (CANONICAL_ENV_TAG_RE.test(tag)) return 'env';
+    if (CANONICAL_POSE_ACTION_RE.test(tag)) return 'pose';
+    return 'other';
+}
+
+export function spliceAnatomyIntoPose(list, injected) {
+    const src = (Array.isArray(list) ? list : String(list || '').split(','))
+        .map((t) => String(t || '').trim()).filter(Boolean);
+    const inj = (Array.isArray(injected) ? injected : String(injected || '').split(','))
+        .map((t) => String(t || '').trim()).filter(Boolean);
+    if (src.length === 0 || inj.length === 0) return src;
+    const injSet = new Set(inj.map((t) => t.toLowerCase()));
+    const stripped = src.filter((t) => !injSet.has(t.toLowerCase()));
+    const present = new Set(stripped.map((t) => t.toLowerCase()));
+    const toSeat = inj.filter((t) => !present.has(t.toLowerCase()));
+    if (toSeat.length === 0) return stripped;
+    let lastPose = -1;
+    let lastOutfit = -1;
+    let firstEnvOrLight = -1;
+    stripped.forEach((t, i) => {
+        const cat = categorizeDynamicTag(t);
+        if (cat === 'pose') lastPose = i;
+        else if (cat === 'outfit') lastOutfit = i;
+        else if (firstEnvOrLight < 0 && (cat === 'env' || cat === 'lighting')) firstEnvOrLight = i;
+    });
+    const at = lastPose >= 0 ? lastPose + 1 : (lastOutfit >= 0 ? lastOutfit + 1 : (firstEnvOrLight >= 0 ? firstEnvOrLight : 0));
+    return [...stripped.slice(0, at), ...toSeat, ...stripped.slice(at)];
+}
+
+export function orderDynamicPromptTags(tags) {
+    const list = (Array.isArray(tags) ? tags : String(tags || '').split(','))
+        .map((t) => String(t || '').trim()).filter(Boolean);
+    if (list.length <= 1) return list;
+    const outfit = [];
+    const pose = [];
+    const other = [];
+    const env = [];
+    const lighting = [];
+    const seen = new Set();
+    for (const tag of list) {
+        const lower = tag.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        const cat = categorizeDynamicTag(lower);
+        if (cat === 'outfit') outfit.push(tag);
+        else if (cat === 'pose') pose.push(tag);
+        else if (cat === 'env') env.push(tag);
+        else if (cat === 'lighting') lighting.push(tag);
+        else other.push(tag);
+    }
+    return [...outfit, ...pose, ...other, ...env, ...lighting];
+}
+
+export function applyOrderPreservingShield(dynamicTags, protectedTags = [], budget = 12) {
+    const list = Array.isArray(dynamicTags) ? dynamicTags : [];
+    const cap = Math.max(0, Math.floor(Number(budget) || 0));
+    if (list.length <= cap) return list;
+    const protSet = new Set((Array.isArray(protectedTags) ? protectedTags : []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean));
+    if (protSet.size === 0) return list.slice(0, cap);
+    const protCount = list.filter((t) => protSet.has(String(t || '').trim().toLowerCase())).length;
+    let remainingUnprotected = Math.max(0, cap - protCount);
+    const out = [];
+    for (const t of list) {
+        if (protSet.has(String(t || '').trim().toLowerCase())) out.push(t);
+        else if (remainingUnprotected > 0) { out.push(t); remainingUnprotected -= 1; }
+    }
+    return out;
+}
 const SUBJECT_HINT_RE = /\b(1girl|1boy|solo|girl|boy|woman|man|lady|catgirl|fox|cat|wolf|elf|demon|angel|kemonomimi|neko|kitsune|hair|eyes|skin|chest|breasts|bust|petite|slender|curvy|tall|short|ears|tail|horns|wings|fang|fangs|collar|freckles|glasses|ponytail|twintails|braid|bangs|ahoge)\b/i;
 const QUALITY_STYLE_HINT_RE = /\b(masterpiece|best quality|highres|high quality|anime|anime style|illustration|digital painting|photorealistic|cinematic|detailed|4k|8k|cel shaded|watercolor|ultra-detailed)\b/i;
 const ENV_PRIORITY_HINT_RE = /\b(street|alley|room|bedroom|classroom|cafe|shrine|forest|beach|rooftop|city|park|garden|library|office|kitchen|bathroom|balcony|hallway|indoors|outdoors|background|courtyard|temple|couch|desk|den|sofa|bed|window|camp|campsite)\b/i;
@@ -1104,7 +1185,7 @@ export function buildOobPhotoTagsPrompt({
         '',
         style === PROMPTING_STYLES.FLUX || style === PROMPTING_STYLES.HYBRID_PERCHANCE
             ? `Write 2-3 cohesive natural-language sentences describing pose, expression, exact state of dress/undress, setting, lighting, and camera framing.${undress.isNude && level >= 2 ? ' Character is COMPLETELY NUDE — explicitly describe full nudity with NO clothing.' : ''} No meta text.`
-            : `Return ONLY comma-separated Danbooru-style tags (state of dress/undress, expression, action/pose, setting, lighting, framing).${undress.isNude && level >= 2 ? ' MUST include "nude" and NO clothing tags.' : ''} No sentences, no quotes, no meta text.`,
+            : `Return ONLY comma-separated Danbooru-style tags (state of dress/undress, expression, action/pose, setting, lighting, framing). ${COMPACT_DEPTH_RULE}${undress.isNude && level >= 2 ? ' MUST include "nude" and NO clothing tags.' : ''} No sentences, no quotes, no meta text.`,
     ].filter(Boolean);
     return baseLines.join('\n');
 }
@@ -1118,7 +1199,7 @@ export function assembleImagePrompt({
     recentText = '',
     explicitMode = 0,
     dynamicExplicit = true,
-    enableExplicitAnatomy = true,
+    enableExplicitAnatomy = undefined,
     imageSettings = {},
     modelId = '',
     strictCensor = false,
@@ -1186,6 +1267,9 @@ export function assembleImagePrompt({
         }
     }
 
+    const anatomyEnabled = enableExplicitAnatomy !== undefined
+        ? Boolean(enableExplicitAnatomy)
+        : (imageSettings?.enableExplicitAnatomy !== false);
     const anatomyMod = modulateExplicitAnatomyTags(
         [...effectiveWearingList, ...sceneTagList],
         character,
@@ -1193,7 +1277,7 @@ export function assembleImagePrompt({
             explicitMode: effectiveExp,
             dynamicExplicit: effectiveDyn,
             strictImageCensor: censorActive,
-            enableExplicitAnatomy,
+            enableExplicitAnatomy: anatomyEnabled,
             contextText: recentText,
         },
     );
@@ -1202,7 +1286,7 @@ export function assembleImagePrompt({
     const coreTags = dropPrefixDupes(
         coreAppearance.split(',').map((s) => s.trim()).filter(Boolean),
     ).slice(0, Math.max(LEGACY_CORE_FLOOR, budgets.core));
-    const bodyBase = dropPrefixDupes(
+    const bodyRaw = dropPrefixDupes(
         scrubTags(
             [
                 ...(undress.isNude && effectiveExp >= 2 ? [] : effectiveWearingList),
@@ -1212,8 +1296,13 @@ export function assembleImagePrompt({
             banned,
             { strictCensor: censorActive },
         ),
-    ).slice(0, Math.max(budgets.dynamic, budgets.outfit + budgets.pose + budgets.env + budgets.deep));
-    const bodyTags = [...new Set([...bodyBase, ...shieldedAnatomy])];
+    );
+    const interwoven = orderDynamicPromptTags(spliceAnatomyIntoPose(bodyRaw, shieldedAnatomy));
+    const bodyTags = applyOrderPreservingShield(
+        interwoven,
+        shieldedAnatomy,
+        Math.max(budgets.dynamic, budgets.outfit + budgets.pose + budgets.env + budgets.deep),
+    );
     const danbooruPrompt = [...prefixParts, ...coreTags, ...bodyTags].join(', ');
 
     // Prudishness guard for natural-language prose (FLUX / Hybrid)
@@ -1243,19 +1332,23 @@ export function assembleImagePrompt({
     }
 
     if (style === PROMPTING_STYLES.HYBRID_PERCHANCE) {
-        const anchorTags = dropPrefixDupes(
+        const anchorBase = dropPrefixDupes(
             scrubTags(
                 [
                     ...prefixParts,
                     ...coreAppearance.split(','),
-                    ...(undress.isNude && effectiveExp >= 2 ? ['nude'] : effectiveWearingList),
-                    ...shieldedAnatomy,
-                    location,
+                    ...orderDynamicPromptTags(
+                        spliceAnatomyIntoPose(
+                            [...(undress.isNude && effectiveExp >= 2 ? ['nude'] : effectiveWearingList), location].filter(Boolean),
+                            shieldedAnatomy,
+                        ),
+                    ),
                 ],
                 banned,
                 { strictCensor: censorActive },
             ),
-        ).join(', ');
+        );
+        const anchorTags = anchorBase.join(', ');
         const prose = safeProse || buildDeterministicFluxPrompt(danbooruPrompt);
         return {
             style,

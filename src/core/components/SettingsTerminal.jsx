@@ -1871,6 +1871,12 @@ export default function SettingsTerminal({
                                         ))}
                                     </div>
                                     <ToggleRow label="Dynamic Intensity Scaling" checked={settings.dynamicExplicit !== false} onChange={(v) => setPatch({ dynamicExplicit: v, imageSettings: { ...(settings.imageSettings || {}), dynamicExplicit: v } })} />
+                                    <ToggleRow
+                                        label="Explicit Anatomy Tags"
+                                        desc="Contextually weave explicit anatomy tags (e.g. nipples, pussy) into nude/explicit Danbooru prompts."
+                                        checked={settings.enableExplicitAnatomy !== false}
+                                        onChange={(v) => setPatch({ enableExplicitAnatomy: v, imageSettings: { ...(settings.imageSettings || {}), enableExplicitAnatomy: v } })}
+                                    />
                                     <ToggleRow label="Strict Image Censor" checked={Boolean(settings.strictImageCensor)} onChange={(v) => setPatch({ strictImageCensor: v })} />
                                 </div>
                             </>

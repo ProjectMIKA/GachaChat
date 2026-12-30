@@ -95,6 +95,7 @@ export const BUILT_IN_PRESETS = Object.freeze({
             },
             explicitMode: 0,
             dynamicExplicit: true,
+            enableExplicitAnatomy: true,
             strictImageCensor: false,
             enableMeowEngine: true,
             chatContextLimit: 50,
@@ -303,6 +304,7 @@ export function createDefaultSettings(overrides = {}) {
         sessionCompactorEnabled: true,
         explicitMode: 0,
         dynamicExplicit: true,
+        enableExplicitAnatomy: true,
         strictImageCensor: false,
         imageSettings: {
             enabled: true,
@@ -312,6 +314,7 @@ export function createDefaultSettings(overrides = {}) {
             proactiveSelfies: false,
             explicitMode: 0,
             dynamicExplicit: true,
+            enableExplicitAnatomy: true,
             selectedModel: 'auto',
             autoTuneEnginePrefs: true,
             promptingStylePrefs: {},
@@ -407,6 +410,9 @@ export function mergeSettings(current, patch) {
         ? {
             ...base.imageSettings,
             ...patch.imageSettings,
+            enableExplicitAnatomy: patch.imageSettings.enableExplicitAnatomy !== undefined
+                ? Boolean(patch.imageSettings.enableExplicitAnatomy)
+                : (base.imageSettings.enableExplicitAnatomy !== false),
             promptingStylePrefs: patch.imageSettings.promptingStylePrefs
                 ? { ...(base.imageSettings.promptingStylePrefs || {}), ...patch.imageSettings.promptingStylePrefs }
                 : (base.imageSettings.promptingStylePrefs || {}),
@@ -434,5 +440,8 @@ export function mergeSettings(current, patch) {
         customPresets: patch.customPresets
             ? { ...base.customPresets, ...patch.customPresets }
             : base.customPresets,
+        enableExplicitAnatomy: patch.enableExplicitAnatomy !== undefined
+            ? Boolean(patch.enableExplicitAnatomy)
+            : (base.enableExplicitAnatomy !== false),
     });
 }
