@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.5.0';
+export const GACHACHAT_VERSION = '1.5.1';
 export const GC_TUTORIAL_VERSION = 2;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.5.1',
+        date: '2026-12-30',
+        icon: '🧭',
+        color: '#00E5FF',
+        title: 'CLEAN_HEADER_&_AUTO_SAVED_HUBS',
+        body: "Decluttered > INBOX_CTRL by pulling the `?` icon — Getting Started and Changelog now live cleanly inside Settings (both header buttons and the new > GETTING_STARTED_&_CHANGELOG card in IMAGE & SYSTEM). Plus hub connections now AUTO-SAVE every time you link (preserving custom names across reconnects) with inline RENAME and Delete right in > SAVED_HUB_CONNECTIONS. > MIKA // the tail has spoken. ✨",
+    },
     {
         version: '1.5.0',
         date: '2026-12-30',

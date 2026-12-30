@@ -76,6 +76,7 @@ import {
     pushSoulBundleMqtt,
 } from '../core/engines/soulSyncV2.js';
 import {
+    classifyRouteType,
     parseSmartPairingUri,
     upsertBridgeConnection,
 } from '../core/engines/bridgeConnector.js';
@@ -1464,6 +1465,20 @@ export function createLaylaHost() {
             lastSilentLogAt = now;
             logBridge(`${silent ? 'Auto-connecting' : 'Connecting'} to ${bs.host.trim()}:${Number(bs.port) || 8794}...`);
         }
+        const autoSaveConnectedBridge = (hostNameOverride = '') => {
+            const cleanHost = String(bs.host || '').trim();
+            if (!cleanHost) return;
+            const cleanPort = Number(bs.port) || 8794;
+            const nextConns = upsertBridgeConnection(state.settings.bridgeConnections || [], {
+                name: String(hostNameOverride || cleanHost).trim(),
+                pairingCode,
+                routes: [{ type: classifyRouteType(cleanHost), host: cleanHost, port: cleanPort }],
+                lastConnectedAt: Date.now(),
+                preserveExistingName: true,
+            });
+            state.settings = { ...state.settings, bridgeConnections: nextConns };
+            persistSettingsNow();
+        };
         try {
             const ws = new WebSocket(url);
             let wasOpen = false;
@@ -1474,6 +1489,7 @@ export function createLaylaHost() {
                 clearReconnectTimer();
                 sendBridgeHello();
                 state.bridgeStatus = { ...state.bridgeStatus, connected: true };
+                autoSaveConnectedBridge();
                 logBridge('Authenticated handshake sent to VS Code Den.');
                 if ((state.laylaImageModels || []).length === 0 || (state.laylaEngines || []).length === 0) {
                     (async () => {
@@ -1521,6 +1537,7 @@ export function createLaylaHost() {
                 if (msg.type === BRIDGE_MSG.HOST_HELLO) {
                     peerAutoSync = msg.autoSync !== false;
                     state.bridgeStatus = { ...state.bridgeStatus, peerAutoSync };
+                    autoSaveConnectedBridge(msg.hostName || '');
                     logBridge(`Linked with ${msg.hostName || 'VS Code Den'}`);
                     if (state.settings.bridgeSettings?.autoSync !== false && peerAutoSync) {
                         triggerFullSync({ replyExpected: true, manual: false }).catch(() => {});

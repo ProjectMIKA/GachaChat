@@ -36,7 +36,6 @@ export default function InboxView({
     onOpenGroupCreator,
     onOpenLaylaRoster,
     onOpenLightbox,
-    onOpenGuide,
     onToast,
 }) {
     const [tab, setTab] = useState('characters');
@@ -158,11 +157,6 @@ export default function InboxView({
                         {host.capabilities?.hasTheaterPanel && (
                             <button type="button" className="gc-hud-pill" onClick={() => host.openTheater?.()} title="Open Full Theater">
                                 <TheaterIcon size={12} />
-                            </button>
-                        )}
-                        {onOpenGuide && (
-                            <button type="button" className="gc-hud-pill" onClick={onOpenGuide} title="Getting Started & Changelog">
-                                ?
                             </button>
                         )}
                         <button type="button" className="gc-hud-pill" onClick={onOpenSettings} title="Settings">

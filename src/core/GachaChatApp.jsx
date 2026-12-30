@@ -334,7 +334,6 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                             onOpenGroupCreator={() => setShowGroupCreator(true)}
                             onOpenLaylaRoster={() => setShowLaylaRoster(true)}
                             onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
-                            onOpenGuide={() => setGuideModal('guide')}
                             onToast={showToast}
                         />
                     </div>

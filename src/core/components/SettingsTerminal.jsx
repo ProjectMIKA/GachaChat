@@ -50,6 +50,7 @@ import {
     classifyRouteType,
     parseSmartPairingUri,
     removeBridgeConnection,
+    renameBridgeConnection,
     reorderBridgeRoute,
     upsertBridgeConnection,
 } from '../engines/bridgeConnector.js';
@@ -107,6 +108,8 @@ export default function SettingsTerminal({
     const [portDraft, setPortDraft] = useState(String(bridgeStatus?.port || settings.bridgeSettings?.port || 8794));
     const [newConnHost, setNewConnHost] = useState('');
     const [newConnName, setNewConnName] = useState('');
+    const [renamingConnId, setRenamingConnId] = useState('');
+    const [renameConnDraft, setRenameConnDraft] = useState('');
     const [showOffloadLanes, setShowOffloadLanes] = useState(false);
     const [channelDraft, setChannelDraft] = useState(String(settings.imageSettings?.perchanceChannel || ''));
     const [showPerchanceGuide, setShowPerchanceGuide] = useState(false);
@@ -2070,6 +2073,24 @@ export default function SettingsTerminal({
                                 </div>
                             </>
                         )}
+                        {onOpenGuide && (
+                            <>
+                                <div className="gc-settings-section-title">&gt; GETTING_STARTED_&_CHANGELOG</div>
+                                <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                    <div className="gc-mono" style={{ fontSize: 10, color: 'var(--gc-text-dim)' }}>
+                                        Replay M.I.K.A. Proxy&apos;s onboarding walkthrough or read the latest patch notes.
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => onOpenGuide('guide')}>
+                                            OPEN GETTING STARTED
+                                        </button>
+                                        <button type="button" className="gc-btn gc-btn-secondary" style={{ flex: 1 }} onClick={() => onOpenGuide('changelog')}>
+                                            VIEW CHANGELOG
+                                        </button>
+                                    </div>
+                                </div>
+                            </>
+                        )}
                     </>
                 )}
 
@@ -2335,6 +2356,9 @@ export default function SettingsTerminal({
                                 <>
                                     <div className="gc-settings-section-title">&gt; SAVED_HUB_CONNECTIONS ({savedConns.length})</div>
                                     <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
+                                            Connections auto-save whenever you link — rename or delete anytime.
+                                        </div>
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 5 }}>
                                             <input className="gc-input" placeholder="Name (e.g. PC RTX)" value={newConnName} onChange={(e) => setNewConnName(e.target.value)} />
                                             <input className="gc-input" placeholder="IP / wss://host" value={newConnHost} onChange={(e) => setNewConnHost(e.target.value)} />
@@ -2361,33 +2385,85 @@ export default function SettingsTerminal({
                                         </div>
                                         {savedConns.map((conn) => (
                                             <div key={conn.id} style={{ padding: 7, borderRadius: 6, border: '1px solid rgba(var(--gc-primary-rgb),0.22)', background: 'rgba(0,0,0,0.28)', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                                                    <span className="gc-mono" style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--gc-primary)' }}>{conn.name}</span>
-                                                    <div style={{ display: 'flex', gap: 4 }}>
-                                                        <button
-                                                            type="button"
-                                                            className="gc-btn gc-btn-secondary"
-                                                            style={{ fontSize: 8.5, padding: '2px 6px' }}
-                                                            onClick={() => {
-                                                                const rt = conn.routes?.[0];
-                                                                if (rt) {
-                                                                    setBridge({ host: rt.host, port: rt.port || 8794, pairingCode: conn.pairingCode || settings.bridgeSettings?.pairingCode || '' });
-                                                                    setTimeout(() => host.bridgeAction?.('connect'), 80);
+                                                {renamingConnId === conn.id ? (
+                                                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                                                        <input
+                                                            className="gc-input"
+                                                            style={{ flex: 1, fontSize: 10, padding: '3px 6px' }}
+                                                            value={renameConnDraft}
+                                                            onChange={(e) => setRenameConnDraft(e.target.value)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter' && renameConnDraft.trim()) {
+                                                                    setPatch({ bridgeConnections: renameBridgeConnection(savedConns, conn.id, renameConnDraft) });
+                                                                    setRenamingConnId('');
+                                                                } else if (e.key === 'Escape') {
+                                                                    setRenamingConnId('');
                                                                 }
                                                             }}
+                                                            placeholder="Connection name"
+                                                            autoFocus
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn"
+                                                            style={{ fontSize: 8.5, padding: '2px 6px' }}
+                                                            onClick={() => {
+                                                                if (!renameConnDraft.trim()) return;
+                                                                setPatch({ bridgeConnections: renameBridgeConnection(savedConns, conn.id, renameConnDraft) });
+                                                                setRenamingConnId('');
+                                                            }}
                                                         >
-                                                            USE
+                                                            SAVE
                                                         </button>
                                                         <button
                                                             type="button"
-                                                            className="gc-btn gc-btn-danger"
+                                                            className="gc-btn gc-btn-ghost"
                                                             style={{ fontSize: 8.5, padding: '2px 6px' }}
-                                                            onClick={() => setPatch({ bridgeConnections: removeBridgeConnection(savedConns, conn.id) })}
+                                                            onClick={() => setRenamingConnId('')}
                                                         >
-                                                            <TrashIcon size={10} />
+                                                            CANCEL
                                                         </button>
                                                     </div>
-                                                </div>
+                                                ) : (
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                                        <span className="gc-mono" style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--gc-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{conn.name}</span>
+                                                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                                                            <button
+                                                                type="button"
+                                                                className="gc-btn gc-btn-secondary"
+                                                                style={{ fontSize: 8.5, padding: '2px 6px' }}
+                                                                onClick={() => {
+                                                                    const rt = conn.routes?.[0];
+                                                                    if (rt) {
+                                                                        setBridge({ host: rt.host, port: rt.port || 8794, pairingCode: conn.pairingCode || settings.bridgeSettings?.pairingCode || '' });
+                                                                        setTimeout(() => host.bridgeAction?.('connect'), 80);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                USE
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="gc-btn gc-btn-ghost"
+                                                                style={{ fontSize: 8.5, padding: '2px 6px' }}
+                                                                onClick={() => {
+                                                                    setRenamingConnId(conn.id);
+                                                                    setRenameConnDraft(conn.name || '');
+                                                                }}
+                                                            >
+                                                                RENAME
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="gc-btn gc-btn-danger"
+                                                                style={{ fontSize: 8.5, padding: '2px 6px' }}
+                                                                onClick={() => setPatch({ bridgeConnections: removeBridgeConnection(savedConns, conn.id) })}
+                                                            >
+                                                                <TrashIcon size={10} />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                )}
                                                 {(conn.routes || []).map((r, rIdx) => (
                                                     <div key={r.id} className="gc-mono" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, fontSize: 9, color: 'var(--gc-text-dim)' }}>
                                                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>[{r.type.toUpperCase()}] {r.host}:{r.port}</span>

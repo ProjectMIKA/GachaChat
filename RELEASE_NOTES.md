@@ -1,3 +1,16 @@
+# 🧭 GachaChat v1.5.1 // Clean Header & Auto-Saved Hubs
+
+Small sharp polish pass — zero clutter in `> INBOX_CTRL`, zero lost hub connections.
+
+## What's New
+- **Cleaner Inbox Header:** Removed the `?` button from `> INBOX_CTRL`. Getting Started & Changelog now live in **Settings** (`GUIDE` / `LOG` in the top bar + the new `> GETTING_STARTED_&_CHANGELOG` card in `IMAGE & SYSTEM`).
+- **Auto-Save Hub Connections:** Every successful bridge handshake automatically saves/updates the connection inside `> SAVED_HUB_CONNECTIONS` (deduped by host:port or pairing code while preserving any custom name you gave it).
+- **Inline Rename & Delete:** Rename any saved hub right in place (`RENAME` → `SAVE` / `CANCEL`) or delete it cleanly.
+
+> MIKA // the tail has spoken. ✨
+
+---
+
 # 💎 GachaChat v1.5.0 // The Four-App Sync Lock
 
 Ohhh, the clean deck just got dangerously slick. No swipe grind, no sparks, no gacha — just pure obsidian-glass BFF sanctuary wired cleanly to the rest of ProjectMIKA.
