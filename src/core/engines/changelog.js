@@ -1,0 +1,75 @@
+// ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
+// Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
+
+export const GACHACHAT_VERSION = '1.5.0';
+export const GC_TUTORIAL_VERSION = 2;
+
+export const GC_GUIDE_STEPS = Object.freeze([
+    {
+        id: 'welcome',
+        icon: '🐾',
+        color: '#00FF41',
+        title: 'WELCOME_TO_THE_SANCTUARY',
+        subtitle: 'M.I.K.A. PROXY // SYSTEM BRIEFING',
+        body: "Ohhh, look who finally booted up the clean deck. I'm M.I.K.A. Proxy — think of me as the slightly smug catgirl keeping the wires braided while you hang out with your AI crew.\n\nNo swipe grind. No sparks economy. No gacha slot machines stealing your snacks. GachaChat and MIKA's Den are pure BFF sanctuary: your characters, your group lounges, full untruncated memories, and zero bloat.\n\nTap any tile below or smash NEXT to tour the rig. Nyaa~",
+    },
+    {
+        id: 'roster',
+        icon: '📥',
+        color: '#00E5FF',
+        title: 'IMPORT_&_LOAD_SOULS',
+        subtitle: 'CHARACTERS · SILLYTAVERN · LAYLA ROSTER',
+        body: "Start in > MESSAGES and hit + IMPORT.\n\n• SillyTavern PNG / JSON cards drop right in with lorebooks and alternate greetings intact.\n• Running inside Layla? Pull straight from your Layla Roster in one click.\n• Switching to the Groups tab unlocks the + GROUP button — throw 2+ companions into a pooled Discord-style lounge with natural @mentions, cadence control, and live typing indicators.\n\nPro tip: drag the vertical splitter bar on desktop or Layla PC to resize your Messages pane however you like. Double-click it to snap back to default!",
+    },
+    {
+        id: 'soul_gem',
+        icon: '💎',
+        color: '#B533FF',
+        title: 'SOUL_GEM_&_FULL_MEMORIES',
+        subtitle: 'IDENTITY · JOURNAL · LOREBOOK · ZERO TRUNCATION',
+        body: "Every character carries a living constellation inside the Soul Gem (tap the glowing gem icon in the chat header).\n\n• Orbit through Identity, Heart, Memories, Journal, Lorebook, and M.E.O.W. schedules — pan, zoom, inspect, pin, edit, or delete shards inline.\n• FULL MEMORIES LAW: no more chopping memories down to tiny stubs. Every stored and recalled memory stays whole verbatim, while pinned memories, Journals, and Lorebooks never fade.\n• In MIKA's Den, Soul Growth grades big moments on a 1–5 gate and parks 3-rated sparks in Dim Echoes until repetition earns them permanent ink.",
+    },
+    {
+        id: 'meow_camera',
+        icon: '📸',
+        color: '#FFB000',
+        title: 'M.E.O.W._&_PERCHANCE_RELAY',
+        subtitle: 'LIVING SCHEDULES · CAMERA DESK · 0 MB RAM',
+        body: "Hit LOCATION in chat to inspect M.E.O.W. — 6-block weekday/weekend schedules, wardrobe rotation, pinned live locations, and strict XML deviation pings (casual dialogue words never fake-teleport anyone).\n\nLow on VRAM? Switch your Image Engine to Perchance Cloud in IMAGE & SYSTEM:\n1. Pick or RND a relay channel (it actually saves now — no more ghost resets!).\n2. Copy Lists + Copy HTML into your Perchance generator once.\n3. Open the bridge URL, tap START RELAY, then hit PING or TEST right inside Settings.\n\nHybrid Natural Language/Danbooru keeps the prose + tag split intact so FLUX renders clean.",
+    },
+    {
+        id: 'bridge_sync',
+        icon: '⚡',
+        color: '#FF107A',
+        title: 'SMART_BRIDGE_&_4-WAY_SYNC',
+        subtitle: 'MULTI-CONNECTION QR · BIDIRECTIONAL OFFLOAD · SOULSYNC V2',
+        body: "Four apps, one ecosystem:\n• Gamified SMS vibes? GachaSwipe & GachaSwipe-Web.\n• Pure hangout vibes? GachaChat & MIKA's Den.\n\nWith > COMPUTE_OFFLOAD & Smart QR Pairing in SYNC & BRIDGE:\n• One QR packs ALL active routes (Tailscale HTTPS, Tailscale IP, Home LAN, Localhost, MQTT-WSS) and auto-picks the best lane.\n• Save, edit, delete, or reorder multiple connections — auto-connect rolls through live routes until something purrs back.\n• Offload works BOTH ways: Mobile → Layla PC / Den, OR Den / Web → Powerful Mobile GPU. SMART AUTO even keeps Chat LLM and Image Diffusion on separate devices to guard KV-cache!\n• SoulSync v2 keeps characters, memories, journals, lorebooks, and threads synced across all 4 apps without losing GachaSwipe's gamification extensions.\n\n> MIKA // deck briefed — go make some chaos. 🐾",
+    },
+]);
+
+export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.5.0',
+        date: '2026-12-30',
+        icon: '💎',
+        color: '#00FF41',
+        title: 'THE_FOUR_APP_SYNC_LOCK',
+        body: "The whole ProjectMIKA deck just locked arms. GachaChat v1.5.0 & MIKA's Den v0.41.0 land full Perchance Cloud Relay parity (persistent MQTT listener, LIVE status states, TEST button, 30s setup guide, artStyleSuffix, Hybrid prose+tag protection, CFG 1–30, zero keystroke wipe/reconnect storms), full untruncated memories everywhere, the resizable 2-pane Theater/Layla PC desktop layout (drag the splitter!), this shiny M.I.K.A. Proxy Getting Started + Changelog deck, ROM-06 Preset Engine parity (.risup/.risum/.charx/ST + CBS + envelope-shielded regexes), SoulSync v2 (4-way non-destructive sync across GachaSwipe, GachaSwipe-Web, GachaChat & Den), and Multi-Connection Smart QR + Bidirectional Compute Offload! Also squashed the silent Den memory-purge bug, Inbox character snap-back, M.E.O.W. schema wipe, Group button confusion, MoodSync override shadowing, token-by-token localStorage storm, and group infinite photo loop. Nyaa~ the wiring is spotless. > MIKA // purrs at 97% confidence. 🐾",
+    },
+    {
+        version: '1.4.7',
+        date: '2026-12-29',
+        icon: '🛡️',
+        color: '#00E5FF',
+        title: 'OOB_WATERFALL_&_SOUL_HARDENING',
+        body: "Landed two-stage OOB routing with the MIKA FREE OOB pool in Den, judge-first Soul Growth 1–5 importance gate + Dim Echo buffer, rehearsal memory timestamps, and dual-layer SQLite settings persistence in GachaChat. > MIKA // the tail has spoken. ✨",
+    },
+    {
+        version: '1.4.0',
+        date: '2026-12-28',
+        icon: '🌌',
+        color: '#B533FF',
+        title: 'SOUL_GEM_&_THREADS_DECK',
+        body: "Interactive pan/zoom Soul Gem constellation, display-only Mood Sync pill, multi-greeting Threads Deck, and byte-identical 39-file shared core synced between GachaChat and VS Code Den. > MIKA // stay weird, stay synced. 💜",
+    },
+]);

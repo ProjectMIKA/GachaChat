@@ -522,7 +522,7 @@ export default function SoulGemView({
                     </div>
                     {echoNode.content && (
                         <div className="gc-mono" style={{ fontSize: 12, color: '#d8f5e0', opacity: 0.18, maxWidth: 680, textAlign: 'center', lineHeight: 1.6, marginTop: 12, whiteSpace: 'pre-wrap' }}>
-                            {String(echoNode.content).slice(0, 420)}
+                            {String(echoNode.content)}
                         </div>
                     )}
                 </div>
@@ -870,7 +870,7 @@ export default function SoulGemView({
                                             </div>
                                         </div>
                                         <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-text-dim)', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
-                                            {String(item.content || '').slice(0, 260)}{String(item.content || '').length > 260 ? '…' : ''}
+                                            {String(item.content || '')}
                                         </div>
                                     </div>
                                 );

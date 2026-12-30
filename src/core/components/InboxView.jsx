@@ -36,6 +36,8 @@ export default function InboxView({
     onOpenGroupCreator,
     onOpenLaylaRoster,
     onOpenLightbox,
+    onOpenGuide,
+    onToast,
 }) {
     const [tab, setTab] = useState('characters');
     const [filterFav, setFilterFav] = useState(false);
@@ -75,8 +77,21 @@ export default function InboxView({
                 }
             }
         }
+        for (const g of groups) {
+            for (const m of Array.isArray(g.messages) ? g.messages : []) {
+                if (m.imageDataUrl) {
+                    out.push({
+                        id: m.id,
+                        url: m.imageDataUrl,
+                        charName: m.speakerName || g.name || 'Group',
+                        prompt: m.generatedImagePrompt || '',
+                        ts: m.timestamp || 0,
+                    });
+                }
+            }
+        }
         return out.sort((a, b) => b.ts - a.ts);
-    }, [threads, characters]);
+    }, [threads, groups, characters]);
 
     const favCount = useMemo(
         () => characters.filter((c) => c.favorite).length + groups.filter((g) => g.favorite).length,
@@ -123,12 +138,31 @@ export default function InboxView({
                         <button type="button" className="gc-hud-pill" onClick={() => setShowAddMenu((v) => !v)} title="Import or create character">
                             <PlusIcon size={11} /> IMPORT
                         </button>
-                        <button type="button" className="gc-hud-pill" onClick={onOpenGroupCreator} title="Create group chat" disabled={characters.length < 2}>
-                            <GroupIcon size={12} />
-                        </button>
+                        {tab === 'groups' && (
+                            <button
+                                type="button"
+                                className="gc-hud-pill"
+                                onClick={() => {
+                                    if (characters.length < 2) {
+                                        onToast?.('Import a 2nd character first to start a group chat.');
+                                        return;
+                                    }
+                                    onOpenGroupCreator?.();
+                                }}
+                                title={characters.length < 2 ? 'Need 2+ characters to create a group' : 'Create group chat'}
+                                style={characters.length < 2 ? { opacity: 0.45 } : undefined}
+                            >
+                                <GroupIcon size={11} /> GROUP
+                            </button>
+                        )}
                         {host.capabilities?.hasTheaterPanel && (
                             <button type="button" className="gc-hud-pill" onClick={() => host.openTheater?.()} title="Open Full Theater">
                                 <TheaterIcon size={12} />
+                            </button>
+                        )}
+                        {onOpenGuide && (
+                            <button type="button" className="gc-hud-pill" onClick={onOpenGuide} title="Getting Started & Changelog">
+                                ?
                             </button>
                         )}
                         <button type="button" className="gc-hud-pill" onClick={onOpenSettings} title="Settings">

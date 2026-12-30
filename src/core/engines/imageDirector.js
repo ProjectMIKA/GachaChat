@@ -48,7 +48,7 @@ export const DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS = [
     '- Return ONLY JSON: {"prompt": "..."}',
 ].join('\n');
 
-export const PHOTO_CONSENT_MODES = Object.freeze(['ask', 'auto', 'manual']);
+export const PHOTO_CONSENT_MODES = Object.freeze(['ask', 'auto', 'manual', 'off']);
 
 export const SYSTEM_SCRUBBER_TAGS = Object.freeze(['phone', 'smartphone', '1girl', '1boy']);
 
@@ -826,8 +826,11 @@ export function extractPhotoEnvelope(rawText = '') {
 }
 
 export function decideSendsPhoto({ userText = '', envelopeWantsPhoto = false, selfieAutonomy = true, proactiveSelfies = false } = {}) {
-    if (envelopeWantsPhoto) return { send: true, reason: 'character_envelope' };
     if (isPhotoRequestMessage(userText)) return { send: true, reason: 'user_request' };
+    if (envelopeWantsPhoto) {
+        if (!selfieAutonomy) return { send: false, reason: 'autonomy_disabled' };
+        return { send: true, reason: 'character_envelope' };
+    }
     if (selfieAutonomy && proactiveSelfies && Math.random() < 0.08) {
         return { send: true, reason: 'proactive' };
     }
@@ -1314,9 +1317,20 @@ export function assembleImagePrompt({
     );
     const danbooruPrompt = [...prefixParts, ...coreTags, ...bodyTags].join(', ');
 
-    // Prudishness guard for natural-language prose (FLUX / Hybrid)
-    const cleanRawProse = String(sceneTags || '').trim();
-    const looksLikeProse = cleanRawProse.split(/\s+/).length >= 8 && /[.!?]/.test(cleanRawProse);
+    // Prudishness guard for natural-language prose (FLUX / Hybrid / Custom)
+    let cleanRawProse = String(sceneTags || '').trim();
+    if (cleanRawProse.startsWith('{') && /"prompt"\s*:/i.test(cleanRawProse)) {
+        try {
+            const parsed = JSON.parse(cleanRawProse);
+            if (typeof parsed?.prompt === 'string' && parsed.prompt.trim()) {
+                cleanRawProse = parsed.prompt.trim();
+            }
+        } catch {
+            const m = /"prompt"\s*:\s*"([\s\S]*?)"\s*[,}]/i.exec(cleanRawProse);
+            if (m && m[1]) cleanRawProse = m[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim();
+        }
+    }
+    const looksLikeProse = cleanRawProse.split(/\s+/).length >= 6 && /[.!?]/.test(cleanRawProse);
     let safeProse = looksLikeProse ? cleanRawProse : '';
     if (safeProse && effectiveExp >= 2 && !censorActive) {
         if (undress.isNude) {
@@ -1329,8 +1343,8 @@ export function assembleImagePrompt({
         }
     }
 
-    if (style === PROMPTING_STYLES.FLUX) {
-        const prose = safeProse || buildDeterministicFluxPrompt(danbooruPrompt);
+    if (style === PROMPTING_STYLES.FLUX || style === PROMPTING_STYLES.CUSTOM) {
+        const prose = safeProse || (style === PROMPTING_STYLES.CUSTOM && cleanRawProse ? cleanRawProse : buildDeterministicFluxPrompt(danbooruPrompt));
         return {
             style,
             prompt: prose.replace(/\s+/g, ' ').trim(),

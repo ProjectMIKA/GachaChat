@@ -1,7 +1,9 @@
 // ✨ GACHACHAT ROOT APP — Shared byte-identically between Layla GachaChat & VS Code Den ✨
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createDefaultSettings, mergeSettings } from './engines/cartridges.js';
 import { resolveThemeVars } from './engines/themes.js';
+import { detectRuntimePlatform } from './engines/platformDetect.js';
+import { GACHACHAT_VERSION, GC_TUTORIAL_VERSION } from './engines/changelog.js';
 import { normalizeCapabilities } from './hostContract.js';
 import BootSequence from './components/BootSequence.jsx';
 import BridgeStandbyDeck from './components/BridgeStandbyDeck.jsx';
@@ -17,6 +19,7 @@ import GroupCreatorModal from './components/GroupCreatorModal.jsx';
 import LaylaRosterModal from './components/LaylaRosterModal.jsx';
 import OobTraceModal from './components/OobTraceModal.jsx';
 import ArchiveModal from './components/ArchiveModal.jsx';
+import GuideModal from './components/GuideModal.jsx';
 import TerminalToast from './components/TerminalToast.jsx';
 import { CloseIcon } from './components/Icons.jsx';
 
@@ -63,11 +66,25 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
     const [showGroupCreator, setShowGroupCreator] = useState(false);
     const [showLaylaRoster, setShowLaylaRoster] = useState(false);
     const [showArchive, setShowArchive] = useState(false);
+    const [guideModal, setGuideModal] = useState(null); // null | 'guide' | 'changelog'
     const [oobTrace, setOobTrace] = useState(null);
     const [lightbox, setLightbox] = useState(null);
     const [popup, setPopup] = useState(null);
     const [localToast, setLocalToast] = useState('');
     const [isWide, setIsWide] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 880);
+    const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+    const [paneWidthDraft, setPaneWidthDraft] = useState(null);
+    const guideAutoCheckedRef = useRef(false);
+
+    const runtimePlatform = useMemo(() => detectRuntimePlatform({
+        isVsCode: host?.platform === 'vscode-den',
+        isLaylaWebView: Boolean(caps.hasLaylaRuntime && typeof window !== 'undefined' && window.ReactNativeWebView),
+    }), [host?.platform, caps.hasLaylaRuntime]);
+
+    const inboxPaneWidth = Math.max(
+        220,
+        Math.min(540, Number(paneWidthDraft ?? state.settings.inboxPaneWidth) || 340),
+    );
 
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
@@ -75,6 +92,47 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         window.addEventListener('resize', onResize);
         return () => window.removeEventListener('resize', onResize);
     }, []);
+
+    // Auto-show M.I.K.A. Proxy Getting Started on first boot, or What's New after version bump
+    useEffect(() => {
+        if (!state.loaded || !bootDone || guideAutoCheckedRef.current) return;
+        guideAutoCheckedRef.current = true;
+        if (!state.settings.hasSeenTutorial) {
+            setGuideModal('guide');
+        } else if ((Number(state.settings.seenTutorialVersion) || 0) < GC_TUTORIAL_VERSION) {
+            setGuideModal('changelog');
+        }
+    }, [state.loaded, bootDone, state.settings.hasSeenTutorial, state.settings.seenTutorialVersion]);
+
+    // Drag-to-resize splitter for 2-pane desktop/theater Inbox pane
+    useEffect(() => {
+        if (!isDraggingSplit || typeof window === 'undefined') return undefined;
+        const onMove = (e) => {
+            const clientX = e.touches ? e.touches[0]?.clientX : e.clientX;
+            if (typeof clientX !== 'number') return;
+            const next = Math.max(220, Math.min(540, Math.round(clientX)));
+            setPaneWidthDraft(next);
+        };
+        const onUp = () => {
+            setIsDraggingSplit(false);
+            setPaneWidthDraft((cur) => {
+                if (typeof cur === 'number') {
+                    host.updateSettings?.({ inboxPaneWidth: cur });
+                }
+                return null;
+            });
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        window.addEventListener('touchmove', onMove);
+        window.addEventListener('touchend', onUp);
+        return () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            window.removeEventListener('touchmove', onMove);
+            window.removeEventListener('touchend', onUp);
+        };
+    }, [isDraggingSplit, host]);
 
     useEffect(() => {
         if (!host) return undefined;
@@ -135,7 +193,11 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         ? (Array.isArray(activeGroup.messages) ? activeGroup.messages : [])
         : (Array.isArray(activeThread?.messages) ? activeThread.messages : []);
 
-    const useSplit = isWide && state.settings.theaterSplitView !== false && screen !== 'settings' && screen !== 'soul' && screen !== 'bridge';
+    const layoutPref = state.settings.layoutPreference || 'auto';
+    const wantsSplit = layoutPref === 'split'
+        ? true
+        : (layoutPref === 'compact' ? false : (isWide || runtimePlatform.isLaylaPc) && state.settings.theaterSplitView !== false);
+    const useSplit = wantsSplit && screen !== 'settings' && screen !== 'soul' && screen !== 'bridge';
 
     const handleSelectChat = (id, isGroup) => {
         if (isGroup) {
@@ -230,8 +292,10 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     cloudStatus={state.cloudStatus}
                     groupTelemetry={state.groupTelemetry}
                     host={host}
+                    runtimePlatform={runtimePlatform}
                     onBack={() => setScreen(activeCharacter || activeGroup ? 'chat' : 'inbox')}
                     onOpenBridgeDeck={caps.hasBridgeClient ? () => setScreen('bridge') : null}
+                    onOpenGuide={(tab) => setGuideModal(tab || 'guide')}
                     onToast={showToast}
                 />
             )}
@@ -251,21 +315,46 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
             )}
 
             {(screen === 'inbox' || useSplit) && screen !== 'settings' && screen !== 'soul' && screen !== 'bridge' && (
-                <InboxView
-                    characters={state.characters}
-                    groups={state.groups}
-                    threads={state.threads}
-                    activeId={activeGroup ? activeGroup.id : activeCharacter?.id}
-                    activeIsGroup={Boolean(activeGroup)}
-                    settings={state.settings}
-                    host={host}
-                    onSelectChat={handleSelectChat}
-                    onOpenSettings={() => setScreen('settings')}
-                    onOpenProfile={(c) => setProfileChar(c)}
-                    onOpenGroupCreator={() => setShowGroupCreator(true)}
-                    onOpenLaylaRoster={() => setShowLaylaRoster(true)}
-                    onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
-                />
+                <>
+                    <div
+                        className="gc-pane-inbox"
+                        style={useSplit ? { width: inboxPaneWidth, flexShrink: 0 } : undefined}
+                    >
+                        <InboxView
+                            characters={state.characters}
+                            groups={state.groups}
+                            threads={state.threads}
+                            activeId={activeGroup ? activeGroup.id : activeCharacter?.id}
+                            activeIsGroup={Boolean(activeGroup)}
+                            settings={state.settings}
+                            host={host}
+                            onSelectChat={handleSelectChat}
+                            onOpenSettings={() => setScreen('settings')}
+                            onOpenProfile={(c) => setProfileChar(c)}
+                            onOpenGroupCreator={() => setShowGroupCreator(true)}
+                            onOpenLaylaRoster={() => setShowLaylaRoster(true)}
+                            onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
+                            onOpenGuide={() => setGuideModal('guide')}
+                            onToast={showToast}
+                        />
+                    </div>
+                    {useSplit && (
+                        <div
+                            className={`gc-pane-splitter ${isDraggingSplit ? 'dragging' : ''}`}
+                            role="separator"
+                            aria-orientation="vertical"
+                            aria-label="Resize messages pane"
+                            title="Drag to resize Messages pane (double-click to reset)"
+                            onMouseDown={(e) => { e.preventDefault(); setIsDraggingSplit(true); }}
+                            onTouchStart={() => setIsDraggingSplit(true)}
+                            onDoubleClick={() => {
+                                setPaneWidthDraft(null);
+                                host.updateSettings?.({ inboxPaneWidth: 340 });
+                                showToast('Messages pane reset to 340px');
+                            }}
+                        />
+                    )}
+                </>
             )}
 
             {(screen === 'chat' || useSplit) && screen !== 'settings' && screen !== 'soul' && screen !== 'bridge' && (
@@ -347,7 +436,16 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
             {showGroupCreator && (
                 <GroupCreatorModal
                     characters={state.characters}
-                    onCreate={(payload) => host.createGroup?.(payload)}
+                    onCreate={(payload) => {
+                        const created = host.createGroup?.(payload);
+                        Promise.resolve(created).then((grp) => {
+                            if (grp?.id) {
+                                setActiveGroupId(grp.id);
+                                host.selectGroup?.(grp.id);
+                                setScreen('chat');
+                            }
+                        }).catch(() => {});
+                    }}
                     onClose={() => setShowGroupCreator(false)}
                 />
             )}
@@ -391,13 +489,33 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
 
             {lightbox && (
                 <div className="gc-modal-backdrop" onClick={() => setLightbox(null)}>
-                    <div style={{ position: 'relative', maxWidth: '92vw', maxHeight: '90vh' }} onClick={(e) => e.stopPropagation()}>
-                        <img src={lightbox.url} alt="Expanded" style={{ maxWidth: '92vw', maxHeight: '84vh', borderRadius: 12, border: '2px solid var(--gc-primary)', display: 'block' }} />
+                    <div style={{ position: 'relative', maxWidth: '92vw', maxHeight: '90vh', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
+                        <img src={lightbox.url} alt="Expanded" style={{ maxWidth: '92vw', maxHeight: lightbox.prompt ? '76vh' : '84vh', borderRadius: 12, border: '2px solid var(--gc-primary)', display: 'block' }} />
+                        {lightbox.prompt && (
+                            <div className="gc-mono" style={{ maxWidth: '90vw', maxHeight: '12vh', overflowY: 'auto', fontSize: 10, padding: '6px 10px', borderRadius: 8, background: 'rgba(5,8,6,0.9)', border: '1px solid rgba(var(--gc-primary-rgb),0.3)', color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
+                                {lightbox.prompt}
+                            </div>
+                        )}
                         <button type="button" className="gc-circle-btn close" style={{ position: 'absolute', top: 10, right: 10 }} onClick={() => setLightbox(null)}>
                             <CloseIcon size={14} />
                         </button>
                     </div>
                 </div>
+            )}
+
+            {guideModal && (
+                <GuideModal
+                    initialTab={guideModal}
+                    appTitle={host?.platform === 'vscode-den' ? "MIKA'S DEN" : (runtimePlatform.isLaylaPc ? 'GACHACHAT PC' : 'GACHACHAT')}
+                    version={host?.platform === 'vscode-den' ? '0.41.0' : GACHACHAT_VERSION}
+                    onClose={() => {
+                        setGuideModal(null);
+                        host.updateSettings?.({
+                            hasSeenTutorial: true,
+                            seenTutorialVersion: GC_TUTORIAL_VERSION,
+                        });
+                    }}
+                />
             )}
 
             <TerminalToast message={localToast || state.toast} />

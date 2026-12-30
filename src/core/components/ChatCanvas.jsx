@@ -158,9 +158,11 @@ export default function ChatCanvas({
     const showSoulGem = Boolean(slotted.soul_os !== false);
 
     const activeMoodLabel = useMemo(() => {
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-            if (messages[i]?.mood) return messages[i].mood;
-        }
+        const lastMoodMsg = [...messages].reverse().find((m) => m?.mood);
+        const overrideTs = Number(character?.moodUpdatedAt) || 0;
+        const msgTs = Number(lastMoodMsg?.timestamp) || 0;
+        if (character?.mood && overrideTs > msgTs) return character.mood;
+        if (lastMoodMsg?.mood) return lastMoodMsg.mood;
         return character?.mood || 'CALM';
     }, [messages, character]);
     const moodMeta = getMoodMeta(activeMoodLabel);

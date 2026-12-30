@@ -454,8 +454,8 @@ export function deduplicateMemories(memories = []) {
     const kept = [];
     let removed = 0;
     for (const m of Array.isArray(memories) ? memories : []) {
-        const key = String(m?.text || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 140);
-        if (!key) continue;
+        const key = String(m?.fact || m?.text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!key) { kept.push(m); continue; }
         if (seen.has(key)) {
             removed += 1;
             continue;

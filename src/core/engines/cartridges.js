@@ -363,6 +363,29 @@ export function createDefaultSettings(overrides = {}) {
         oobPaidFallbackEnabled: true,
         oobPaidFallbackModel: '',
 
+        // UI & Onboarding (M.I.K.A. Proxy Guide + Changelog + Resizable 2-Pane)
+        inboxPaneWidth: 340,
+        layoutPreference: 'auto', // 'auto' | 'split' | 'compact'
+        hasSeenTutorial: false,
+        seenTutorialVersion: 0,
+        dismissedUpdateVersion: '',
+
+        // Multi-Connection Smart Bridge & Bidirectional Compute Offload
+        bridgeConnections: [],
+        computeOffload: {
+            mode: 'smart', // 'local' | 'smart' | 'offload' | 'cloud'
+            preferredPeerId: '',
+            lanes: {
+                llm: 'auto',
+                oob: 'auto',
+                image: 'auto',
+                tts: 'auto',
+            },
+        },
+
+        // Presets (ROM-06)
+        activePresetRecordId: '',
+
         // Sync & Bridge
         bridgeSettings: {
             enabled: false,

@@ -40,7 +40,25 @@ export default function MeowDiagnosticModal({ character, meowCompiling = false, 
     };
 
     const handleSaveRoutine = async () => {
-        await host.meowUpdateRoutine?.(character.id, draftRoutine);
+        const occ = String(draftRoutine.occupation || draftRoutine.occupational_status || '').trim();
+        const synced = {
+            ...draftRoutine,
+            occupation: occ,
+            occupational_status: occ,
+            outfits: {
+                work: draftRoutine.outfits?.work || draftRoutine.wardrobe?.work || '',
+                casual: draftRoutine.outfits?.casual || draftRoutine.wardrobe?.tops || '',
+                sleep: draftRoutine.outfits?.sleep || draftRoutine.wardrobe?.sleepwear || '',
+            },
+            wardrobe: {
+                ...(draftRoutine.wardrobe || {}),
+                tops: draftRoutine.wardrobe?.tops || draftRoutine.outfits?.casual || '',
+                work: draftRoutine.outfits?.work || draftRoutine.wardrobe?.work || '',
+                sleepwear: draftRoutine.outfits?.sleep || draftRoutine.wardrobe?.sleepwear || '',
+            },
+            compiledAt: Date.now(),
+        };
+        await host.meowUpdateRoutine?.(character.id, synced);
         setTab('diagnostic');
     };
 
@@ -262,13 +280,50 @@ export default function MeowDiagnosticModal({ character, meowCompiling = false, 
                                             </div>
                                             <input
                                                 className="gc-input"
+                                                placeholder="Activity..."
                                                 value={draftRoutine[dayEdit]?.[p] || ''}
                                                 onChange={(e) => setDraftRoutine((r) => ({
                                                     ...r,
                                                     [dayEdit]: { ...r[dayEdit], [p]: e.target.value },
                                                 }))}
                                             />
+                                            <input
+                                                className="gc-input"
+                                                style={{ marginTop: 3, fontSize: 10, opacity: 0.85 }}
+                                                placeholder="Canonical place (optional, e.g. Cafe, Bedroom)..."
+                                                value={draftRoutine.places?.[dayEdit]?.[p] || ''}
+                                                onChange={(e) => setDraftRoutine((r) => ({
+                                                    ...r,
+                                                    places: {
+                                                        ...(r.places || {}),
+                                                        [dayEdit]: { ...(r.places?.[dayEdit] || {}), [p]: e.target.value },
+                                                    },
+                                                }))}
+                                            />
                                         </div>
+                                    ))}
+                                </div>
+                                <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-meow)', margin: '12px 0 6px' }}>
+                                    &gt; OUTFITS (WORK / CASUAL / SLEEP)
+                                </div>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                    {['work', 'casual', 'sleep'].map((slot) => (
+                                        <input
+                                            key={slot}
+                                            className="gc-input"
+                                            placeholder={`${slot.toUpperCase()} outfit tags...`}
+                                            value={draftRoutine.outfits?.[slot] || ''}
+                                            onChange={(e) => setDraftRoutine((r) => ({
+                                                ...r,
+                                                outfits: { ...(r.outfits || {}), [slot]: e.target.value },
+                                                wardrobe: {
+                                                    ...(r.wardrobe || {}),
+                                                    ...(slot === 'work' ? { work: e.target.value } : {}),
+                                                    ...(slot === 'casual' ? { tops: e.target.value } : {}),
+                                                    ...(slot === 'sleep' ? { sleepwear: e.target.value } : {}),
+                                                },
+                                            }))}
+                                        />
                                     ))}
                                 </div>
                                 <button type="button" className="gc-btn" style={{ width: '100%', marginTop: 12 }} onClick={handleSaveRoutine}>

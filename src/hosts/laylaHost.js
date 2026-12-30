@@ -33,6 +33,7 @@ import {
 } from '../core/engines/groupChatEngine.js';
 import {
     buildFirstPersonMemoryPrompt,
+    formatTimeGapCue,
     parseFirstPersonMemoryResponse,
     resolveAnchoredStartIndex,
 } from '../core/engines/compactorEngine.js';
@@ -68,6 +69,17 @@ import {
 } from '../core/engines/bridgeProtocol.js';
 import { normalizeSoulSyncCode } from '../core/engines/cloudSoulSync.js';
 import {
+    buildCanonicalSoulCharacterRecord,
+    buildSoulSyncBundleV2,
+    mergeCanonicalSoulCharacter,
+    pullSoulBundleMqtt,
+    pushSoulBundleMqtt,
+} from '../core/engines/soulSyncV2.js';
+import {
+    parseSmartPairingUri,
+    upsertBridgeConnection,
+} from '../core/engines/bridgeConnector.js';
+import {
     PERCHANCE_HTML_TEMPLATE,
     PERCHANCE_LISTS_TEMPLATE,
     PERCHANCE_MODEL_ID,
@@ -78,7 +90,6 @@ import {
     normalizePerchanceConfig,
     pingPerchanceBridge,
     resolvePerchancePageUrl,
-    startRelayListener,
     stopRelayListener,
     subscribePerchanceBridgeStatus,
 } from '../core/engines/perchanceRelay.js';
@@ -295,6 +306,7 @@ export function createLaylaHost() {
     const groupLastSpoolAt = new Map();
     const groupPausedById = new Map();
     const groupControllers = new Map();
+    const groupLastPhotoUserMsgId = new Map();
     let activeViewingGroupId = '';
     let groupTicker = null;
 
@@ -410,6 +422,20 @@ export function createLaylaHost() {
         }, delay);
     };
 
+    const ramReliefMs = 3 * 60 * 1000;
+    let ramReliefTimer = null;
+    const scheduleRamReliefCheck = () => {
+        if (ramReliefTimer) clearTimeout(ramReliefTimer);
+        if (!state.settings.ramReliefEnabled || !sdk?.utils?.unloadModel) return;
+        ramReliefTimer = setTimeout(() => {
+            ramReliefTimer = null;
+            if (!state.settings.ramReliefEnabled || mainTurnActive || state.isStreaming) return;
+            if (groupSpooling.size > 0) return;
+            try { sdk?.utils?.unloadModel?.(); } catch { /* ignore */ }
+        }, ramReliefMs);
+        ramReliefTimer.unref?.();
+    };
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         const onFlush = () => {
             saveSettingsLocal(state.settings);
@@ -427,8 +453,11 @@ export function createLaylaHost() {
         window.addEventListener('online', tryImmediateReconnect);
         if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'hidden') onFlush();
-                else if (document.visibilityState === 'visible') tryImmediateReconnect();
+                if (document.visibilityState === 'hidden') { onFlush(); scheduleRamReliefCheck(); }
+                else if (document.visibilityState === 'visible') {
+                    if (ramReliefTimer) { clearTimeout(ramReliefTimer); ramReliefTimer = null; }
+                    tryImmediateReconnect();
+                }
             });
         }
     }
@@ -582,6 +611,8 @@ export function createLaylaHost() {
         return { ok: false, text: '', raw: lastRaw, error: lastError, latencyMs: Date.now() - startedOverall, attempts };
     };
 
+    let perchanceManualStop = false;
+
     const getPerchanceCfg = () => {
         const img = state.settings.imageSettings || {};
         return normalizePerchanceConfig({
@@ -597,6 +628,17 @@ export function createLaylaHost() {
         });
     };
 
+    // Hydrate auto-generated Perchance channel into settings so the UI never displays a blank channel.
+    if (!state.settings.imageSettings?.perchanceChannel) {
+        const hydratedCfg = getPerchanceCfg();
+        if (hydratedCfg.relayChannel) {
+            state.settings = mergeSettings(state.settings, {
+                imageSettings: { ...(state.settings.imageSettings || {}), perchanceChannel: hydratedCfg.relayChannel },
+            });
+            saveSettingsLocal(state.settings);
+        }
+    }
+
     const syncPerchanceBridge = () => {
         const img = state.settings.imageSettings || {};
         const selectedModel = img.selectedModel || 'auto';
@@ -606,7 +648,7 @@ export function createLaylaHost() {
             configurePerchanceBridge({
                 config: cfg,
                 selectedImageModel: isPerchance ? PERCHANCE_MODEL_ID : selectedModel,
-                relayAuthorized: isPerchance,
+                relayAuthorized: isPerchance && !perchanceManualStop,
             });
             state.perchanceStatus = getPerchanceBridgeStatus();
         } catch {
@@ -624,12 +666,26 @@ export function createLaylaHost() {
         } catch { /* ignore */ }
     }
 
-    const generateImage = async (prompt, _negativePrompt = '', opts = {}) => {
+    const generateImage = async (prompt, negativePrompt = '', opts = {}) => {
         const img = state.settings.imageSettings || {};
         const selectedModel = opts.modelId || img.selectedModel || 'auto';
         const isPerchance = selectedModel === PERCHANCE_MODEL_ID || img.backend === 'perchance';
         if (isPerchance) {
-            syncPerchanceBridge();
+            perchanceManualStop = false;
+            const prevNeg = img.negativePrompt || '';
+            const mergedNeg = negativePrompt && negativePrompt !== prevNeg
+                ? [negativePrompt, prevNeg].filter(Boolean).join(', ')
+                : prevNeg;
+            try {
+                configurePerchanceBridge({
+                    config: normalizePerchanceConfig({
+                        ...getPerchanceCfg(),
+                        negativePrompt: mergedNeg,
+                    }),
+                    selectedImageModel: PERCHANCE_MODEL_ID,
+                    relayAuthorized: true,
+                });
+            } catch { /* ignore */ }
             const res = await generateImageViaPerchance(prompt, opts.onProgress || (() => {}), {
                 signal: opts.signal,
             });
@@ -1818,13 +1874,21 @@ export function createLaylaHost() {
                             ...(Array.isArray(item.injectedMemories) && item.injectedMemories.length ? { injectedMemories: item.injectedMemories } : {}),
                             timestamp: now,
                         };
-                        const lastUser = [...grp.messages].reverse().find((m) => m.role === 'user')?.content || '';
+                        if (item.location && speaker && speaker.liveLocation?.source !== 'pinned') {
+                            speaker.liveLocation = { place: String(item.location).trim().slice(0, 64), source: 'xml', timestamp: now };
+                        }
+                        const lastUserMsg = [...grp.messages].reverse().find((m) => m.role === 'user');
+                        const lastUserId = lastUserMsg?.id || '';
+                        const lastUser = (lastUserId && groupLastPhotoUserMsgId.get(grp.id) !== lastUserId) ? (lastUserMsg?.content || '') : '';
                         const wantsImg = consentMode !== 'off' && consentMode !== 'manual' && speaker && decideSendsPhoto({
                             userText: lastUser,
                             envelopeWantsPhoto: Boolean(item.wantsPhoto),
                             selfieAutonomy: state.settings.imageSettings?.selfieAutonomy !== false,
                             proactiveSelfies: false,
                         }).send;
+                        if (lastUserId && wantsImg) {
+                            groupLastPhotoUserMsgId.set(grp.id, lastUserId);
+                        }
                         if (wantsImg) {
                             msg.photoStatus = consentMode === 'ask' ? 'pending' : 'generating';
                             msg.photoHint = item.hint || '';
@@ -2217,23 +2281,37 @@ export function createLaylaHost() {
                 addToast(`${label}: ${String(txt).slice(0, 60)}`);
             };
             if (action === 'connect') {
+                perchanceManualStop = false;
                 syncPerchanceBridge();
-                startRelayListener(cfg.relayChannel, { force: true });
                 addToast(`Relay connecting on [${cfg.relayChannel}]...`);
             } else if (action === 'disconnect') {
+                perchanceManualStop = true;
                 stopRelayListener();
+                syncPerchanceBridge();
                 addToast('Perchance relay disconnected.');
             } else if (action === 'ping') {
+                perchanceManualStop = false;
                 syncPerchanceBridge();
                 const ok = await pingPerchanceBridge(4000);
                 addToast(ok ? 'Perchance relay ONLINE!' : 'No response — open bridge tab in browser.');
+            } else if (action === 'testSfw') {
+                perchanceManualStop = false;
+                syncPerchanceBridge();
+                addToast('Sending SFW test prompt to Perchance...');
+                try {
+                    const url = await generateImage('1girl, anime masterpiece, neon cyberpunk background, smiling', '', { modelId: PERCHANCE_MODEL_ID });
+                    addToast(url ? 'Perchance SFW test rendered!' : 'Perchance returned empty image.');
+                } catch (err) {
+                    addToast(`Perchance test failed: ${err.message}`);
+                }
             } else if (action === 'randomizeChannel') {
                 const fresh = generateRandomRelayChannel();
+                perchanceManualStop = false;
                 state.settings = mergeSettings(state.settings, {
                     imageSettings: { ...state.settings.imageSettings, perchanceChannel: fresh },
                 });
+                persistSettingsNow();
                 syncPerchanceBridge();
-                emit();
                 addToast(`New relay channel: ${fresh}`);
             } else if (action === 'copyUrl') {
                 const url = resolvePerchancePageUrl(cfg.slug, cfg.relayChannel);
@@ -2503,20 +2581,29 @@ export function createLaylaHost() {
             const focusedQuery = [prevMsg?.content ? String(prevMsg.content).slice(0, 400) : '', String(text || '').slice(0, 400)]
                 .filter(Boolean)
                 .join(' ');
-            const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 3)));
-            const memories = (state.settings.autoMemoryEnabled && recallBudget > 0)
-                ? recallMemories(state.memoriesByChar[char.id] || [], focusedQuery, Math.min(3, recallBudget), {
+            const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 6)));
+            const soulSlotted = state.settings.slottedCartridges?.soul_os !== false;
+            const memories = (soulSlotted && state.settings.autoMemoryEnabled && recallBudget > 0)
+                ? recallMemories(state.memoriesByChar[char.id] || [], focusedQuery, recallBudget, {
                     excludeTexts,
                     contextMemories: activeContextMemories,
                     activeContextText,
                     activeWindowStartTs,
                 })
                 : [];
-            const loreHits = state.settings.lorebookEnabled
-                ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-6).map((m) => m.content).join('\n'))
+            const journalEntries = Array.isArray(state.journalByChar[char.id]) ? state.journalByChar[char.id] : [];
+            const journalRecall = (soulSlotted && journalEntries.length > 0 && recallBudget > 0)
+                ? recallMemories(journalEntries.map((j) => ({ ...j, text: j.text || j.content || '' })), focusedQuery, Math.min(2, recallBudget), {
+                    activeContextText,
+                })
                 : [];
+            const loreScanDepth = Math.max(2, Math.min(20, Number(state.settings.lorebookScanDepth ?? 6)));
+            const loreHits = (soulSlotted && state.settings.lorebookEnabled)
+                ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-loreScanDepth).map((m) => m.content).join('\n'))
+                : [];
+            const scrubMeow = state.settings.meowWardrobeScrubber !== false;
             const meowTail = (state.settings.slottedCartridges?.meow && state.settings.enableMeowEngine)
-                ? buildMeowTailContext(char)
+                ? buildMeowTailContext(char, new Date(), Date.now(), { scrub: scrubMeow })
                 : '';
 
             let explicitDirective = '';
@@ -2540,44 +2627,56 @@ export function createLaylaHost() {
                 }
             }
 
+            const expandMacros = (raw) => String(raw || '')
+                .replace(/\{\{\s*user\s*\}\}/gi, state.settings.userName || 'Master')
+                .replace(/\{\{\s*char\s*\}\}/gi, char.name || 'Companion');
             const consentMode = state.settings.imageSettings?.consentMode || 'ask';
             const dirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
-                ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => String(s || '').trim()).filter(Boolean)
+                ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => expandMacros(s).trim()).filter(Boolean)
                 : [];
             const soulFiles = Array.isArray(state.soulFilesByChar[char.id]) ? state.soulFilesByChar[char.id] : [];
             const soulFilesBlock = soulFiles.length > 0
                 ? `[SOUL_FILES]\n${soulFiles.map((f) => `### ${f.name}\n${String(f.content || '').trim()}`).join('\n\n').slice(0, 2400)}`
                 : '';
+            const timeGapCue = (state.settings.timeGapEnabled !== false && prevMsg?.timestamp)
+                ? formatTimeGapCue(Date.now() - Number(prevMsg.timestamp))
+                : '';
             const systemPrompt = [
-                `You are ${char.name}.`,
-                char.description,
-                char.personality ? `Personality: ${char.personality}` : '',
-                char.scenario ? `Scenario: ${char.scenario}` : '',
+                char.system_prompt ? expandMacros(char.system_prompt) : `You are ${char.name}.`,
+                expandMacros(char.description),
+                char.personality ? `Personality: ${expandMacros(char.personality)}` : '',
+                char.scenario ? `Scenario: ${expandMacros(char.scenario)}` : '',
                 state.settings.userName ? `User: ${state.settings.userName}${state.settings.userBio ? ` — ${state.settings.userBio}` : ''}` : '',
                 buildNarrationDirective({ style: state.settings.chatStyleMode, person: state.settings.narrationPerson, charName: char.name }),
                 soulFilesBlock,
                 loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
                 memories.length ? `[RECALLED MEMORIES]\n${memories.map((m) => `- ${m.text}`).join('\n')}` : '',
+                journalRecall.length ? `[JOURNAL]\n${journalRecall.map((j) => `- ${j.text}`).join('\n')}` : '',
                 meowTail,
                 consentMode !== 'off' && consentMode !== 'manual' ? PHOTO_CONTRACT_OOB : '',
                 explicitDirective,
-                state.settings.systemPromptOverride || '',
+                expandMacros(state.settings.systemPromptOverride || ''),
                 ...dirOverrides,
-                state.settings.postHistoryInstructions || '',
             ].filter(Boolean).join('\n\n');
 
             const windowMsgs = thread.messages.slice(startIdx).map((m) => ({ role: m.role, content: m.content }));
-            const noteText = String(state.settings.authorsNote || '').trim();
+            const noteText = expandMacros(state.settings.authorsNote || '').trim();
             if (noteText) {
                 const depth = Math.max(0, Math.min(windowMsgs.length, Number(state.settings.authorsNoteDepth ?? 2)));
                 const insertAt = Math.max(0, windowMsgs.length - depth);
                 windowMsgs.splice(insertAt, 0, { role: 'system', content: `[AUTHOR'S NOTE]\n${noteText}` });
             }
+            const postHist = [
+                expandMacros(char.post_history_instructions || '').trim(),
+                expandMacros(state.settings.postHistoryInstructions || '').trim(),
+                timeGapCue,
+            ].filter(Boolean).join('\n\n');
 
             const llmMessages = [
                 { role: 'system', content: systemPrompt },
                 ...(thread.summary ? [{ role: 'system', content: `[EARLIER SUMMARY]\n${thread.summary}` }] : []),
                 ...windowMsgs,
+                ...(postHist ? [{ role: 'system', content: postHist }] : []),
             ];
 
             let rawReply = '';
@@ -2590,7 +2689,7 @@ export function createLaylaHost() {
                         const visible = proseFilter.push(tok);
                         if (visible) {
                             state.streamingText += visible;
-                            emit();
+                            notifyOnly();
                         }
                     },
                 });
@@ -2857,10 +2956,12 @@ export function createLaylaHost() {
             const parsed = parseArchivePayload(text);
             const char = parsed.character ? createBlankCharacter(parsed.character) : createBlankCharacter({ name: parsed.characterName });
             state.characters = [char, ...state.characters.filter((c) => c.id !== char.id)];
-            state.threads = [{ id: makeId('thr'), characterId: char.id, title: `${char.name} (Imported)`, messages: parsed.messages, anchoredStart: 0, summary: '', updatedAt: Date.now() }, ...state.threads];
+            const newThread = { id: makeId('thr'), characterId: char.id, title: `${char.name} (Imported)`, messages: parsed.messages, anchoredStart: 0, summary: '', updatedAt: Date.now() };
+            state.threads = [newThread, ...state.threads];
             if (parsed.memories.length) state.memoriesByChar[char.id] = parsed.memories;
             if (parsed.lorebook.length) state.lorebookByChar[char.id] = parsed.lorebook;
             state.activeCharacterId = char.id;
+            state.activeThreadId = newThread.id;
             emit();
             addToast(`Imported ${parsed.messages.length} archived messages.`);
         },
@@ -2892,7 +2993,8 @@ export function createLaylaHost() {
                         userName: persona.name,
                         userBio: persona.description || state.settings.userBio,
                     });
-                    emit();
+                    persistSettingsNow();
+                    notifyOnly();
                     addToast(`Synced persona: ${persona.name}`);
                 }
             } catch { /* ignore */ }
@@ -2927,8 +3029,110 @@ export function createLaylaHost() {
                 emit();
                 return;
             }
-            state.cloudStatus = { message: `Cloud ${action.toUpperCase()} ready (${code}) — configure Google Drive or MQTT relay.` };
-            emit();
+            try {
+                if (action === 'push') {
+                    state.cloudStatus = { message: `Encrypting & pushing SoulSync v2 (${code})...` };
+                    notifyOnly();
+                    const records = state.characters.map((c) => buildCanonicalSoulCharacterRecord({
+                        character: c,
+                        memories: state.memoriesByChar[c.id] || [],
+                        journal: state.journalByChar[c.id] || [],
+                        lorebook: state.lorebookByChar[c.id] || [],
+                        soulFiles: state.soulFilesByChar[c.id] || [],
+                        appOrigin: 'gachachat',
+                    }));
+                    const bundle = buildSoulSyncBundleV2({
+                        characters: records,
+                        deviceId,
+                        appOrigin: 'gachachat',
+                        includeThreads: false,
+                    });
+                    const res = await pushSoulBundleMqtt({ bundle, syncCode: code });
+                    const now = Date.now();
+                    state.settings = mergeSettings(state.settings, { cloudSync: { lastSyncAt: now } });
+                    persistSettingsNow();
+                    state.cloudStatus = { message: `Pushed ${records.length} soul(s) (${Math.round(res.bytes / 1024)} KB) via E2E MQTT-WSS!` };
+                    addToast(`SoulSync v2 pushed (${records.length} soul(s))`);
+                    emit();
+                } else if (action === 'pull') {
+                    state.cloudStatus = { message: `Pulling encrypted SoulSync v2 (${code})...` };
+                    notifyOnly();
+                    const res = await pullSoulBundleMqtt({ syncCode: code });
+                    if (!res?.bundle?.characters) {
+                        state.cloudStatus = { message: 'No retained soul bundle found for that code yet.' };
+                        emit();
+                        return;
+                    }
+                    let mergedCount = 0;
+                    const byId = new Map(state.characters.map((c) => [c.id, c]));
+                    for (const remoteRec of Object.values(res.bundle.characters)) {
+                        if (!remoteRec?.identity) continue;
+                        const existing = state.characters.find((c) => c.id === remoteRec.sourceId || c.id === remoteRec.canonicalId || c.name?.toLowerCase() === remoteRec.identity.name?.toLowerCase());
+                        const localRec = existing ? buildCanonicalSoulCharacterRecord({
+                            character: existing,
+                            memories: state.memoriesByChar[existing.id] || [],
+                            journal: state.journalByChar[existing.id] || [],
+                            lorebook: state.lorebookByChar[existing.id] || [],
+                            soulFiles: state.soulFilesByChar[existing.id] || [],
+                            appOrigin: 'gachachat',
+                        }) : null;
+                        const merged = mergeCanonicalSoulCharacter(localRec, remoteRec);
+                        const charId = existing?.id || remoteRec.sourceId || remoteRec.canonicalId;
+                        const nextChar = {
+                            ...(existing || {}),
+                            id: charId,
+                            name: merged.identity.name || existing?.name || 'Companion',
+                            subtitle: merged.identity.subtitle || existing?.subtitle || '',
+                            description: merged.identity.description || existing?.description || '',
+                            personality: merged.identity.personality || existing?.personality || '',
+                            scenario: merged.identity.scenario || existing?.scenario || '',
+                            first_mes: merged.identity.first_mes || existing?.first_mes || '',
+                            alternate_greetings: merged.identity.alternate_greetings || existing?.alternate_greetings || [],
+                            coreAppearance: merged.identity.coreAppearance || existing?.coreAppearance || '',
+                            defaultOutfits: merged.identity.defaultOutfits || existing?.defaultOutfits || [],
+                            meowRoutine: merged.identity.meowRoutine || existing?.meowRoutine || null,
+                            meowClosetOverride: merged.identity.meowClosetOverride || existing?.meowClosetOverride || '',
+                            liveLocation: merged.identity.liveLocation || existing?.liveLocation || null,
+                            avatarDataUrl: merged.identity.avatarDataUrl || existing?.avatarDataUrl || '',
+                            favorite: Boolean(merged.identity.favorite),
+                            mood: merged.identity.mood || existing?.mood || 'CALM',
+                            updatedAt: merged.updatedAt,
+                        };
+                        byId.set(charId, nextChar);
+                        state.memoriesByChar[charId] = merged.memories;
+                        state.journalByChar[charId] = merged.journal;
+                        state.lorebookByChar[charId] = merged.lorebook;
+                        if (merged.soulFiles?.length) state.soulFilesByChar[charId] = merged.soulFiles;
+                        mergedCount += 1;
+                    }
+                    state.characters = [...byId.values()];
+                    state.settings = mergeSettings(state.settings, { cloudSync: { lastSyncAt: Date.now() } });
+                    persistSettingsNow();
+                    state.cloudStatus = { message: `Merged ${mergedCount} soul(s) via E2E MQTT-WSS (zero overwrite)!` };
+                    addToast(`SoulSync v2 merged ${mergedCount} soul(s)!`);
+                    emit();
+                }
+            } catch (err) {
+                state.cloudStatus = { message: `Cloud sync error: ${err?.message || err}` };
+                emit();
+            }
+        },
+        upsertBridgeConn(rawOrObj) {
+            const parsed = typeof rawOrObj === 'string' ? parseSmartPairingUri(rawOrObj) : rawOrObj;
+            if (!parsed) return false;
+            const next = upsertBridgeConnection(state.settings.bridgeConnections || [], parsed);
+            state.settings = mergeSettings(state.settings, {
+                bridgeConnections: next,
+                bridgeSettings: {
+                    ...(state.settings.bridgeSettings || {}),
+                    host: parsed.host || parsed.routes?.[0]?.host || state.settings.bridgeSettings?.host || '',
+                    port: parsed.port || parsed.routes?.[0]?.port || state.settings.bridgeSettings?.port || 8794,
+                    pairingCode: parsed.pairingCode || state.settings.bridgeSettings?.pairingCode || '',
+                },
+            });
+            persistSettingsNow();
+            notifyOnly();
+            return true;
         },
     };
 

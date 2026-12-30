@@ -74,15 +74,29 @@ export function normalizeMeowRoutine(raw) {
     }
 
     const outfitsSrc = src.outfits && typeof src.outfits === 'object' ? src.outfits : {};
+    const wardrobeSrc = src.wardrobe && typeof src.wardrobe === 'object' ? src.wardrobe : {};
+    const occ = String(src.occupation || src.occupational_status || '').trim().slice(0, 420);
+    const workVal = String(outfitsSrc.work || wardrobeSrc.work || '').trim().slice(0, 400);
+    const casualVal = String(outfitsSrc.casual || wardrobeSrc.tops || '').trim().slice(0, 400);
+    const sleepVal = String(outfitsSrc.sleep || wardrobeSrc.sleepwear || '').trim().slice(0, 400);
     return {
-        occupation: String(src.occupation || src.occupational_status || '').trim().slice(0, 420),
+        occupation: occ,
+        occupational_status: occ,
         weekday,
         weekend,
         places,
         outfits: {
-            work: String(outfitsSrc.work || '').trim().slice(0, 280),
-            casual: String(outfitsSrc.casual || '').trim().slice(0, 280),
-            sleep: String(outfitsSrc.sleep || '').trim().slice(0, 280),
+            work: workVal,
+            casual: casualVal,
+            sleep: sleepVal,
+        },
+        wardrobe: {
+            tops: String(wardrobeSrc.tops || casualVal).trim().slice(0, 400),
+            bottoms: String(wardrobeSrc.bottoms || '').trim().slice(0, 400),
+            full_body: String(wardrobeSrc.full_body || 'NONE').trim().slice(0, 400),
+            work: workVal,
+            sleepwear: sleepVal,
+            undergarments: String(wardrobeSrc.undergarments || 'NONE').trim().slice(0, 400),
         },
         compiledAt: Number(src.compiledAt) || 0,
     };
@@ -161,7 +175,13 @@ export function getDynamicOutfit(character, date = new Date(), { scrub = true } 
     }
     const routine = character?.meowRoutine;
     const activity = resolveScheduleActivity(routine, date) || 'casual';
-    const slotOutfit = String(routine?.outfits?.[activity] || '').trim();
+    const w = routine?.wardrobe && typeof routine.wardrobe === 'object' ? routine.wardrobe : null;
+    const wJoined = activity === 'work'
+        ? w?.work
+        : (activity === 'sleep'
+            ? w?.sleepwear
+            : (w?.full_body && w.full_body !== 'NONE' ? w.full_body : [w?.tops, w?.bottoms].filter(Boolean).join(', ')));
+    const slotOutfit = String(routine?.outfits?.[activity] || wJoined || '').trim();
     const fallbackOutfits = Array.isArray(character?.defaultOutfits)
         ? character.defaultOutfits.filter(Boolean)
         : [];

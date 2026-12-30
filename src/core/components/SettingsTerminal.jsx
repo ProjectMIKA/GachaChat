@@ -45,6 +45,14 @@ import {
     buildPairingUri,
     classifyBridgeEndpoints,
 } from '../engines/bridgeProtocol.js';
+import {
+    buildSmartPairingUri,
+    classifyRouteType,
+    parseSmartPairingUri,
+    removeBridgeConnection,
+    reorderBridgeRoute,
+    upsertBridgeConnection,
+} from '../engines/bridgeConnector.js';
 import { BackIcon, BridgeBoltIcon, QrIcon, RefreshIcon, RomChipIcon, TrashIcon, UploadIcon } from './Icons.jsx';
 import CyberDropdown from './CyberDropdown.jsx';
 import QrCodeSvg from './QrCodeSvg.jsx';
@@ -77,8 +85,10 @@ export default function SettingsTerminal({
     cloudStatus = {},
     groupTelemetry = null,
     host,
+    runtimePlatform = null,
     onBack,
     onOpenBridgeDeck,
+    onOpenGuide,
     onToast,
 }) {
     const slotted = normalizeSlottedCartridges(settings.slottedCartridges);
@@ -95,8 +105,17 @@ export default function SettingsTerminal({
     const [showQrScanner, setShowQrScanner] = useState(false);
     const [qrRouteMode, setQrRouteMode] = useState('auto');
     const [portDraft, setPortDraft] = useState(String(bridgeStatus?.port || settings.bridgeSettings?.port || 8794));
+    const [newConnHost, setNewConnHost] = useState('');
+    const [newConnName, setNewConnName] = useState('');
+    const [showOffloadLanes, setShowOffloadLanes] = useState(false);
+    const [channelDraft, setChannelDraft] = useState(String(settings.imageSettings?.perchanceChannel || ''));
+    const [showPerchanceGuide, setShowPerchanceGuide] = useState(false);
     const [customGroupCtxInput, setCustomGroupCtxInput] = useState('');
     const presetFileRef = useRef(null);
+
+    React.useEffect(() => {
+        setChannelDraft(String(settings.imageSettings?.perchanceChannel || ''));
+    }, [settings.imageSettings?.perchanceChannel]);
 
     const copyToClipboard = async (text, label) => {
         try {
@@ -285,7 +304,22 @@ export default function SettingsTerminal({
         const snapshot = {
             slottedCartridges: { ...slotted },
             explicitMode: settings.explicitMode,
+            dynamicExplicit: settings.dynamicExplicit,
+            enableExplicitAnatomy: settings.enableExplicitAnatomy,
+            strictImageCensor: settings.strictImageCensor,
             enableMeowEngine: settings.enableMeowEngine,
+            meowGeofenceJudge: settings.meowGeofenceJudge,
+            meowWardrobeScrubber: settings.meowWardrobeScrubber,
+            autoMemoryEnabled: settings.autoMemoryEnabled,
+            memoryRecallBudget: settings.memoryRecallBudget,
+            lorebookEnabled: settings.lorebookEnabled,
+            oobMemoryEngine: settings.oobMemoryEngine,
+            oobPhotoTags: settings.oobPhotoTags,
+            oobSceneDirector: settings.oobSceneDirector,
+            sessionCompactorEnabled: settings.sessionCompactorEnabled,
+            chatStyleMode: settings.chatStyleMode,
+            groupChatStyleMode: settings.groupChatStyleMode,
+            narrationPerson: settings.narrationPerson,
             chatContextLimit: settings.chatContextLimit,
             groupChatContextLimit: settings.groupChatContextLimit,
             moodBadgeEnabled: settings.moodBadgeEnabled,
@@ -305,7 +339,9 @@ export default function SettingsTerminal({
             const text = await file.text();
             const parsed = parsePresetPayload(text, file.name);
             setPresetList((prev) => [parsed, ...prev]);
-            onToast?.(`Imported preset: ${parsed.name}`);
+            const existing = Array.isArray(settings.savedPresets) ? settings.savedPresets : [];
+            setPatch({ savedPresets: [parsed, ...existing], activePresetRecordId: parsed.id });
+            onToast?.(`Imported & activated preset: ${parsed.name}`);
         } catch (err) {
             onToast?.(`Preset error: ${err.message}`);
         }
@@ -318,9 +354,21 @@ export default function SettingsTerminal({
                 <div className="gc-mono" style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--gc-primary)', fontWeight: 800, fontSize: 14, letterSpacing: '0.1em' }}>
                     <RomChipIcon size={15} /> &gt; DIRECTOR_SETTINGS
                 </div>
-                <button type="button" className="gc-btn" onClick={onBack}>
-                    <BackIcon size={13} /> BACK
-                </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                    {onOpenGuide && (
+                        <>
+                            <button type="button" className="gc-btn gc-btn-ghost" onClick={() => onOpenGuide('guide')} title="Getting Started">
+                                GUIDE
+                            </button>
+                            <button type="button" className="gc-btn gc-btn-secondary" onClick={() => onOpenGuide('changelog')} title="What's New">
+                                LOG
+                            </button>
+                        </>
+                    )}
+                    <button type="button" className="gc-btn" onClick={onBack}>
+                        <BackIcon size={13} /> BACK
+                    </button>
+                </div>
             </div>
 
             <div className="gc-settings-tabs">
@@ -545,7 +593,24 @@ export default function SettingsTerminal({
                             <ToggleRow label="Cinematic Backdrop" checked={settings.cinematicChatBg !== false} onChange={(v) => setPatch({ cinematicChatBg: v })} />
                             <ToggleRow label="Quick Replies Bar" desc="Hidden by default — optional prompt pills above composer." checked={Boolean(settings.quickRepliesEnabled)} onChange={(v) => setPatch({ quickRepliesEnabled: v })} />
                             <ToggleRow label="Reasoning (THOUGHT) Chips" desc="Show collapsible reasoning pill under replies when emitted." checked={settings.showThoughtChips !== false} onChange={(v) => setPatch({ showThoughtChips: v })} />
-                            <ToggleRow label="Wide Split-Pane View" desc="Side-by-side Inbox + Chat on wide Theater/Desktop windows." checked={settings.theaterSplitView !== false} onChange={(v) => setPatch({ theaterSplitView: v })} />
+                            <ToggleRow label="Wide Split-Pane View" desc="Side-by-side Inbox + Chat on wide Theater/Desktop windows. Drag the splitter bar to resize." checked={settings.theaterSplitView !== false} onChange={(v) => setPatch({ theaterSplitView: v })} />
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5, marginTop: 6 }}>
+                                {[
+                                    { id: 'auto', label: `AUTO (${runtimePlatform?.isLaylaPc ? 'PC' : 'RESP'})` },
+                                    { id: 'split', label: '2-PANE' },
+                                    { id: 'compact', label: 'COMPACT' },
+                                ].map((lm) => (
+                                    <button
+                                        key={lm.id}
+                                        type="button"
+                                        className={`gc-btn ${(settings.layoutPreference || 'auto') === lm.id ? '' : 'gc-btn-ghost'}`}
+                                        style={{ fontSize: 9, padding: '4px 4px' }}
+                                        onClick={() => setPatch({ layoutPreference: lm.id })}
+                                    >
+                                        {lm.label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
 
                         {/* GachaChat (Layla Mini-App) Only: Boot & Native Controls */}
@@ -599,6 +664,17 @@ export default function SettingsTerminal({
                                     <ToggleRow label="> RAM_RELIEF" desc="Unload idle local models after 3 min outside chat." checked={settings.ramReliefEnabled !== false} onChange={(v) => setPatch({ ramReliefEnabled: v })} />
                                     <ToggleRow label="> SYNC_WITH_LAYLA_PERSONA" checked={Boolean(settings.syncWithLaylaPersona)} onChange={(v) => setPatch({ syncWithLaylaPersona: v })} />
                                     <ToggleRow label="> AUTO_UPDATE_LAYLA_CARDS" checked={Boolean(settings.autoUpdateLaylaCards)} onChange={(v) => setPatch({ autoUpdateLaylaCards: v })} />
+                                    <label className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 9.5, color: 'var(--gc-text-dim)', marginTop: 6 }}>
+                                        <span>1-ON-1 CONTEXT LIMIT ({settings.chatContextLimit ?? 50} MSGS)</span>
+                                        <input
+                                            type="range"
+                                            min="10"
+                                            max="120"
+                                            step="2"
+                                            value={Number(settings.chatContextLimit ?? 50)}
+                                            onChange={(e) => setPatch({ chatContextLimit: Number(e.target.value) })}
+                                        />
+                                    </label>
                                 </div>
                             </>
                         )}
@@ -1781,6 +1857,25 @@ export default function SettingsTerminal({
                             {(imgSettings.selectedModel === PERCHANCE_MODEL_ID || imgSettings.backend === 'perchance') && (() => {
                                 const activePreset = getPerchanceStylePreset(imgSettings.perchanceStylePreset || 'drawn_anime');
                                 const online = Boolean(perchanceStatus?.ready);
+                                const stale = Boolean(perchanceStatus?.relayStale);
+                                const wsUp = Boolean(perchanceStatus?.relayConnected);
+                                const netErr = Boolean(perchanceStatus?.hasNetworkError);
+                                const badgeLabel = netErr
+                                    ? '⛔ NETWORK BLOCKED'
+                                    : (online
+                                        ? '● RELAY ONLINE'
+                                        : (stale
+                                            ? '⚠ STALE // RE-SYNC'
+                                            : (wsUp ? '◌ WAITING FOR TAB' : '○ STANDBY')));
+                                const badgeColor = netErr || stale
+                                    ? '#FF5577'
+                                    : (online ? 'var(--gc-primary)' : '#FFB000');
+                                const commitChannel = () => {
+                                    const cleaned = String(channelDraft || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+                                    if (cleaned !== String(imgSettings.perchanceChannel || '')) {
+                                        setImg({ perchanceChannel: cleaned });
+                                    }
+                                };
                                 return (
                                     <div style={{ marginTop: 4, padding: 10, borderRadius: 8, border: '1px solid rgba(var(--gc-primary-rgb), 0.38)', background: 'rgba(var(--gc-primary-rgb), 0.04)', display: 'flex', flexDirection: 'column', gap: 7 }}>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1791,27 +1886,58 @@ export default function SettingsTerminal({
                                                 <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 8.5, padding: '2px 6px' }} onClick={() => setShowDiffusionTroubleshoot(true)}>
                                                     [?] TROUBLESHOOT
                                                 </button>
-                                                <span className="gc-mono" style={{ fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999, border: `1px solid ${online ? 'var(--gc-primary)' : 'rgba(255,176,0,0.5)'}`, color: online ? 'var(--gc-primary)' : '#FFB000' }}>
-                                                    {online ? '● RELAY ONLINE' : '○ STANDBY'}
+                                                <span className="gc-mono" style={{ fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999, border: `1px solid ${badgeColor}`, color: badgeColor }}>
+                                                    {badgeLabel}
                                                 </span>
                                             </div>
                                         </div>
                                         <div style={{ display: 'flex', gap: 6 }}>
-                                            <input className="gc-input" placeholder="Relay channel id" value={imgSettings.perchanceChannel || ''} onChange={(e) => setImg({ perchanceChannel: e.target.value })} />
+                                            <input
+                                                className="gc-input"
+                                                placeholder="gs-mika-xxxxxx (press Enter or SAVE)"
+                                                value={channelDraft}
+                                                onChange={(e) => setChannelDraft(e.target.value)}
+                                                onBlur={commitChannel}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        commitChannel();
+                                                        onToast?.('Perchance channel saved.');
+                                                    }
+                                                }}
+                                            />
+                                            <button type="button" className="gc-btn gc-btn-secondary" onClick={() => { commitChannel(); onToast?.('Perchance channel saved.'); }}>SAVE</button>
                                             <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.('randomizeChannel')}>RND</button>
                                         </div>
                                         <input className="gc-input" placeholder="Perchance slug (default: gachaswipe-bridge)" value={imgSettings.perchanceSlug || 'gachaswipe-bridge'} onChange={(e) => setImg({ perchanceSlug: e.target.value })} />
-                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.(online ? 'disconnect' : 'connect')}>
-                                                {online ? 'STOP' : 'CONNECT'}
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.(online || wsUp ? 'disconnect' : 'connect')}>
+                                                {online || wsUp ? 'STOP' : 'CONNECT'}
                                             </button>
                                             <button type="button" className="gc-btn gc-btn-secondary" onClick={() => host.perchanceAction?.('ping')}>PING</button>
+                                            <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.perchanceAction?.('testSfw')}>TEST</button>
                                             <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.perchanceAction?.('copyUrl')}>OPEN URL</button>
                                         </div>
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
                                             <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={() => host.perchanceAction?.('copyLists')}>COPY LISTS</button>
                                             <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={() => host.perchanceAction?.('copyHtml')}>COPY HTML</button>
                                         </div>
+                                        <button
+                                            type="button"
+                                            className="gc-btn gc-btn-ghost"
+                                            style={{ fontSize: 9, padding: '3px 8px' }}
+                                            onClick={() => setShowPerchanceGuide((v) => !v)}
+                                        >
+                                            {showPerchanceGuide ? '▼ HIDE 30s SETUP GUIDE' : '▶ SHOW 30s SETUP GUIDE'}
+                                        </button>
+                                        {showPerchanceGuide && (
+                                            <div className="gc-mono" style={{ fontSize: 9.2, color: 'var(--gc-text-dim)', lineHeight: 1.5, padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.32)', border: '1px solid rgba(var(--gc-primary-rgb),0.2)' }}>
+                                                <div>1. On <b style={{ color: 'var(--gc-primary)' }}>perchance.org</b>, create a generator (slug above).</div>
+                                                <div>2. Tap <b>COPY LISTS</b> → paste into Lists panel.</div>
+                                                <div>3. Tap <b>COPY HTML</b> → paste into HTML panel &amp; Save.</div>
+                                                <div>4. Tap <b>OPEN URL</b>, hit <b>▶ START RELAY</b> (and <b>VERIFY 18+</b> once if needed), then tap <b>PING</b> here!</div>
+                                            </div>
+                                        )}
                                         <div className="gc-micro-label">STYLE PRESET ({activePreset.badge})</div>
                                         <CyberDropdown
                                             value={imgSettings.perchanceStylePreset || 'drawn_anime'}
@@ -1837,6 +1963,16 @@ export default function SettingsTerminal({
                             {(imgSettings.selectedModel === 'openai-api' || imgSettings.backend === 'openai') && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 8, border: '1px solid rgba(var(--gc-primary-rgb), 0.25)' }}>
                                     <div className="gc-micro-label">OPENAI IMAGE ENDPOINT</div>
+                                    {caps.hasClineProfiles && (
+                                        <CyberDropdown
+                                            value={imgSettings.openaiImageSource || 'cline'}
+                                            options={[
+                                                { value: 'cline', label: 'Reuse Cline openai-compatible Key/URL' },
+                                                { value: 'custom', label: 'Custom Endpoint URL Below' },
+                                            ]}
+                                            onChange={(v) => setImg({ openaiImageSource: v })}
+                                        />
+                                    )}
                                     <input className="gc-input" placeholder="https://api.openai.com/v1" value={imgSettings.openaiImageBaseUrl || ''} onChange={(e) => setImg({ openaiImageBaseUrl: e.target.value })} />
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                                         <input className="gc-input" placeholder="gpt-image-1" value={imgSettings.openaiImageModel || 'gpt-image-1'} onChange={(e) => setImg({ openaiImageModel: e.target.value })} />
@@ -1887,14 +2023,50 @@ export default function SettingsTerminal({
                                 <div className="gc-settings-section-title">&gt; ROM-06 // PRESET_ENGINE</div>
                                 <div className="gc-card">
                                     <button type="button" className="gc-btn" style={{ width: '100%' }} onClick={() => presetFileRef.current?.click()}>
-                                        <UploadIcon size={12} /> IMPORT .RISUP / .RISUM / .CHARX / .JSON
+                                        <UploadIcon size={12} /> IMPORT .JSON / .RISUP / .RISUM / .CHARX
                                     </button>
                                     <input ref={presetFileRef} type="file" accept=".json,.risup,.risum,.charx" style={{ display: 'none' }} onChange={handlePresetImport} />
-                                    {presetList.length > 0 && (
-                                        <div className="gc-mono" style={{ marginTop: 8, fontSize: 10, color: 'var(--gc-primary)' }}>
-                                            Loaded: {presetList.map((p) => p.name).join(', ')}
-                                        </div>
-                                    )}
+                                    {(() => {
+                                        const saved = Array.isArray(settings.savedPresets) && settings.savedPresets.length > 0
+                                            ? settings.savedPresets
+                                            : presetList;
+                                        if (saved.length === 0) return null;
+                                        return (
+                                            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                                {saved.map((p) => {
+                                                    const active = settings.activePresetRecordId === p.id;
+                                                    return (
+                                                        <div key={p.id} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                                                            <button
+                                                                type="button"
+                                                                className={`gc-btn ${active ? '' : 'gc-btn-ghost'}`}
+                                                                style={{ flex: 1, justifyContent: 'space-between', fontSize: 10 }}
+                                                                onClick={() => setPatch({ activePresetRecordId: active ? '' : p.id })}
+                                                            >
+                                                                <span>{active ? '● ' : '○ '}{p.name}</span>
+                                                                <span style={{ opacity: 0.6 }}>{p.injectionPosition || 'tail'}</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="gc-btn gc-btn-danger"
+                                                                style={{ padding: '4px 7px' }}
+                                                                onClick={() => {
+                                                                    const next = saved.filter((x) => x.id !== p.id);
+                                                                    setPresetList((prev) => prev.filter((x) => x.id !== p.id));
+                                                                    setPatch({
+                                                                        savedPresets: next,
+                                                                        activePresetRecordId: active ? '' : settings.activePresetRecordId,
+                                                                    });
+                                                                }}
+                                                            >
+                                                                <TrashIcon size={11} />
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
                             </>
                         )}
@@ -1912,10 +2084,26 @@ export default function SettingsTerminal({
                     const primaryEp = activeRoute === 'tailscale' ? endpoints.tailscale[0] : endpoints.lan[0];
                     const serverPort = Number(bridgeStatus?.port || settings.bridgeSettings?.port || 8794);
                     const serverCode = bridgeStatus?.pairingCode || settings.bridgeSettings?.pairingCode || '';
-                    const altHosts = endpoints.all.map((e) => e.host).filter((h) => h && h !== primaryEp?.host);
-                    const pairingUri = primaryEp && serverCode
-                        ? buildPairingUri({ host: primaryEp.host, port: primaryEp.port || serverPort, code: serverCode, altHosts, name: 'VS Code Den' })
-                        : '';
+                    const smartRoutes = [
+                        ...endpoints.tailscale.map((ep, i) => ({ type: 'tailscale', host: ep.host, port: ep.port || serverPort, url: ep.url, priority: 15 + i })),
+                        ...endpoints.lan.map((ep, i) => ({ type: 'lan', host: ep.host, port: ep.port || serverPort, url: ep.url, priority: 20 + i })),
+                        { type: 'localhost', host: '127.0.0.1', port: serverPort, url: `ws://127.0.0.1:${serverPort}`, priority: 10 },
+                    ];
+                    const smartQr = serverCode
+                        ? buildSmartPairingUri({
+                            hubId: `hub_${serverPort}`,
+                            hubName: 'MIKA Den Hub',
+                            code: serverCode,
+                            routes: smartRoutes,
+                            mqttChannel: settings.imageSettings?.perchanceChannel || '',
+                            overrideMode: qrRouteMode === 'lan' ? 'lan' : (qrRouteMode === 'tailscale' ? 'tailscale' : 'auto'),
+                        })
+                        : null;
+                    const pairingUri = smartQr?.uri || (primaryEp && serverCode
+                        ? buildPairingUri({ host: primaryEp.host, port: primaryEp.port || serverPort, code: serverCode, altHosts: endpoints.all.map((e) => e.host).filter((h) => h && h !== primaryEp?.host), name: 'VS Code Den' })
+                        : '');
+                    const offload = settings.computeOffload || { mode: 'smart', lanes: { llm: 'auto', oob: 'auto', image: 'auto', tts: 'auto' } };
+                    const savedConns = Array.isArray(settings.bridgeConnections) ? settings.bridgeConnections : [];
                     const statusLabel = bridgeStatus?.connected
                         ? `● CONNECTED${bridgeStatus?.deviceName ? ` (${bridgeStatus.deviceName})` : ''}`
                         : (bridgeStatus?.listening ? `● LISTENING ON :${serverPort}` : '○ STANDBY');
@@ -1951,8 +2139,8 @@ export default function SettingsTerminal({
                                             <input className="gc-input" type="number" placeholder="Port" value={settings.bridgeSettings?.port || 8794} onChange={(e) => setBridge({ port: Number(e.target.value) })} />
                                             <input className="gc-input" placeholder="DEN-XXXX-XXXX" value={settings.bridgeSettings?.pairingCode || ''} onChange={(e) => setBridge({ pairingCode: e.target.value.toUpperCase() })} />
                                         </div>
-                                        <ToggleRow label="Expose Phone GPU (Image Gen)" checked={settings.bridgeSettings?.exposeGpu !== false} onChange={(v) => setBridge({ exposeGpu: v })} />
-                                        <ToggleRow label="Expose Phone Local LLM" checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
+                                        <ToggleRow label={runtimePlatform?.isLaylaPc ? 'Expose PC GPU (Image Gen)' : 'Expose Phone GPU (Image Gen)'} checked={settings.bridgeSettings?.exposeGpu !== false} onChange={(v) => setBridge({ exposeGpu: v })} />
+                                        <ToggleRow label={runtimePlatform?.isLaylaPc ? 'Expose PC Local LLM' : 'Expose Phone Local LLM'} checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
                                         <ToggleRow
                                             label="Auto-Connect & Reconnect Bridge"
                                             desc="Automatically connects on launch and silently reconnects whenever your laptop is reachable on Wi-Fi or Tailscale."
@@ -2087,6 +2275,144 @@ export default function SettingsTerminal({
                                 )}
                             </div>
 
+                            <div className="gc-settings-section-title">&gt; COMPUTE_OFFLOAD // SMART_ROUTER</div>
+                            <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
+                                    Choose where LLM, OOB Directors, Image Diffusion &amp; Voice run. SMART AUTO splits LLM and Image onto separate devices to protect KV-cache.
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                                    {[
+                                        { id: 'local', label: 'THIS DEV' },
+                                        { id: 'smart', label: 'SMART' },
+                                        { id: 'offload', label: 'OFFLOAD' },
+                                        { id: 'cloud', label: 'CLOUD' },
+                                    ].map((m) => (
+                                        <button
+                                            key={m.id}
+                                            type="button"
+                                            className={`gc-btn ${(offload.mode || 'smart') === m.id ? '' : 'gc-btn-ghost'}`}
+                                            style={{ fontSize: 9.5, padding: '6px 4px' }}
+                                            onClick={() => setPatch({ computeOffload: { ...offload, mode: m.id } })}
+                                        >
+                                            {m.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <button
+                                    type="button"
+                                    className="gc-btn gc-btn-ghost"
+                                    style={{ fontSize: 9, padding: '3px 8px' }}
+                                    onClick={() => setShowOffloadLanes((v) => !v)}
+                                >
+                                    {showOffloadLanes ? '▼ HIDE PER-LANE OVERRIDES' : '▶ PER-LANE OVERRIDES (LLM / OOB / IMAGE / TTS)'}
+                                </button>
+                                {showOffloadLanes && (
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                                        {['llm', 'oob', 'image', 'tts'].map((lane) => (
+                                            <label key={lane} className="gc-mono" style={{ fontSize: 9, color: 'var(--gc-text-dim)' }}>
+                                                {lane.toUpperCase()}
+                                                <CyberDropdown
+                                                    value={offload.lanes?.[lane] || 'auto'}
+                                                    options={[
+                                                        { value: 'auto', label: 'Smart Auto' },
+                                                        { value: 'local', label: 'This Device' },
+                                                        { value: 'cloud', label: lane === 'image' ? 'Perchance / Cloud' : 'Cloud API' },
+                                                    ]}
+                                                    onChange={(val) => setPatch({
+                                                        computeOffload: {
+                                                            ...offload,
+                                                            lanes: { ...(offload.lanes || {}), [lane]: val },
+                                                        },
+                                                    })}
+                                                />
+                                            </label>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {caps.hasBridgeClient && (
+                                <>
+                                    <div className="gc-settings-section-title">&gt; SAVED_HUB_CONNECTIONS ({savedConns.length})</div>
+                                    <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 5 }}>
+                                            <input className="gc-input" placeholder="Name (e.g. PC RTX)" value={newConnName} onChange={(e) => setNewConnName(e.target.value)} />
+                                            <input className="gc-input" placeholder="IP / wss://host" value={newConnHost} onChange={(e) => setNewConnHost(e.target.value)} />
+                                            <button
+                                                type="button"
+                                                className="gc-btn"
+                                                disabled={!newConnHost.trim()}
+                                                onClick={() => {
+                                                    const h = newConnHost.trim();
+                                                    const next = upsertBridgeConnection(savedConns, {
+                                                        id: `hub_${Date.now().toString(36)}`,
+                                                        name: newConnName.trim() || h,
+                                                        pairingCode: settings.bridgeSettings?.pairingCode || '',
+                                                        routes: [{ type: classifyRouteType(h), host: h, port: settings.bridgeSettings?.port || 8794 }],
+                                                    });
+                                                    setPatch({ bridgeConnections: next });
+                                                    setNewConnHost('');
+                                                    setNewConnName('');
+                                                    onToast?.('Saved hub connection!');
+                                                }}
+                                            >
+                                                + ADD
+                                            </button>
+                                        </div>
+                                        {savedConns.map((conn) => (
+                                            <div key={conn.id} style={{ padding: 7, borderRadius: 6, border: '1px solid rgba(var(--gc-primary-rgb),0.22)', background: 'rgba(0,0,0,0.28)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                                    <span className="gc-mono" style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--gc-primary)' }}>{conn.name}</span>
+                                                    <div style={{ display: 'flex', gap: 4 }}>
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn gc-btn-secondary"
+                                                            style={{ fontSize: 8.5, padding: '2px 6px' }}
+                                                            onClick={() => {
+                                                                const rt = conn.routes?.[0];
+                                                                if (rt) {
+                                                                    setBridge({ host: rt.host, port: rt.port || 8794, pairingCode: conn.pairingCode || settings.bridgeSettings?.pairingCode || '' });
+                                                                    setTimeout(() => host.bridgeAction?.('connect'), 80);
+                                                                }
+                                                            }}
+                                                        >
+                                                            USE
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn gc-btn-danger"
+                                                            style={{ fontSize: 8.5, padding: '2px 6px' }}
+                                                            onClick={() => setPatch({ bridgeConnections: removeBridgeConnection(savedConns, conn.id) })}
+                                                        >
+                                                            <TrashIcon size={10} />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                {(conn.routes || []).map((r, rIdx) => (
+                                                    <div key={r.id} className="gc-mono" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, fontSize: 9, color: 'var(--gc-text-dim)' }}>
+                                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>[{r.type.toUpperCase()}] {r.host}:{r.port}</span>
+                                                        <div style={{ display: 'flex', gap: 3 }}>
+                                                            {rIdx > 0 && (
+                                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '1px 5px', fontSize: 8 }} onClick={() => {
+                                                                    const updated = savedConns.map((c) => (c.id === conn.id ? reorderBridgeRoute(c, r.id, -1) : c));
+                                                                    setPatch({ bridgeConnections: updated });
+                                                                }}>↑</button>
+                                                            )}
+                                                            {rIdx < (conn.routes.length - 1) && (
+                                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '1px 5px', fontSize: 8 }} onClick={() => {
+                                                                    const updated = savedConns.map((c) => (c.id === conn.id ? reorderBridgeRoute(c, r.id, 1) : c));
+                                                                    setPatch({ bridgeConnections: updated });
+                                                                }}>↓</button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </>
+                            )}
+
                             <div className="gc-settings-section-title">&gt; OFF_WI-FI_SOUL_CLOUD_SYNC</div>
                             <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                                 <div className="gc-mono" style={{ fontSize: 10, color: 'var(--gc-text-dim)' }}>
@@ -2176,12 +2502,18 @@ export default function SettingsTerminal({
                     onClose={() => setShowQrScanner(false)}
                     onPaired={(parsed) => {
                         setShowQrScanner(false);
-                        setBridge({
-                            host: parsed.host,
-                            port: parsed.port,
-                            pairingCode: parsed.pairingCode,
+                        const smart = parseSmartPairingUri(parsed.rawText || JSON.stringify(parsed)) || parsed;
+                        const nextConns = upsertBridgeConnection(settings.bridgeConnections || [], smart);
+                        setPatch({
+                            bridgeConnections: nextConns,
+                            bridgeSettings: {
+                                ...(settings.bridgeSettings || {}),
+                                host: smart.host || parsed.host,
+                                port: smart.port || parsed.port,
+                                pairingCode: smart.pairingCode || parsed.pairingCode,
+                            },
                         });
-                        onToast?.(`Paired with ${parsed.host}:${parsed.port}! Connecting...`);
+                        onToast?.(`Paired ${smart.name || parsed.host} (${(smart.routes || []).length || 1} route(s))!`);
                         setTimeout(() => host.bridgeAction?.('connect'), 120);
                     }}
                 />
