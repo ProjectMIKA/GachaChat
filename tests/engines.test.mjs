@@ -3,11 +3,21 @@ import assert from 'node:assert/strict';
 import {
     PROMPTING_STYLES,
     assembleImagePrompt,
+    createProseStreamFilter,
     extractPhotoEnvelope,
+    scrubAssistantReply,
 } from '../src/core/engines/imageDirector.js';
-import { buildGroupParticipantSystemPrompt, pickNextGroupSpeakers } from '../src/core/engines/groupChatEngine.js';
+import {
+    buildGroupParticipantSystemPrompt,
+    buildPooledGroupSystemPrompt,
+    calculateGroupTurnCadence,
+    parseGroupBatchXml,
+    pickNextGroupSpeakers,
+    recallGroupMemories,
+} from '../src/core/engines/groupChatEngine.js';
 import {
     estimatePayloadAudit,
+    parseFirstPersonMemoryResponse,
     resolveAnchoredStartIndex,
     shouldCompactThread,
 } from '../src/core/engines/compactorEngine.js';
@@ -17,6 +27,7 @@ import {
     deduplicateMemories,
     matchLorebook,
     parseSillyTavernCardBytes,
+    recallMemories,
 } from '../src/core/engines/soulEngine.js';
 
 test('imageDirector supports all 4 styles and scrubs banned tags', () => {
@@ -95,4 +106,73 @@ test('soulEngine builds 6-pillar graph with orbiting shards, resonance edges & a
     assert.equal(parsed.character.name, 'CardGirl');
     assert.deepEqual(parsed.character.alternate_greetings, ['Second hello']);
     assert.equal(parsed.lorebook.length, 1);
+});
+
+test('scrubber salvages <System_Event> image receipts, preserves <3, and filters split stream tags', () => {
+    const env = extractPhotoEnvelope('Check this out <3\n<System_Event> Shared an image depicting: catgirl, forest camp, sunlight</System_Event>');
+    assert.equal(env.wantsPhoto, true);
+    assert.equal(env.salvagedFromHallucination, true);
+    assert.ok(env.hint.includes('forest camp'));
+    assert.ok(!env.cleanText.includes('System_Event'));
+    assert.ok(env.cleanText.includes('<3'));
+
+    // Empty Tag Law still blocks salvage on empty closed <image_prompt></image_prompt>
+    const empty = extractPhotoEnvelope('Hi <image_prompt></image_prompt><send_image>false</send_image><System_Event> Shared an image depicting: beach</System_Event>');
+    assert.equal(empty.wantsPhoto, false);
+    assert.equal(empty.hint, '');
+    assert.equal(empty.cleanText, 'Hi');
+
+    const scrubbed = scrubAssistantReply('Hi 2 < 5 <foo>bar</foo> [Memory: loves matcha]\nselfie, cozy_room, warm_lamp');
+    assert.ok(scrubbed.clean.includes('2 < 5'));
+    assert.ok(!scrubbed.clean.includes('foo'));
+    assert.ok(!scrubbed.clean.includes('cozy_room'));
+    assert.equal(scrubbed.memory, 'loves matcha');
+
+    const filter = createProseStreamFilter();
+    const streamed = [filter.push('Hey <3 '), filter.push('<Sys'), filter.push('tem_Event>secret</Sys'), filter.push('tem_Event>ok'), filter.flush()].join('');
+    assert.equal(streamed, 'Hey <3 ok');
+
+    const rawFilter = createProseStreamFilter({ rawStream: true });
+    assert.equal(rawFilter.push('<think>x</think><reply>ok</reply>') + rawFilter.flush(), '<reply>ok</reply>');
+});
+
+test('recallMemories enforces strict relevance gate, cooldown, and skip-on-filler memory parsing', () => {
+    const mems = [
+        { id: '1', text: 'Master loves midnight ramen shops.', keywords: ['ramen', 'noodles'], pinned: true },
+        { id: '2', text: 'We raced on a sunny park trail.', keywords: ['trail', 'race'] },
+    ];
+    assert.equal(recallMemories(mems, 'just chatting casually about the archive folder', 3).length, 0);
+    assert.equal(recallMemories(mems, 'want some ramen tonight?', 0).length, 0);
+    assert.equal(recallMemories(mems, 'want some ramen tonight?', 3).length, 1);
+    assert.equal(recallMemories(mems, 'want some ramen tonight?', 3, { excludeTexts: ['Master loves midnight ramen shops.'] }).length, 0);
+    assert.equal(recallMemories(mems, 'want ramen noodles tonight?', 3, { excludeTexts: ['Master loves midnight ramen shops.'] }).length, 1);
+
+    assert.deepEqual(parseFirstPersonMemoryResponse('{"skip": true}'), { skipped: true });
+    assert.deepEqual(parseFirstPersonMemoryResponse('{"memory": "NONE"}'), { skipped: true });
+});
+
+test('pooled group engine builds XML prompts, parses progressive replies, paces overlap & filters recall', () => {
+    const participants = [
+        { id: 'mika', name: 'Mika', tags: ['playful'], personality: 'Chaotic catgirl' },
+        { id: 'hana', name: 'Hana', tags: ['dandere', 'shy'], personality: 'Quiet baker' },
+    ];
+    const { systemPrompt } = buildPooledGroupSystemPrompt({ group: { name: 'Lounge' }, participants, styleMode: 'dynamic_rp' });
+    assert.match(systemPrompt, /BANTER_CHAIN/);
+    assert.match(systemPrompt, /NO <System_Event>/);
+
+    const parsed = parseGroupBatchXml(
+        '<reply><speaker>Mika</speaker><message>*waves* Matcha time!</message><send_image>false</send_image></reply><reply><speaker>Hana</speaker><message>[Replying to Mika: "Matcha time!"] *blushes* Coming!</message><send_image>false</send_image></reply>',
+        { styleMode: 'dynamic_rp', participants },
+    );
+    assert.equal(parsed.length, 2);
+    assert.deepEqual(parsed[1].replyTo, { target: 'Mika', quote: 'Matcha time!' });
+
+    const now = 1_800_000_000_000;
+    const timed = calculateGroupTurnCadence(parsed, participants, { isUserInteraction: true, flowMult: 1.5, cumulativeTime: now, nowMs: now, randomFn: () => 0.1 });
+    assert.ok(timed[1].startTypingTime < timed[0].sendTime);
+    assert.ok(timed[1].sendTime >= timed[0].sendTime);
+
+    const memMap = { mika: [{ id: '1', text: 'Master loves midnight ramen.', keywords: ['ramen'] }] };
+    assert.equal(recallGroupMemories({ participants, recentTexts: ['nothing relevant'], memoriesByChar: memMap }).recalledList.length, 0);
+    assert.equal(recallGroupMemories({ participants, recentTexts: ['want ramen?'], memoriesByChar: memMap }).recalledList.length, 1);
 });

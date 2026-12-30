@@ -14,13 +14,23 @@ import {
 } from '../core/engines/meowEngine.js';
 import { extractMoodFromReply } from '../core/engines/moodEngine.js';
 import {
+    PHOTO_CONTRACT_OOB,
     assembleImagePrompt,
     buildOobPhotoTagsPrompt,
+    createProseStreamFilter,
     decideSendsPhoto,
     extractPhotoEnvelope,
     resolvePromptingStyle,
+    scrubAssistantReply,
 } from '../core/engines/imageDirector.js';
-import { buildGroupParticipantSystemPrompt, pickNextGroupSpeakers } from '../core/engines/groupChatEngine.js';
+import {
+    buildPooledGroupSystemPrompt,
+    calculateGroupTurnCadence,
+    getGroupCadenceConfig,
+    parseGroupBatchXml,
+    recallGroupMemories,
+    updateGroupTelemetry,
+} from '../core/engines/groupChatEngine.js';
 import {
     buildFirstPersonMemoryPrompt,
     parseFirstPersonMemoryResponse,
@@ -188,10 +198,28 @@ export function createLaylaHost() {
         laylaImageModels: [],
         perchanceStatus: {},
         cloudStatus: { message: '' },
+        groupActivityById: {},
+        groupTelemetry: {
+            sampleCount: 0,
+            avgLatencyMs: 3200,
+            avgCharsPerSec: 45,
+            learnedMultiplier: 1.75,
+            learnedSpoolThreshold: 3,
+            lastUpdated: 0,
+        },
         isStreaming: false,
         streamingText: '',
         toast: '',
     };
+
+    // Pooled Discord-style group chat runtime state
+    const groupQueues = new Map();
+    const groupSpooling = new Set();
+    const groupLastSpoolAt = new Map();
+    const groupPausedById = new Map();
+    const groupControllers = new Map();
+    let activeViewingGroupId = '';
+    let groupTicker = null;
 
     const ensureDbTable = (client) => {
         if (!client?.db?.executeSql) return Promise.resolve(false);
@@ -343,7 +371,7 @@ export function createLaylaHost() {
         return t;
     };
 
-    const callLlm = async (messages, { maxTokens = 512, temperature = 0.85, onDelta = null, isOob = false } = {}) => {
+    const callLlm = async (messages, { maxTokens = 512, temperature = 0.85, onDelta = null, isOob = false, signal = null } = {}) => {
         const client = await ensureSdk();
         if (isOob && mainTurnActive) {
             throw new Error('OOB deferred: main chat turn holds mobile governor lock.');
@@ -355,16 +383,18 @@ export function createLaylaHost() {
                 return typeof reply === 'string' ? reply : String(reply || '');
             }
             if (client.chat?.completions?.create) {
-                abortCtrl = new AbortController();
+                const ctrl = signal ? null : new AbortController();
+                if (ctrl) abortCtrl = ctrl;
+                const activeSignal = signal || ctrl.signal;
                 const stream = await client.chat.completions.create({
                     messages,
                     stream: true,
                     max_tokens: maxTokens,
                     temperature,
-                }, { signal: abortCtrl.signal });
+                }, { signal: activeSignal });
                 let full = '';
                 for await (const chunk of stream) {
-                    if (abortCtrl.signal.aborted) break;
+                    if (activeSignal.aborted) break;
                     const tok = chunk?.choices?.[0]?.delta?.content || '';
                     if (tok) {
                         full += tok;
@@ -611,6 +641,42 @@ export function createLaylaHost() {
                 oobTrace.push({ kind: 'geofence', ok: false, latencyMs: Date.now() - t0, error: err.message });
             }
         }
+        if (state.settings.autoMemoryEnabled) {
+            const assistantCount = thread.messages.filter((m) => m.role === 'assistant').length;
+            const recentLogged = thread.messages.slice(-4).some((m) => Boolean(m.memoryLogged));
+            if (!recentLogged && assistantCount > 0 && assistantCount % 5 === 0) {
+                const tMem = Date.now();
+                try {
+                    const prompt = buildFirstPersonMemoryPrompt({
+                        characterName: char.name,
+                        userName: state.settings.userName || 'User',
+                        messages: thread.messages.slice(-8),
+                    });
+                    const rawMem = await callLlm(
+                        [{ role: 'user', content: prompt }],
+                        { maxTokens: 220, temperature: 0.35, isOob: true },
+                    );
+                    const parsedMem = parseFirstPersonMemoryResponse(rawMem);
+                    oobTrace.push({ kind: 'memoryExtract', ok: Boolean(parsedMem), latencyMs: Date.now() - tMem, prompt, reply: rawMem });
+                    if (parsedMem?.text && !parsedMem.skipped) {
+                        const existing = state.memoriesByChar[char.id] || [];
+                        state.memoriesByChar[char.id] = deduplicateMemories([
+                            ...existing,
+                            {
+                                id: makeId('mem'),
+                                text: parsedMem.text,
+                                keywords: parsedMem.keywords || [],
+                                timestamp: Date.now(),
+                            },
+                        ]).kept;
+                        assistantMsg.memoryLogged = `( ${char.name} )\n»${parsedMem.text}«`;
+                        addToast(`MEMORY LOGGED (${char.name})`);
+                    }
+                } catch (err) {
+                    oobTrace.push({ kind: 'memoryExtract', ok: false, latencyMs: Date.now() - tMem, error: err.message });
+                }
+            }
+        }
         assistantMsg.oobTrace = oobTrace;
         emit();
     };
@@ -621,7 +687,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.1',
+            appVersion: '1.4.2',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -797,6 +863,404 @@ export function createLaylaHost() {
             };
         } catch (err) {
             logBridge(`Bridge error: ${err.message}`);
+        }
+    };
+
+    const computeGroupActivity = (groupId) => {
+        const now = Date.now();
+        const queue = groupQueues.get(groupId) || [];
+        const typingMap = new Map();
+        for (const item of queue) {
+            if (item.startTypingTime <= now && now < item.sendTime) {
+                const key = item.speakerId || item.speakerName;
+                if (!typingMap.has(key)) {
+                    typingMap.set(key, {
+                        id: item.speakerId || item.speakerName,
+                        name: item.speakerName,
+                        color: item.participant?.soulColor || '#00FF41',
+                    });
+                }
+            }
+        }
+        return {
+            typing: [...typingMap.values()],
+            queueCount: queue.length,
+            spooling: groupSpooling.has(groupId),
+            paused: Boolean(groupPausedById.get(groupId) || state.settings.groupChatPause),
+        };
+    };
+
+    const syncGroupActivity = (groupId) => {
+        state.groupActivityById = {
+            ...(state.groupActivityById || {}),
+            [groupId]: computeGroupActivity(groupId),
+        };
+        notifyOnly();
+    };
+
+    const abortGroupSpool = (groupId, { clearQueue = false } = {}) => {
+        const ctrl = groupControllers.get(groupId);
+        if (ctrl) {
+            groupControllers.delete(groupId);
+            try { ctrl.abort(); } catch { /* ignore */ }
+        }
+        groupSpooling.delete(groupId);
+        if (clearQueue) groupQueues.delete(groupId);
+        syncGroupActivity(groupId);
+    };
+
+    const stopGroupTickerIfIdle = () => {
+        let anyActive = groupSpooling.size > 0;
+        if (!anyActive) {
+            for (const q of groupQueues.values()) {
+                if (q.length > 0) { anyActive = true; break; }
+            }
+        }
+        if (!anyActive && groupTicker) {
+            clearInterval(groupTicker);
+            groupTicker = null;
+        }
+    };
+
+    const sendImageForGroupMessage = async (grp, msgId, speaker, hint = '') => {
+        const msgIdx = grp.messages.findIndex((m) => m.id === msgId);
+        if (msgIdx < 0 || !speaker) return;
+        grp.messages[msgIdx] = {
+            ...grp.messages[msgIdx],
+            photoStatus: 'generating',
+            photoProgress: { directing: true, status: 'OOB DIRECTOR COMPOSING SCENE...', step: 0, totalSteps: 0, percent: 0, error: '' },
+        };
+        emit();
+        const imgSettings = state.settings.imageSettings || {};
+        const diag = computeMeowDiagnostic(speaker);
+        let sceneTags = hint || 'warm candid portrait, natural lighting';
+        const style = resolvePromptingStyle(imgSettings);
+        if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
+            try {
+                const dirPrompt = buildOobPhotoTagsPrompt({
+                    character: speaker,
+                    recentMessages: grp.messages.slice(-6),
+                    hint,
+                    location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+                    wearing: diag.wearing,
+                    explicitMode: state.settings.explicitMode || 0,
+                    style,
+                    customInstructions: imgSettings.customOobPromptInstructions,
+                });
+                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 180, temperature: 0.7, isOob: true });
+                if (reply.trim()) sceneTags = reply.trim();
+            } catch { /* fallback */ }
+        }
+        const assembled = assembleImagePrompt({
+            character: speaker,
+            sceneTags,
+            wearing: diag.wearing,
+            location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+            imageSettings: imgSettings,
+            modelId: imgSettings.selectedModel || 'auto',
+            strictCensor: Boolean(state.settings.strictImageCensor),
+        });
+        try {
+            const dataUrl = await generateImage(assembled.prompt, assembled.negativePrompt, {
+                referenceImageUrl: speaker.avatarDataUrl,
+                onProgress: (status, step, totalSteps) => {
+                    const sNum = Number(step) || 0;
+                    const tNum = Number(totalSteps) || 0;
+                    grp.messages[msgIdx] = {
+                        ...grp.messages[msgIdx],
+                        photoStatus: 'generating',
+                        photoProgress: {
+                            directing: false,
+                            status: String(status || 'Rendering...').slice(0, 100),
+                            step: sNum,
+                            totalSteps: tNum,
+                            percent: tNum > 0 ? Math.min(100, Math.round((sNum / tNum) * 100)) : 0,
+                            error: '',
+                        },
+                    };
+                    notifyOnly();
+                },
+            });
+            grp.messages[msgIdx] = {
+                ...grp.messages[msgIdx],
+                photoStatus: 'done',
+                photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 100, error: '' },
+                imageDataUrl: dataUrl,
+                generatedImagePrompt: assembled.prompt,
+            };
+        } catch (err) {
+            grp.messages[msgIdx] = {
+                ...grp.messages[msgIdx],
+                photoStatus: 'error',
+                photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 0, error: String(err?.message || err) },
+                generatedImagePrompt: assembled.prompt,
+            };
+        }
+        grp.updatedAt = Date.now();
+        emit();
+    };
+
+    const extractGroupMemoryViaOob = async (grp, msg, speaker, participants) => {
+        if (mainTurnActive || !state.settings.slottedCartridges?.oob_glass) return;
+        try {
+            const otherNames = participants.filter((p) => p.id !== speaker.id).map((p) => p.name).filter(Boolean);
+            const prompt = buildFirstPersonMemoryPrompt({
+                characterName: speaker.name,
+                userName: state.settings.userName || 'User',
+                messages: grp.messages.slice(-10),
+                otherNames,
+            });
+            const rawMem = await callLlm([{ role: 'user', content: prompt }], { maxTokens: 220, temperature: 0.35, isOob: true });
+            const parsedMem = parseFirstPersonMemoryResponse(rawMem);
+            if (!parsedMem || parsedMem.skipped || !parsedMem.text) return;
+            for (const p of participants) {
+                const existing = state.memoriesByChar[p.id] || [];
+                state.memoriesByChar[p.id] = deduplicateMemories([
+                    ...existing,
+                    { id: makeId('mem'), text: parsedMem.text, keywords: parsedMem.keywords || [], timestamp: Date.now() },
+                ]).kept;
+            }
+            msg.memoryLogged = `( ${speaker.name} )\n»${parsedMem.text}«`;
+            addToast(`GROUP MEMORY LOGGED (${speaker.name})`);
+        } catch { /* silent best effort */ }
+    };
+
+    let runPooledGroupBatch = async () => {};
+
+    const tickGroupQueues = () => {
+        const now = Date.now();
+        let mutated = false;
+        const cadenceConfig = getGroupCadenceConfig(state.settings.groupChatFlow || 'dynamic', state.groupTelemetry);
+
+        for (const [groupId, queue] of [...groupQueues.entries()]) {
+            const ready = [];
+            const remaining = [];
+            for (const item of queue) {
+                if (item.sendTime <= now) ready.push(item);
+                else remaining.push(item);
+            }
+            if (remaining.length > 0) groupQueues.set(groupId, remaining);
+            else groupQueues.delete(groupId);
+
+            if (ready.length > 0) {
+                const grp = state.groups.find((g) => g.id === groupId);
+                if (grp) {
+                    const participants = state.characters.filter((c) => (grp.participantIds || []).includes(c.id));
+                    const consentMode = state.settings.imageSettings?.consentMode || 'ask';
+                    for (const item of ready) {
+                        const speaker = item.participant || participants.find((p) => p.id === item.speakerId) || participants[0];
+                        const msg = {
+                            id: item.id,
+                            role: 'assistant',
+                            speakerId: speaker?.id || item.speakerId || '',
+                            speakerName: item.speakerName || speaker?.name || 'Member',
+                            content: item.content,
+                            ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+                            ...(Array.isArray(item.injectedMemories) && item.injectedMemories.length ? { injectedMemories: item.injectedMemories } : {}),
+                            timestamp: now,
+                        };
+                        const lastUser = [...grp.messages].reverse().find((m) => m.role === 'user')?.content || '';
+                        const wantsImg = consentMode !== 'off' && consentMode !== 'manual' && speaker && decideSendsPhoto({
+                            userText: lastUser,
+                            envelopeWantsPhoto: Boolean(item.wantsPhoto),
+                            selfieAutonomy: state.settings.imageSettings?.selfieAutonomy !== false,
+                            proactiveSelfies: false,
+                        }).send;
+                        if (wantsImg) {
+                            msg.photoStatus = consentMode === 'ask' ? 'pending' : 'generating';
+                            msg.photoHint = item.hint || '';
+                        }
+                        grp.messages.push(msg);
+                        grp.updatedAt = now;
+                        mutated = true;
+
+                        if (wantsImg && consentMode !== 'ask') {
+                            sendImageForGroupMessage(grp, msg.id, speaker, item.hint || '').catch(() => {});
+                        }
+                        const totalCharMsgs = grp.messages.filter((m) => m.role === 'assistant').length;
+                        const recentLogged = grp.messages.slice(-8).some((m) => Boolean(m.memoryLogged));
+                        if (state.settings.autoMemoryEnabled && !recentLogged && speaker && totalCharMsgs > 0 && totalCharMsgs % 15 === 0) {
+                            extractGroupMemoryViaOob(grp, msg, speaker, participants).catch(() => {});
+                        }
+                    }
+                }
+            }
+            syncGroupActivity(groupId);
+        }
+
+        if (mutated) emit();
+
+        const candidates = new Set([...(activeViewingGroupId ? [activeViewingGroupId] : []), ...groupQueues.keys()]);
+        for (const gid of candidates) {
+            if (!gid || groupSpooling.has(gid)) continue;
+            if (state.settings.groupChatPause || groupPausedById.get(gid)) continue;
+            if (gid !== activeViewingGroupId && state.settings.backgroundSpooling === false) continue;
+            if ((groupQueues.get(gid) || []).length > cadenceConfig.spoolThreshold) continue;
+            if (now - (groupLastSpoolAt.get(gid) || 0) < cadenceConfig.spoolCooldownMs) continue;
+            const grp = state.groups.find((g) => g.id === gid);
+            if (!grp || grp.messages.length === 0) continue;
+            runPooledGroupBatch(gid, { isAutoContinue: true }).catch(() => {});
+        }
+        stopGroupTickerIfIdle();
+    };
+
+    const ensureGroupTicker = () => {
+        if (groupTicker) return;
+        groupTicker = setInterval(() => {
+            try { tickGroupQueues(); } catch { /* ignore */ }
+        }, 350);
+    };
+
+    runPooledGroupBatch = async (groupId, { isUserInteraction = false, isAutoContinue = false, userText = '', chaosHint = '' } = {}) => {
+        const grp = state.groups.find((g) => g.id === groupId);
+        if (!grp) return;
+        const participants = state.characters.filter((c) => (grp.participantIds || []).includes(c.id));
+        if (participants.length === 0) return;
+
+        if (groupSpooling.has(groupId)) {
+            if (!isUserInteraction && !chaosHint) return;
+            abortGroupSpool(groupId, { clearQueue: false });
+            const now = Date.now();
+            groupQueues.set(groupId, (groupQueues.get(groupId) || []).filter((item) => item.startTypingTime <= now));
+        }
+
+        groupSpooling.add(groupId);
+        groupLastSpoolAt.set(groupId, Date.now());
+        ensureGroupTicker();
+        syncGroupActivity(groupId);
+
+        const styleMode = state.settings.groupChatStyleMode || 'dynamic_rp';
+        const cadenceConfig = getGroupCadenceConfig(state.settings.groupChatFlow || 'dynamic', state.groupTelemetry);
+        const userName = state.settings.userName || 'Master';
+        const consentMode = state.settings.imageSettings?.consentMode || 'ask';
+        const photoProtocolMode = consentMode === 'off' ? 'off' : 'oob';
+        const meowActive = Boolean(state.settings.slottedCartridges?.meow && state.settings.enableMeowEngine !== false);
+        const grpDirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
+            ? [state.settings.systemDirectives.global, state.settings.systemDirectives.group].map((s) => String(s || '').trim()).filter(Boolean)
+            : [];
+
+        const { systemPrompt, directives } = buildPooledGroupSystemPrompt({
+            group: grp,
+            participants,
+            profileDetail: state.settings.groupProfileDetail || 'dynamic',
+            styleMode,
+            narrationPerson: state.settings.narrationPerson || '1st',
+            userName,
+            userBio: state.settings.userBio || '',
+            banterCountOverride: cadenceConfig.banterCount,
+            customGroupDirectives: grpDirOverrides,
+            photoProtocolMode,
+            meowActive,
+        });
+
+        const recentAssistantMsgs = grp.messages.filter((m) => m.role === 'assistant').slice(-6);
+        const excludeTexts = recentAssistantMsgs
+            .flatMap((m) => (Array.isArray(m.injectedMemories) ? m.injectedMemories : []))
+            .map((s) => String(s || '').replace(/^\[[^\]]+\]\s*/, '').trim())
+            .filter(Boolean);
+        const lastUserText = userText || ([...grp.messages].reverse().find((m) => m.role === 'user')?.content || '');
+        const lastBotText = [...grp.messages].reverse().find((m) => m.role === 'assistant')?.content || '';
+        const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 3)));
+        const memRecall = state.settings.autoMemoryEnabled && recallBudget > 0
+            ? recallGroupMemories({
+                participants,
+                recentTexts: [lastUserText, lastBotText].filter(Boolean).map((s) => String(s).slice(0, 400)),
+                memoriesByChar: state.memoriesByChar,
+                excludeTexts,
+                maxTotal: Math.min(3, recallBudget),
+            })
+            : { formatted: '', recalledList: [] };
+
+        const contextLimit = Math.max(8, Math.min(200, Number(state.settings.groupChatContextLimit) || 40));
+        const pendingAsHistory = isUserInteraction
+            ? []
+            : (groupQueues.get(groupId) || []).map((q) => ({ role: 'assistant', speakerName: q.speakerName, content: q.content }));
+        const historyLines = [...grp.messages, ...pendingAsHistory].slice(-contextLimit).map((m) => (
+            m.role === 'user'
+                ? `[${userName}]: ${directives.cleanHistoryContent(m.content || '')}`
+                : `[${m.speakerName || 'Member'}]: ${directives.cleanHistoryContent(m.content || '')}`
+        ));
+        const tailParts = [];
+        if (isUserInteraction) tailParts.push(`[CRITICAL: ${userName} just spoke! FIRST <reply> answers ${userName}; the rest react and banter!]`);
+        else if (isAutoContinue) tailParts.push('[SYSTEM: Keep banter lively and natural.]');
+        if (chaosHint) tailParts.push(`[ROOM EVENT]: ${chaosHint}`);
+        tailParts.push(directives.formatOverrideDirective);
+        if (memRecall.formatted) tailParts.push(memRecall.formatted);
+        tailParts.push('GENERATE NEXT REPLIES IN <reply>...</reply> XML FORMAT:');
+
+        const ctrl = new AbortController();
+        groupControllers.set(groupId, ctrl);
+        const startTime = Date.now();
+        let accumulated = '';
+        let enqueuedCount = 0;
+        const streamFilter = createProseStreamFilter({ rawStream: true });
+
+        const enqueueReplies = (newItems, attachMem = false) => {
+            if (!newItems.length) return;
+            const now = Date.now();
+            const existingQ = groupQueues.get(groupId) || [];
+            const cumulative = existingQ.length > 0 ? Math.max(now, ...existingQ.map((q) => q.sendTime)) : now;
+            const timed = calculateGroupTurnCadence(newItems, participants, {
+                isUserInteraction: isUserInteraction && enqueuedCount === 0,
+                flowMult: cadenceConfig.flowMult,
+                cumulativeTime: cumulative,
+                nowMs: now,
+            });
+            timed.forEach((tItem, i) => {
+                existingQ.push({
+                    ...tItem,
+                    id: makeId('gmsg'),
+                    ...(attachMem && i === 0 && memRecall.recalledList.length > 0 ? { injectedMemories: memRecall.recalledList } : {}),
+                });
+            });
+            existingQ.sort((a, b) => a.sendTime - b.sendTime);
+            groupQueues.set(groupId, existingQ);
+            enqueuedCount += newItems.length;
+            syncGroupActivity(groupId);
+        };
+
+        try {
+            const raw = await callLlm(
+                [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: `[RECENT CHAT LOG]\n${historyLines.join('\n')}\n\n${tailParts.join('\n\n')}` },
+                ],
+                {
+                    maxTokens: 700,
+                    temperature: 0.9,
+                    signal: ctrl.signal,
+                    onDelta: (tok) => {
+                        if (ctrl.signal.aborted) return;
+                        accumulated += streamFilter.push(tok);
+                        const liveParsed = parseGroupBatchXml(accumulated, { styleMode, participants, allowFallback: false });
+                        if (liveParsed.length > enqueuedCount) {
+                            enqueueReplies(liveParsed.slice(enqueuedCount), enqueuedCount === 0);
+                        }
+                    },
+                },
+            );
+            accumulated += streamFilter.flush();
+            if (!ctrl.signal.aborted) {
+                const finalText = accumulated || raw || '';
+                const allParsed = parseGroupBatchXml(finalText, { styleMode, participants, allowFallback: true });
+                if (allParsed.length > enqueuedCount) {
+                    enqueueReplies(allParsed.slice(enqueuedCount), enqueuedCount === 0);
+                }
+                if (allParsed.length > 0) {
+                    state.groupTelemetry = updateGroupTelemetry(state.groupTelemetry, {
+                        durationMs: Date.now() - startTime,
+                        charCount: finalText.length,
+                        totalReplies: allParsed.length,
+                    });
+                }
+            }
+        } catch (err) {
+            if (!ctrl.signal.aborted) addToast(`Group error: ${err.message}`);
+        } finally {
+            if (groupControllers.get(groupId) === ctrl) groupControllers.delete(groupId);
+            groupSpooling.delete(groupId);
+            syncGroupActivity(groupId);
+            stopGroupTickerIfIdle();
         }
     };
 
@@ -1111,7 +1575,18 @@ export function createLaylaHost() {
             emit();
             return g;
         },
+        selectGroup(groupId) {
+            activeViewingGroupId = String(groupId || '').trim();
+            if (activeViewingGroupId) {
+                ensureGroupTicker();
+                syncGroupActivity(activeViewingGroupId);
+            }
+        },
         deleteGroup(groupId) {
+            abortGroupSpool(groupId, { clearQueue: true });
+            groupPausedById.delete(groupId);
+            groupLastSpoolAt.delete(groupId);
+            if (activeViewingGroupId === groupId) activeViewingGroupId = '';
             state.groups = state.groups.filter((g) => g.id !== groupId);
             emit();
         },
@@ -1173,12 +1648,17 @@ export function createLaylaHost() {
             emit();
         },
         clearChat(id, isGroup) {
-            if (isGroup) state.groups = state.groups.map((g) => (g.id === id ? { ...g, messages: [] } : g));
-            else state.threads = state.threads.map((t) => (t.id === id ? { ...t, messages: [], anchoredStart: 0, summary: '' } : t));
+            if (isGroup) {
+                abortGroupSpool(id, { clearQueue: true });
+                state.groups = state.groups.map((g) => (g.id === id ? { ...g, messages: [] } : g));
+            } else {
+                state.threads = state.threads.map((t) => (t.id === id ? { ...t, messages: [], anchoredStart: 0, summary: '' } : t));
+            }
             emit();
         },
         stopStream() {
             if (abortCtrl) abortCtrl.abort();
+            if (activeViewingGroupId) abortGroupSpool(activeViewingGroupId, { clearQueue: true });
             sdk?.chat?.cancel?.().catch?.(() => {});
             state.isStreaming = false;
             state.streamingText = '';
@@ -1196,8 +1676,17 @@ export function createLaylaHost() {
             mainTurnActive = true;
             emit();
 
-            const memories = state.settings.autoMemoryEnabled
-                ? recallMemories(state.memoriesByChar[char.id] || [], text, state.settings.memoryRecallBudget || 6)
+            const recentAssistantMsgs = thread.messages.filter((m) => m.role === 'assistant').slice(-6);
+            const excludeTexts = recentAssistantMsgs
+                .flatMap((m) => (Array.isArray(m.injectedMemories) ? m.injectedMemories : []))
+                .filter(Boolean);
+            const prevMsg = thread.messages.length >= 2 ? thread.messages[thread.messages.length - 2] : null;
+            const focusedQuery = [prevMsg?.content ? String(prevMsg.content).slice(0, 400) : '', String(text || '').slice(0, 400)]
+                .filter(Boolean)
+                .join(' ');
+            const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 3)));
+            const memories = (state.settings.autoMemoryEnabled && recallBudget > 0)
+                ? recallMemories(state.memoriesByChar[char.id] || [], focusedQuery, Math.min(3, recallBudget), { excludeTexts })
                 : [];
             const loreHits = state.settings.lorebookEnabled
                 ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-6).map((m) => m.content).join('\n'))
@@ -1227,6 +1716,7 @@ export function createLaylaHost() {
                 }
             }
 
+            const consentMode = state.settings.imageSettings?.consentMode || 'ask';
             const dirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
                 ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => String(s || '').trim()).filter(Boolean)
                 : [];
@@ -1240,6 +1730,7 @@ export function createLaylaHost() {
                 loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
                 memories.length ? `[RECALLED MEMORIES]\n${memories.map((m) => `- ${m.text}`).join('\n')}` : '',
                 meowTail,
+                consentMode !== 'off' && consentMode !== 'manual' ? PHOTO_CONTRACT_OOB : '',
                 explicitDirective,
                 state.settings.systemPromptOverride || '',
                 ...dirOverrides,
@@ -1268,15 +1759,21 @@ export function createLaylaHost() {
             ];
 
             let rawReply = '';
+            const proseFilter = createProseStreamFilter();
             try {
                 rawReply = await callLlm(llmMessages, {
                     maxTokens: 512,
                     temperature: 0.88,
                     onDelta: (tok) => {
-                        state.streamingText += tok;
-                        emit();
+                        const visible = proseFilter.push(tok);
+                        if (visible) {
+                            state.streamingText += visible;
+                            emit();
+                        }
                     },
                 });
+                const tailVisible = proseFilter.flush();
+                if (tailVisible) state.streamingText += tailVisible;
             } catch (err) {
                 rawReply = `*signal interrupted: ${err.message}*`;
             } finally {
@@ -1289,20 +1786,21 @@ export function createLaylaHost() {
             const env = extractPhotoEnvelope(withoutThink);
             const meow = stripMeowXmlTags(env.cleanText);
             const moodInfo = extractMoodFromReply(meow.cleanText);
+            const finalScrubbed = scrubAssistantReply(moodInfo.cleanText);
+            const effectiveLocation = meow.location || (finalScrubbed.location.split('\n')[0]?.trim().slice(0, 48) || '');
 
-            if (meow.location && char.liveLocation?.source !== 'pinned') {
+            if (effectiveLocation && char.liveLocation?.source !== 'pinned') {
                 const diag = computeMeowDiagnostic(char);
-                if (meow.location.toUpperCase() === 'NONE' || (diag.scheduledPlace && isSamePlace(meow.location, diag.scheduledPlace))) {
+                if (effectiveLocation.toUpperCase() === 'NONE' || (diag.scheduledPlace && isSamePlace(effectiveLocation, diag.scheduledPlace))) {
                     if (char.liveLocation) host.updateCharacter(char.id, { liveLocation: null });
                 } else {
                     host.updateCharacter(char.id, {
-                        liveLocation: { place: meow.location, source: 'xml', timestamp: Date.now() },
+                        liveLocation: { place: effectiveLocation, source: 'xml', timestamp: Date.now() },
                     });
                 }
             }
 
-            const consentMode = state.settings.imageSettings?.consentMode || 'ask';
-            const decision = consentMode === 'manual'
+            const decision = consentMode === 'manual' || consentMode === 'off'
                 ? { send: false, reason: 'manual_only' }
                 : decideSendsPhoto({
                     userText: text,
@@ -1315,12 +1813,12 @@ export function createLaylaHost() {
                 id: makeId('msg'),
                 role: 'assistant',
                 speakerName: char.name,
-                content: moodInfo.cleanText,
+                content: finalScrubbed.clean || moodInfo.cleanText,
                 reasoning,
                 mood: moodInfo.mood,
                 injectedMemories: memories.map((m) => m.text),
                 timestamp: Date.now(),
-                photoStatus: decision.send ? (state.settings.imageSettings?.consentMode === 'ask' ? 'pending' : 'generating') : undefined,
+                photoStatus: decision.send ? (consentMode === 'ask' ? 'pending' : 'generating') : undefined,
                 photoHint: decision.send ? env.hint : undefined,
             };
             thread.messages.push(assistantMsg);
@@ -1328,7 +1826,7 @@ export function createLaylaHost() {
             host.updateCharacter(char.id, { mood: moodInfo.mood });
             emit();
 
-            if (decision.send && state.settings.imageSettings?.consentMode !== 'ask') {
+            if (decision.send && consentMode !== 'ask') {
                 await sendImageForMessage(thread, assistantMsg.id, char, env.hint);
             }
             runOobSideEffects(char, thread, assistantMsg).catch(() => {});
@@ -1338,61 +1836,37 @@ export function createLaylaHost() {
             if (!grp) return;
             grp.messages.push({ id: makeId('msg'), role: 'user', content: text, timestamp: Date.now() });
             grp.updatedAt = Date.now();
+            activeViewingGroupId = groupId;
+            groupPausedById.set(groupId, false);
             emit();
-
-            const participants = state.characters.filter((c) => (grp.participantIds || []).includes(c.id));
-            const speakers = pickNextGroupSpeakers({ group: grp, userText: text, participants, maxSpeakers: 2 });
-            for (const speaker of speakers) {
-                state.isStreaming = true;
-                state.streamingText = '';
-                emit();
-                const grpDirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
-                    ? [state.settings.systemDirectives.global, state.settings.systemDirectives.group].map((s) => String(s || '').trim()).filter(Boolean)
-                    : [];
-                const sysBase = buildGroupParticipantSystemPrompt({
-                    group: grp,
-                    speaker,
-                    participants,
-                    profileDetail: state.settings.groupProfileDetail,
-                    userName: state.settings.userName,
-                    userBio: state.settings.userBio,
-                    narrationDirective: buildNarrationDirective({ style: state.settings.groupChatStyleMode, person: state.settings.narrationPerson, charName: speaker.name }),
-                });
-                const sys = [sysBase, ...grpDirOverrides].filter(Boolean).join('\n\n');
-                const history = grp.messages.slice(-(state.settings.groupChatContextLimit || 40)).map((m) => ({
-                    role: m.role,
-                    content: m.role === 'assistant' ? `${m.speakerName || 'Member'}: ${m.content}` : m.content,
-                }));
-                let reply = '';
-                try {
-                    reply = await callLlm([{ role: 'system', content: sys }, ...history], { maxTokens: 320 });
-                } catch (err) {
-                    reply = `*static: ${err.message}*`;
-                }
-                const { text: clean, reasoning } = stripThinkingBlocks(reply);
-                const moodInfo = extractMoodFromReply(clean);
-                grp.messages.push({
-                    id: makeId('msg'),
-                    role: 'assistant',
-                    speakerId: speaker.id,
-                    speakerName: speaker.name,
-                    content: moodInfo.cleanText,
-                    reasoning,
-                    mood: moodInfo.mood,
-                    timestamp: Date.now(),
-                });
-                state.isStreaming = false;
-                state.streamingText = '';
-                emit();
-            }
+            await runPooledGroupBatch(groupId, { isUserInteraction: true, userText: text });
         },
         async groupControl(groupId, action) {
             const grp = state.groups.find((g) => g.id === groupId);
             if (!grp) return;
-            if (action === 'chaos') {
-                await host.sendGroupMessage(groupId, '*something unexpected just rattled the room*');
+            if (action === 'pause') {
+                groupPausedById.set(groupId, true);
+                abortGroupSpool(groupId, { clearQueue: false });
+                const now = Date.now();
+                groupQueues.set(groupId, (groupQueues.get(groupId) || []).filter((item) => item.startTypingTime <= now));
+                syncGroupActivity(groupId);
+            } else if (action === 'resume') {
+                groupPausedById.set(groupId, false);
+                activeViewingGroupId = groupId;
+                ensureGroupTicker();
+                syncGroupActivity(groupId);
+                if ((groupQueues.get(groupId) || []).length === 0) {
+                    await runPooledGroupBatch(groupId, { isAutoContinue: true });
+                }
+            } else if (action === 'chaos') {
+                groupPausedById.set(groupId, false);
+                await runPooledGroupBatch(groupId, {
+                    isUserInteraction: true,
+                    userText: '*something unexpected just rattled the room*',
+                    chaosHint: 'Inject a brief, witty, surprising event that reacts to the room energy.',
+                });
             } else if (action === 'step') {
-                await host.sendGroupMessage(groupId, '...');
+                await runPooledGroupBatch(groupId, { isAutoContinue: true });
             }
         },
         async regenerate(threadId, targetMsgId = '') {
@@ -1424,18 +1898,38 @@ export function createLaylaHost() {
             emit();
             await sendImageForMessage(thread, msg.id, char, 'candid requested photo');
         },
-        async acceptPhoto(threadId, msgId) {
+        async acceptPhoto(threadId, msgId, groupId) {
+            if (groupId) {
+                const grp = state.groups.find((g) => g.id === groupId);
+                const msg = grp?.messages?.find((m) => m.id === msgId);
+                const speaker = msg ? state.characters.find((c) => c.id === msg.speakerId) : null;
+                if (grp && speaker && msg) await sendImageForGroupMessage(grp, msgId, speaker, msg.photoHint || '');
+                return;
+            }
             const thread = state.threads.find((t) => t.id === threadId);
             const char = thread ? state.characters.find((c) => c.id === thread.characterId) : null;
             const msg = thread?.messages.find((m) => m.id === msgId);
             if (thread && char && msg) await sendImageForMessage(thread, msgId, char, msg.photoHint || '');
         },
-        dismissPhoto(threadId, msgId) {
+        dismissPhoto(threadId, msgId, groupId) {
+            if (groupId) {
+                const grp = state.groups.find((g) => g.id === groupId);
+                const msg = grp?.messages?.find((m) => m.id === msgId);
+                if (msg) { msg.photoStatus = 'dismissed'; emit(); }
+                return;
+            }
             const thread = state.threads.find((t) => t.id === threadId);
             const msg = thread?.messages.find((m) => m.id === msgId);
             if (msg) { msg.photoStatus = 'dismissed'; emit(); }
         },
-        async rerollPhoto(threadId, msgId) {
+        async rerollPhoto(threadId, msgId, groupId) {
+            if (groupId) {
+                const grp = state.groups.find((g) => g.id === groupId);
+                const msg = grp?.messages?.find((m) => m.id === msgId);
+                const speaker = msg ? state.characters.find((c) => c.id === msg.speakerId) : null;
+                if (grp && speaker && msg) await sendImageForGroupMessage(grp, msgId, speaker, msg.photoHint || '');
+                return;
+            }
             const thread = state.threads.find((t) => t.id === threadId);
             const char = thread ? state.characters.find((c) => c.id === thread.characterId) : null;
             const msg = thread?.messages.find((m) => m.id === msgId);

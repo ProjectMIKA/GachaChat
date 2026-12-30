@@ -75,6 +75,7 @@ export default function SettingsTerminal({
     freePool = null,
     bridgeStatus = {},
     cloudStatus = {},
+    groupTelemetry = null,
     host,
     onBack,
     onOpenBridgeDeck,
@@ -94,6 +95,7 @@ export default function SettingsTerminal({
     const [showQrScanner, setShowQrScanner] = useState(false);
     const [qrRouteMode, setQrRouteMode] = useState('auto');
     const [portDraft, setPortDraft] = useState(String(bridgeStatus?.port || settings.bridgeSettings?.port || 8794));
+    const [customGroupCtxInput, setCustomGroupCtxInput] = useState('');
     const presetFileRef = useRef(null);
 
     const copyToClipboard = async (text, label) => {
@@ -923,6 +925,151 @@ export default function SettingsTerminal({
                             </div>
                         </div>
 
+                        <div className="gc-settings-section-title">&gt; GROUP_CHAT_&amp;_DYNAMICS</div>
+                        <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                            <div>
+                                <div className="gc-micro-label" style={{ marginBottom: 5 }}>GROUP CHAT STYLE</div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
+                                    {[
+                                        { id: 'dynamic_sms', label: 'Dynamic SMS' },
+                                        { id: 'long_sms', label: 'Long SMS' },
+                                        { id: 'dynamic_rp', label: 'Dynamic RP' },
+                                        { id: 'long_rp', label: 'Long RP' },
+                                    ].map((mode) => (
+                                        <button
+                                            key={mode.id}
+                                            type="button"
+                                            className={`gc-btn ${(settings.groupChatStyleMode || 'dynamic_rp') === mode.id ? '' : 'gc-btn-ghost'}`}
+                                            style={{ fontSize: 10, padding: '6px 4px' }}
+                                            onClick={() => setPatch({ groupChatStyleMode: mode.id })}
+                                        >
+                                            {mode.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div>
+                                <div className="gc-micro-label" style={{ marginBottom: 5 }}>GROUP FLOW / CADENCE</div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                                    {[
+                                        { id: 'hyper', label: 'HYPER' },
+                                        { id: 'chill', label: 'CHILL' },
+                                        { id: 'relaxed', label: 'RELAXED' },
+                                        { id: 'dynamic', label: 'DYNAMIC' },
+                                    ].map((flow) => (
+                                        <button
+                                            key={flow.id}
+                                            type="button"
+                                            className={`gc-btn ${(settings.groupChatFlow || 'dynamic') === flow.id ? '' : 'gc-btn-ghost'}`}
+                                            style={{ fontSize: 9.5, padding: '6px 2px' }}
+                                            onClick={() => setPatch({ groupChatFlow: flow.id })}
+                                        >
+                                            {flow.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                {(settings.groupChatFlow || 'dynamic') === 'dynamic' && (
+                                    <div className="gc-mono" style={{ marginTop: 6, fontSize: 9.5, padding: '6px 8px', borderRadius: 4, color: 'var(--gc-primary)', border: '1px solid rgba(var(--gc-primary-rgb), 0.25)', background: 'rgba(var(--gc-primary-rgb), 0.05)', display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between' }}>
+                                        <span>{groupTelemetry?.sampleCount > 0 ? `${groupTelemetry.sampleCount} SAMPLES` : 'CALIBRATING...'}</span>
+                                        <span>AVG: {((groupTelemetry?.avgLatencyMs || 3200) / 1000).toFixed(1)}s</span>
+                                        <span>MULT: {groupTelemetry?.learnedMultiplier || 1.75}x</span>
+                                        <span>SPOOL ≤{groupTelemetry?.learnedSpoolThreshold || 3}</span>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div>
+                                <div className="gc-micro-label" style={{ marginBottom: 5 }}>GROUP PROFILE DETAIL</div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                                    {[
+                                        { id: 'dynamic', label: 'DYNAMIC' },
+                                        { id: 'condensed', label: 'CONDENSED' },
+                                        { id: 'truncated', label: 'TRUNCATED' },
+                                        { id: 'full', label: 'FULL_LORE' },
+                                    ].map((d) => (
+                                        <button
+                                            key={d.id}
+                                            type="button"
+                                            className={`gc-btn ${(settings.groupProfileDetail || 'dynamic') === d.id ? '' : 'gc-btn-ghost'}`}
+                                            style={{ fontSize: 9, padding: '6px 2px' }}
+                                            onClick={() => setPatch({ groupProfileDetail: d.id })}
+                                        >
+                                            {d.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="gc-mono" style={{ marginTop: 4, fontSize: 9, color: 'var(--gc-text-dim)', lineHeight: 1.35 }}>
+                                    {(settings.groupProfileDetail || 'dynamic') === 'dynamic' && 'Auto-scales card detail by party size (duo fuller, 5+ crowd compact).'}
+                                    {settings.groupProfileDetail === 'condensed' && 'Light name/vibe/tropes only — prevents bloat in large rooms.'}
+                                    {settings.groupProfileDetail === 'truncated' && 'Medium ~150-char personality snippet per participant.'}
+                                    {settings.groupProfileDetail === 'full' && 'Full uncompressed cards per participant (higher token cost).'}
+                                </div>
+                            </div>
+
+                            <div>
+                                <div className="gc-micro-label" style={{ marginBottom: 5 }}>
+                                    GROUP CONTEXT LIMIT [{settings.groupChatContextLimit ?? 40} MSGS]
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 5, marginBottom: 6 }}>
+                                    {[15, 30, 40, 60, 100].map((val) => (
+                                        <button
+                                            key={val}
+                                            type="button"
+                                            className={`gc-btn ${(settings.groupChatContextLimit ?? 40) === val ? '' : 'gc-btn-ghost'}`}
+                                            style={{ fontSize: 9.5, padding: '5px 2px' }}
+                                            onClick={() => setPatch({ groupChatContextLimit: val })}
+                                        >
+                                            {val}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                    <input
+                                        type="number"
+                                        min="8"
+                                        max="200"
+                                        className="gc-input"
+                                        placeholder="custom limit (8-200)..."
+                                        value={customGroupCtxInput}
+                                        onChange={(e) => setCustomGroupCtxInput(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && customGroupCtxInput.trim()) {
+                                                const n = Math.max(8, Math.min(200, Math.floor(Number(customGroupCtxInput) || 40)));
+                                                setPatch({ groupChatContextLimit: n });
+                                                setCustomGroupCtxInput('');
+                                            }
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="gc-btn"
+                                        disabled={!customGroupCtxInput.trim()}
+                                        onClick={() => {
+                                            const n = Math.max(8, Math.min(200, Math.floor(Number(customGroupCtxInput) || 40)));
+                                            setPatch({ groupChatContextLimit: n });
+                                            setCustomGroupCtxInput('');
+                                        }}
+                                    >
+                                        SET
+                                    </button>
+                                </div>
+                            </div>
+
+                            <ToggleRow
+                                label="Background Spooling"
+                                desc="Keep draining and spooling group chat banter when you switch away."
+                                checked={settings.backgroundSpooling !== false}
+                                onChange={(v) => setPatch({ backgroundSpooling: v })}
+                            />
+                            <ToggleRow
+                                label="Auto-Pause Groups"
+                                desc="Stop endless auto-banter after each batch and wait for you to speak."
+                                checked={Boolean(settings.groupChatPause)}
+                                onChange={(v) => setPatch({ groupChatPause: v })}
+                            />
+                        </div>
+
                         <div className="gc-settings-section-title">&gt; ADVANCED_PROMPTING</div>
                         <div className="gc-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                             <div>
@@ -1060,6 +1207,18 @@ export default function SettingsTerminal({
                                 <div className="gc-settings-section-title">&gt; ROM-03 // SOUL_SANCTUARY_OS</div>
                                 <div className="gc-card">
                                     <ToggleRow label="First-Person Auto-Memories" checked={settings.autoMemoryEnabled !== false} onChange={(v) => setPatch({ autoMemoryEnabled: v })} />
+                                    <label className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 9.5, color: 'var(--gc-text-dim)', padding: '6px 0' }}>
+                                        <span>MEMORY RECALL MAX ENTRIES ({Math.min(6, Math.max(0, Number(settings.memoryRecallBudget ?? 3)))})</span>
+                                        <input
+                                            type="range"
+                                            min="0"
+                                            max="6"
+                                            step="1"
+                                            value={Math.min(6, Math.max(0, Number(settings.memoryRecallBudget ?? 3)))}
+                                            onChange={(e) => setPatch({ memoryRecallBudget: Number(e.target.value) })}
+                                        />
+                                        <span style={{ fontSize: 8.8 }}>Only pulls memories/journals that match the current conversation context (0 = off).</span>
+                                    </label>
                                     <ToggleRow label="Lorebook Keyword Injection" checked={settings.lorebookEnabled !== false} onChange={(v) => setPatch({ lorebookEnabled: v })} />
                                     <ToggleRow label="Passive MOOD Badge" desc="Display-only mood indicator replacing SYNC. Never alters prompts." checked={settings.moodBadgeEnabled !== false} onChange={(v) => setPatch({ moodBadgeEnabled: v })} />
                                     <button type="button" className="gc-btn" style={{ marginTop: 8, width: '100%' }} onClick={() => host.soulPurgeDuplicates?.()}>

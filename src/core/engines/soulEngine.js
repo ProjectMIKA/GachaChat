@@ -301,28 +301,106 @@ export function matchLorebook(entries = [], recentText = '', scanDepthChars = 24
     return hits.slice(0, 6);
 }
 
-export function recallMemories(memories = [], queryText = '', budget = 6) {
-    const q = String(queryText || '').toLowerCase();
-    const list = Array.isArray(memories) ? memories : [];
-    const pinned = list.filter((m) => m?.pinned);
-    const scored = list
-        .filter((m) => m && !m.pinned)
-        .map((m) => {
-            const kws = Array.isArray(m.keywords) ? m.keywords : [];
-            let score = 0;
-            for (const kw of kws) {
-                if (kw && q.includes(String(kw).toLowerCase())) score += 2;
-            }
-            const words = String(m.text || '').toLowerCase().split(/\s+/).filter((w) => w.length > 4);
-            for (const w of words.slice(0, 12)) {
-                if (q.includes(w)) score += 0.5;
-            }
-            return { m, score };
-        })
-        .filter((x) => x.score > 0)
+const MEMORY_STOPWORDS = new Set([
+    'that', 'this', 'with', 'from', 'your', 'have', 'been', 'were', 'what', 'when',
+    'where', 'which', 'their', 'about', 'would', 'could', 'should', 'there', 'here',
+    'just', 'like', 'know', 'into', 'more', 'some', 'them', 'then', 'than', 'very',
+    'also', 'only', 'even', 'back', 'over', 'they', 'will', 'want', 'going', 'doing',
+    'really', 'still', 'well', 'much', 'good', 'make', 'made', 'tell', 'told', 'mika',
+    'master', 'today', 'tonight', 'night', 'yeah', 'okay', 'sure', 'said', 'talked',
+    'asked', 'look', 'looking', 'looks', 'looked', 'right', 'left', 'around', 'little',
+    'something', 'anything', 'everything', 'nothing', 'because', 'before', 'after',
+    'first', 'last', 'next', 'take', 'took', 'give', 'gave', 'come', 'came', 'keep',
+    'kept', 'feel', 'felt', 'feels', 'hand', 'hands', 'head', 'eyes', 'face', 'smile',
+    'smiles', 'smirk', 'grin', 'laugh', 'chuckle', 'sigh', 'whisper', 'voice', 'words',
+    'thing', 'things', 'time', 'times', 'moment', 'place', 'start', 'started', 'stop',
+    'turn', 'turned', 'pull', 'pulled', 'push', 'hold', 'held', 'again', 'already',
+    'always', 'never', 'every', 'other', 'another', 'being', 'having', 'think', 'thought',
+    'knew', 'wanted', 'need', 'needed', 'seem', 'seems', 'almost', 'enough', 'pretty',
+    'quite', 'whole', 'part', 'kind', 'sort', 'actually', 'literally', 'honestly',
+    'maybe', 'probably', 'definitely', 'please', 'thanks', 'sorry', 'nope', 'wait',
+    'these', 'those', 'while', 'until', 'since', 'though', 'through', 'across',
+    'against', 'between', 'without', 'within', 'under', 'above', 'below', 'down',
+    'away', 'along', 'onto', 'someone', 'anyone', 'everyone', 'folder', 'archive',
+    'session', 'work', 'working', 'worked', 'read', 'wrote', 'write', 'found', 'find',
+    'open', 'close', 'closed', 'check', 'checked', 'line', 'lines', 'note', 'notes',
+    'dont', 'cant', 'wont', 'didnt', 'doesnt', 'isnt', 'arent', 'wasnt', 'werent',
+    'youre', 'theyre', 'thats', 'whats', 'theres', 'heres', 'lets', 'gonna', 'wanna',
+    'gotta', 'hehe', 'nyaa', 'nyan', 'purr', 'prrr', 'mmhm', 'hmmm',
+]);
+
+function tokenizeMemoryText(text) {
+    const words = String(text || '').toLowerCase().match(/[a-z0-9_-]{3,}/g) || [];
+    const out = new Set();
+    for (const w of words) {
+        if (!MEMORY_STOPWORDS.has(w)) out.add(w);
+    }
+    return out;
+}
+
+export function recallMemories(memories = [], queryText = '', budget = 6, {
+    excludeTexts = [],
+    minRelevance = 3.0,
+    nowMs = Date.now(),
+} = {}) {
+    const cap = Math.max(0, Math.floor(Number(budget) || 0));
+    const list = Array.isArray(memories) ? memories.filter(Boolean) : [];
+    if (cap === 0 || list.length === 0) return [];
+
+    const queryTokens = tokenizeMemoryText(queryText);
+    if (queryTokens.size === 0) return [];
+
+    const excludedSet = new Set(
+        (Array.isArray(excludeTexts) ? excludeTexts : [])
+            .map((t) => String(typeof t === 'string' ? t : (t?.text || t?.fact || '')).replace(/\s+/g, ' ').trim().toLowerCase())
+            .filter(Boolean),
+    );
+
+    const docCount = list.length;
+    const dfMap = new Map();
+    const prepared = list.map((m) => {
+        const kwSet = new Set();
+        for (const kw of Array.isArray(m.keywords) ? m.keywords : []) {
+            for (const tok of tokenizeMemoryText(kw)) kwSet.add(tok);
+            const low = String(kw || '').trim().toLowerCase();
+            if (low && !MEMORY_STOPWORDS.has(low)) kwSet.add(low);
+        }
+        const factTokens = tokenizeMemoryText(m.text || m.fact || '');
+        const seen = new Set([...kwSet, ...factTokens]);
+        for (const tok of seen) dfMap.set(tok, (dfMap.get(tok) || 0) + 1);
+        return { m, kwSet, factTokens };
+    });
+
+    const idfScaleOf = (tok) => {
+        if (docCount <= 2) return 1.0;
+        const df = dfMap.get(tok) || 1;
+        const idf = 1 + Math.log((docCount + 1) / (df + 1));
+        return Math.min(1.5, Math.max(0.85, idf / 1.4));
+    };
+
+    const scored = [];
+    for (const { m, kwSet, factTokens } of prepared) {
+        let relevanceScore = 0;
+        for (const qt of queryTokens) {
+            const scale = idfScaleOf(qt);
+            if (kwSet.has(qt)) relevanceScore += 3.0 * scale;
+            else if (factTokens.has(qt)) relevanceScore += 1.5 * scale;
+        }
+        if (relevanceScore < minRelevance) continue;
+        const normText = String(m.text || m.fact || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (excludedSet.has(normText) && relevanceScore < 6.0) continue;
+
+        const ts = Number(m.timestamp || m.createdAt || 0);
+        const ageDays = ts > 0 ? Math.max(0, (nowMs - ts) / (24 * 60 * 60 * 1000)) : 30;
+        const recencyBoost = 1 / (1 + ageDays / 14);
+        const pinBoost = m.pinned ? 1.8 : 0;
+        scored.push({ m, score: relevanceScore + pinBoost + recencyBoost });
+    }
+
+    return scored
         .sort((a, b) => b.score - a.score)
+        .slice(0, cap)
         .map((x) => x.m);
-    return [...pinned, ...scored].slice(0, Math.max(1, budget));
 }
 
 export function deduplicateMemories(memories = []) {

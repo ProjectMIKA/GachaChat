@@ -31,14 +31,71 @@ function formatTime(ts) {
     }
 }
 
+function sanitizeDisplayText(text) {
+    return String(text || '')
+        .replace(/<System[._\s-]Event\b[^>]*>[\s\S]*?<\/System[._\s-]Event\s*>/gi, '')
+        .replace(/<System[._\s-]Event\b[^>]*>[\s\S]*$/gi, '')
+        .replace(/<\/?System[._\s-]Event[^>]*>/gi, '')
+        .replace(/<\/?[a-zA-Z][a-zA-Z0-9_.:-]*(?:\s+[^>]*)?\/?>/g, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+function parseLeadingReplyQuote(msg) {
+    if (msg?.replyTo && typeof msg.replyTo === 'object' && msg.replyTo.target) {
+        return { quote: msg.replyTo, body: sanitizeDisplayText(msg.content) };
+    }
+    const raw = sanitizeDisplayText(msg?.content);
+    const m = /^\s*\[Replying\s+to\s+([^:\]]+?)\s*:\s*["“]?([\s\S]*?)["”]?\s*\]\s*/i.exec(raw);
+    if (!m) return { quote: null, body: raw };
+    return {
+        quote: { target: String(m[1] || '').trim(), quote: String(m[2] || '').replace(/\s+/g, ' ').trim().slice(0, 140) },
+        body: raw.slice(m[0].length).trim(),
+    };
+}
+
+function formatTypingLabel(typingList = []) {
+    const names = typingList.map((t) => String(t?.name || '').split(/\s+/)[0]).filter(Boolean);
+    if (names.length === 0) return '';
+    if (names.length === 1) return `${names[0]} is typing...`;
+    if (names.length === 2) return `${names[0]} and ${names[1]} are typing...`;
+    return `${names[0]}, ${names[1]}, and ${names.length - 2} other${names.length - 2 > 1 ? 's' : ''} are typing...`;
+}
+
 function renderFormattedText(text) {
-    const parts = String(text || '').split(/(\*[^*\n]+\*)/g);
+    const parts = sanitizeDisplayText(text).split(/(\*[^*\n]+\*)/g);
     return parts.map((seg, i) => {
         if (seg.startsWith('*') && seg.endsWith('*') && seg.length > 2) {
             return <span key={i} className="gc-rp-italic">{seg}</span>;
         }
         return <span key={i} className="gc-dialogue-text">{seg}</span>;
     });
+}
+
+function formatSoulUpdateBody(su) {
+    if (!su) return '';
+    if (typeof su === 'string') return su;
+    const sections = [];
+    const who = su.charName || 'Character';
+    if (su.journalContent) {
+        const uidPart = su.journalUid ? ` [UID ${su.journalUid}]` : '';
+        const lines = [`JOURNAL INKED${uidPart} (${who})`, su.journalContent];
+        if (su.journalReason) lines.push(`Reason: ${su.journalReason}`);
+        if (su.journalTags) lines.push(`Tags: ${su.journalTags}`);
+        sections.push(lines.join('\n'));
+    }
+    if (su.loreName) {
+        const lines = [`LOREBOOK ADDED: ${su.loreName}`];
+        if (Array.isArray(su.loreKeys) && su.loreKeys.length > 0) lines.push(`Keys: ${su.loreKeys.join(', ')}`);
+        if (su.loreContent) lines.push(su.loreContent);
+        sections.push(lines.join('\n'));
+    }
+    if (su.growthTrait) {
+        const lines = [`CHARACTER GROWTH: ${su.growthTrait}`];
+        if (su.growthRationale) lines.push(`Evidence: ${su.growthRationale}`);
+        sections.push(lines.join('\n'));
+    }
+    return sections.join('\n\n') || `Soul updated for ${who}.`;
 }
 
 export default function ChatCanvas({
@@ -50,6 +107,7 @@ export default function ChatCanvas({
     messages = [],
     isStreaming = false,
     streamingText = '',
+    groupActivity = null,
     settings = {},
     kvAudit = null,
     host,
@@ -156,6 +214,20 @@ export default function ChatCanvas({
         }
     };
 
+    const isGroupPaused = Boolean(groupActivity?.paused || settings.groupChatPause);
+    const activeTypingList = Array.isArray(groupActivity?.typing) ? groupActivity.typing : [];
+    const typingLabel = formatTypingLabel(activeTypingList);
+    const groupQueueCount = Number(groupActivity?.queueCount || 0);
+    const groupIsSpooling = Boolean(groupActivity?.spooling);
+
+    const participantByName = useMemo(() => {
+        const map = new Map();
+        for (const p of participants) {
+            if (p?.name) map.set(p.name.toLowerCase(), p);
+        }
+        return map;
+    }, [participants]);
+
     const displayName = isGroup ? group.name : (character?.name || 'Select Chat');
     const subLabel = isGroup
         ? `${participants.length} participants`
@@ -200,8 +272,18 @@ export default function ChatCanvas({
                 </div>
 
                 <div className="gc-hud-right">
-                    {/* Top pill row: LOCATION ▾ + SYS_CTRL ▾ */}
+                    {/* Top pill row: LIVE/PAUSED (group) + LOCATION ▾ + SYS_CTRL ▾ */}
                     <div className="gc-hud-row-top" style={{ position: 'relative' }}>
+                        {isGroup && (
+                            <button
+                                type="button"
+                                className={`gc-hud-pill ${isGroupPaused ? 'paused' : 'live'}`}
+                                title={isGroupPaused ? 'Resume group banter' : 'Pause group banter'}
+                                onClick={() => host.groupControl?.(group.id, isGroupPaused ? 'resume' : 'pause')}
+                            >
+                                {isGroupPaused ? '⏸ PAUSED' : '▶ LIVE'}
+                            </button>
+                        )}
                         {showMeow && (
                             <button
                                 type="button"
@@ -253,8 +335,11 @@ export default function ChatCanvas({
                                 )}
                                 {isGroup && (
                                     <>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.groupControl?.(group.id, isGroupPaused ? 'resume' : 'pause'); }}>
+                                            {isGroupPaused ? '▶ Resume Group Banter' : '⏸ Pause Group Banter'}
+                                        </button>
                                         <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.groupControl?.(group.id, 'chaos'); }}>Incite Chaos Event</button>
-                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.groupControl?.(group.id, 'step'); }}>Trigger Next Speaker</button>
+                                        <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); host.groupControl?.(group.id, 'step'); }}>Trigger Next Batch</button>
                                     </>
                                 )}
                                 <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenSettings?.(); }}>Open Settings</button>
@@ -322,15 +407,27 @@ export default function ChatCanvas({
                 {messages.map((msg) => {
                     const isUser = msg.role === 'user';
                     const isThoughtOpen = Boolean(expandedThoughts[msg.id]);
+                    const speakerParticipant = (!isUser && isGroup && msg.speakerName)
+                        ? participantByName.get(String(msg.speakerName).toLowerCase())
+                        : null;
+                    const replyParts = (!isUser && isGroup) ? parseLeadingReplyQuote(msg) : { quote: null, body: msg.content };
+                    const displayBody = isUser ? msg.content : replyParts.body;
                     return (
                         <div key={msg.id} className={`gc-msg-row ${isUser ? 'user' : 'assistant'}`}>
                             {!isUser && isGroup && msg.speakerName && (
-                                <div className="gc-mono" style={{ fontSize: 9.5, fontWeight: 800, color: 'var(--gc-primary)', marginBottom: 3 }}>
+                                <div className="gc-mono" style={{ fontSize: 9.5, fontWeight: 800, color: speakerParticipant?.soulColor || 'var(--gc-primary)', marginBottom: 3 }}>
                                     {msg.speakerName}
                                 </div>
                             )}
 
-                            {msg.content && (
+                            {!isUser && isGroup && replyParts.quote && (
+                                <div className="gc-reply-quote gc-mono">
+                                    <span className="gc-reply-quote-author">↳ {replyParts.quote.target}</span>
+                                    {replyParts.quote.quote && <span className="gc-reply-quote-text">“{replyParts.quote.quote}”</span>}
+                                </div>
+                            )}
+
+                            {displayBody && (
                                 <div className={`gc-msg-bubble-wrap ${isUser ? 'user' : 'assistant'}`}>
                                     {editingMsgId === msg.id ? (
                                         <div className={`gc-bubble ${isUser ? 'user' : 'assistant'}`} style={{ width: '100%', maxWidth: 420 }}>
@@ -361,7 +458,7 @@ export default function ChatCanvas({
                                     ) : (
                                         <div className={`gc-bubble ${isUser ? 'user' : 'assistant'}`}>
                                             {!isUser && <span className="gc-bubble-lead">&gt;</span>}
-                                            {renderFormattedText(msg.content)}
+                                            {renderFormattedText(displayBody)}
                                         </div>
                                     )}
 
@@ -418,8 +515,8 @@ export default function ChatCanvas({
                                         {msg.speakerName || character?.name || 'Character'} wants to send an image...
                                     </div>
                                     <div style={{ display: 'flex', gap: 6 }}>
-                                        <button type="button" className="gc-btn" onClick={() => host.acceptPhoto?.(thread?.id, msg.id)}>ACCEPT</button>
-                                        <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.dismissPhoto?.(thread?.id, msg.id)}>SKIP</button>
+                                        <button type="button" className="gc-btn" onClick={() => host.acceptPhoto?.(thread?.id, msg.id, isGroup ? group.id : undefined)}>ACCEPT</button>
+                                        <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.dismissPhoto?.(thread?.id, msg.id, isGroup ? group.id : undefined)}>SKIP</button>
                                     </div>
                                 </div>
                             )}
@@ -457,7 +554,7 @@ export default function ChatCanvas({
                                     <div className="gc-mono" style={{ fontSize: 10, color: '#FF7799', marginBottom: 6 }}>
                                         IMAGE ERROR: {msg.photoProgress?.error || 'Generation failed'}
                                     </div>
-                                    <button type="button" className="gc-btn" onClick={() => host.rerollPhoto?.(thread?.id, msg.id)}>
+                                    <button type="button" className="gc-btn" onClick={() => host.rerollPhoto?.(thread?.id, msg.id, isGroup ? group.id : undefined)}>
                                         <RefreshIcon size={11} /> RETRY
                                     </button>
                                 </div>
@@ -466,7 +563,7 @@ export default function ChatCanvas({
                             {msg.imageDataUrl && (
                                 <div className="gc-photo-frame">
                                     <img src={msg.imageDataUrl} alt="Generated scene" onClick={() => onOpenLightbox?.(msg.imageDataUrl, msg.generatedImagePrompt)} />
-                                    <button type="button" className="gc-photo-reroll" title="Regenerate Photo" onClick={() => host.rerollPhoto?.(thread?.id, msg.id)}>
+                                    <button type="button" className="gc-photo-reroll" title="Regenerate Photo" onClick={() => host.rerollPhoto?.(thread?.id, msg.id, isGroup ? group.id : undefined)}>
                                         <RefreshIcon size={13} />
                                     </button>
                                 </div>
@@ -495,6 +592,11 @@ export default function ChatCanvas({
                                             <MemoryIcon size={10} /> MEMORY LOGGED
                                         </button>
                                     )}
+                                    {msg.soulUpdate && (
+                                        <button type="button" className="gc-chip soul" onClick={() => onShowPopup?.('SOUL // GROWTH & LEDGER UPDATE', formatSoulUpdateBody(msg.soulUpdate))}>
+                                            <SoulGemIcon size={10} color="#39FF14" accent="#FFD54F" /> SOUL
+                                        </button>
+                                    )}
                                     {settings.showThoughtChips !== false && msg.reasoning && (
                                         <button type="button" className="gc-chip thought" onClick={() => setExpandedThoughts((p) => ({ ...p, [msg.id]: !p[msg.id] }))}>
                                             <ThoughtIcon size={10} /> {isThoughtOpen ? 'HIDE THOUGHT' : 'THOUGHT'}
@@ -514,7 +616,7 @@ export default function ChatCanvas({
                     );
                 })}
 
-                {isStreaming && (
+                {isStreaming && !isGroup && (
                     <div className="gc-msg-row assistant">
                         <div className="gc-bubble assistant">
                             <span className="gc-bubble-lead">&gt;</span>
@@ -526,6 +628,21 @@ export default function ChatCanvas({
 
             {/* Bottom Glass Composer */}
             <div className="gc-composer-area">
+                {isGroup && (activeTypingList.length > 0 || groupIsSpooling || groupQueueCount > 0) && (
+                    <div className="gc-typing-bar gc-mono">
+                        <div className="gc-typing-left">
+                            {(activeTypingList.length > 0 || groupIsSpooling) && (
+                                <span className="gc-typing-dots" aria-hidden="true">
+                                    <span /><span /><span />
+                                </span>
+                            )}
+                            <span>{typingLabel || (groupIsSpooling ? 'composing banter...' : `${groupQueueCount} queued`)}</span>
+                        </div>
+                        <span className="gc-typing-meta">
+                            {groupIsSpooling ? 'SPOOLING' : (isGroupPaused ? 'PAUSED' : (groupQueueCount > 0 ? `Q:${groupQueueCount}` : ''))}
+                        </span>
+                    </div>
+                )}
                 {mentionSuggestions.length > 0 && (
                     <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', paddingBottom: 6 }}>
                         {mentionSuggestions.map((p) => (

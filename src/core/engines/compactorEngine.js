@@ -75,17 +75,23 @@ export function parseCompactionResponse(raw = '') {
     return String(raw || '').replace(/```[\s\S]*?```/g, '').trim().slice(0, 2200);
 }
 
-export function buildFirstPersonMemoryPrompt({ characterName = 'Character', userName = 'Master', messages = [] } = {}) {
+export function buildFirstPersonMemoryPrompt({ characterName = 'Character', userName = 'Master', messages = [], otherNames = [] } = {}) {
+    const others = (Array.isArray(otherNames) ? otherNames : []).map((n) => String(n || '').trim()).filter(Boolean);
+    const groupLine = others.length > 0
+        ? `This is a GROUP chat with ${others.join(', ')} and ${userName}. Mention the others naturally where they matter.`
+        : '';
     const transcript = (Array.isArray(messages) ? messages : [])
-        .slice(-8)
-        .map((m) => `${m.role === 'user' ? userName : characterName}: ${String(m.content || '').slice(0, 320)}`)
+        .slice(-10)
+        .map((m) => `${m.role === 'user' ? userName : (m.speakerName || characterName)}: ${String(m.content || '').slice(0, 320)}`)
         .join('\n');
     return [
-        `Write ONE memorable first-person diary/memory note AS ${characterName} (using "I", "me", "my") about something worth remembering from this exchange.`,
-        'Return ONLY JSON: {"text": "first-person memory (1-2 sentences)", "keywords": ["kw1", "kw2", "kw3"]}',
+        `Write ONE durable first-person diary/memory note AS ${characterName} (using "I", "me", "my") about something meaningful worth remembering from this exchange.`,
+        groupLine,
+        'If the exchange is purely mundane filler, small talk, or greetings with NOTHING meaningful worth remembering long-term, reply with ONLY: {"skip": true}',
+        'Otherwise return ONLY JSON: {"text": "first-person memory (1-2 sentences)", "keywords": ["specific_kw1", "specific_kw2", "specific_kw3"]}',
         '',
         transcript,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 }
 
 export function parseFirstPersonMemoryResponse(raw = '') {
@@ -93,7 +99,10 @@ export function parseFirstPersonMemoryResponse(raw = '') {
         const match = String(raw || '').match(/\{[\s\S]*\}/);
         if (!match) return null;
         const parsed = JSON.parse(match[0]);
-        const text = String(parsed.text || '').trim().slice(0, 420);
+        if (parsed?.skip === true) return { skipped: true };
+        const rawText = String(parsed?.text ?? parsed?.memory ?? '').trim();
+        if (rawText.toUpperCase() === 'NONE') return { skipped: true };
+        const text = rawText.slice(0, 420);
         if (!text) return null;
         const keywords = Array.isArray(parsed.keywords)
             ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)

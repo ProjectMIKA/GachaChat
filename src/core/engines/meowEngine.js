@@ -191,7 +191,7 @@ export function resolveActiveLiveLocation(character, nowMs = Date.now()) {
     const live = character?.liveLocation;
     if (!live || typeof live !== 'object' || !live.place) return null;
     const source = String(live.source || '').toLowerCase();
-    const allowedSources = new Set(['pinned', 'xml', 'geofence', 'live']);
+    const allowedSources = new Set(['pinned', 'xml', 'geofence', 'context', 'live']);
     if (!allowedSources.has(source)) return null;
     const ts = Number(live.timestamp) || 0;
     if (source !== 'pinned' && ts > 0 && nowMs - ts > LIVE_PING_TTL_MS) {

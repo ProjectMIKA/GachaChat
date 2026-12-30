@@ -380,6 +380,357 @@ export function estimatePromptTokens(tagList) {
     return total;
 }
 
+// ─── Universal Tag Scrubber, Directive Decoder & Live Stream Filter ──────────
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const SCRUB_MEMORY_KEYS = [
+    'memory', 'memories', 'new_memory', 'new_memories', 'memory_update', 'update_memory',
+    'memory_log', 'saved_memory', 'save_memory', 'remember', 'remember_this', 'memorize',
+    'mental_note', 'note_to_self', 'long_term_memory', 'longterm_memory', 'core_memory',
+    'permanent_memory', 'important', 'fact', 'facts',
+];
+const SCRUB_LOCATION_KEYS = ['location', 'current_location', 'location_update', 'update_location'];
+const SCRUB_WARDROBE_KEYS = ['wardrobe', 'wardrobe_addition', 'wardrobe_update', 'new_outfit', 'outfit', 'outfit_update', 'clothing', 'clothes'];
+const SCRUB_ROUTINE_KEYS = ['routine', 'routine_update', 'life_event', 'schedule', 'schedule_update', 'update_schedule'];
+const SCRUB_VIP_KEYS = ['drop_vip', 'drop_vip_set', 'vip_drop', 'vip_set_drop'];
+const SCRUB_IMAGE_KEYS = ['image', 'image_prompt', 'image_tags', 'image_request', 'photo', 'photo_prompt', 'photo_request', 'pic', 'picture', 'selfie', 'img', 'danbooru', 'danbooru_tags', 'tags', 'prompt'];
+
+const SCRUB_ALL_KEYS = [
+    ...SCRUB_MEMORY_KEYS,
+    ...SCRUB_LOCATION_KEYS,
+    ...SCRUB_WARDROBE_KEYS,
+    ...SCRUB_ROUTINE_KEYS,
+    ...SCRUB_VIP_KEYS,
+    ...SCRUB_IMAGE_KEYS,
+];
+
+const SCRUB_CATEGORY_BY_KEY = new Map();
+SCRUB_MEMORY_KEYS.forEach((k) => SCRUB_CATEGORY_BY_KEY.set(k, 'memory'));
+SCRUB_LOCATION_KEYS.forEach((k) => SCRUB_CATEGORY_BY_KEY.set(k, 'location'));
+SCRUB_WARDROBE_KEYS.forEach((k) => SCRUB_CATEGORY_BY_KEY.set(k, 'wardrobe'));
+SCRUB_ROUTINE_KEYS.forEach((k) => SCRUB_CATEGORY_BY_KEY.set(k, 'routine'));
+SCRUB_VIP_KEYS.forEach((k) => SCRUB_CATEGORY_BY_KEY.set(k, 'vip'));
+SCRUB_IMAGE_KEYS.forEach((k) => SCRUB_CATEGORY_BY_KEY.set(k, 'image'));
+
+const SCRUB_LABEL_ALT = SCRUB_ALL_KEYS
+    .map((k) => k.split('_').map(escapeRe).join('[\\s_-]+'))
+    .join('|');
+
+const DIRECTIVE_PROBE = /[[{<【（《(]|\*{1,2}[ \t]*[A-Za-z][A-Za-z_\- ]{0,50}:|(?:^|\n)[ \t]*(?:[-•>]+[ \t]*)?\*{0,2}[A-Za-z][A-Za-z_\- ]{0,50}:|(?:sent a photo|shared an image) depicting/i;
+
+const BRACKET_DIRECTIVE_REGEX = new RegExp(
+    '(\\[\\[|\\[|\\{\\{|\\{|\\(\\(|\\(|【|《|<<|<)'
+    + '[ \\t]*((?:' + SCRUB_LABEL_ALT + ')(?:s)?)(?![a-zA-Z])[ \\t]*'
+    + '[:\\-]\\s*'
+    + '([\\s\\S]*?)'
+    + '(\\]\\]|\\]|\\}\\}|\\}|\\)\\)|\\)|】|》|>>|>)',
+    'gi',
+);
+const BOLD_DIRECTIVE_REGEX = new RegExp(
+    '\\*\\*[ \\t]*((?:' + SCRUB_LABEL_ALT + ')(?:s)?)(?![a-zA-Z])[ \\t]*[:\\-][ \\t]*\\*\\*[ \\t]*([^\\n]*)',
+    'gi',
+);
+const ASTERISK_DIRECTIVE_REGEX = new RegExp(
+    '\\*[ \\t]*((?:' + SCRUB_LABEL_ALT + ')(?:s)?)(?![a-zA-Z])[ \\t]*[:\\-][ \\t]*([^*\\n]{0,240}?)\\s*\\*',
+    'gi',
+);
+const LINE_DIRECTIVE_REGEX = new RegExp(
+    '(?:^|\\n)[ \\t]*(?:[-•>]+[ \\t]+)?((?:' + SCRUB_LABEL_ALT + ')(?:s)?)(?![a-zA-Z])[ \\t]*:[ \\t]*([^\\n]+)',
+    'gi',
+);
+const NOISE_PAYLOAD_REGEX = /^(?:none|null|nil|n\/?a|undefined|false|true|yes|no|[-–—_*=.\s]+)$/i;
+const SYSTEM_EVENT_DIRECTIVE_REGEX = /(?:<[/\\]?System[._\s-]Event[^>]*>)?\s*(?:The character\s+)?(?:sent a photo|shared an image)\s+depicting:\s*([\s\S]*?)(?:<\/(?:System[._\s-]Event|[a-zA-Z0-9_.-]+)>|(?:\r?\n){2,}|$)/gi;
+
+function classifyDirectiveLabel(rawLabel) {
+    const key = String(rawLabel || '').toLowerCase().replace(/[\s-]+/g, '_').replace(/[^a-z_]/g, '').replace(/_+$/, '');
+    if (SCRUB_CATEGORY_BY_KEY.has(key)) return SCRUB_CATEGORY_BY_KEY.get(key);
+    if (key.endsWith('s') && SCRUB_CATEGORY_BY_KEY.has(key.slice(0, -1))) return SCRUB_CATEGORY_BY_KEY.get(key.slice(0, -1));
+    return null;
+}
+
+function cleanDirectivePayload(payload) {
+    let p = String(payload || '').trim();
+    if (!p) return '';
+    p = p.replace(/^[\s"'`]+/, '').replace(/[\s"'`]+$/, '').trim();
+    p = p.replace(/^[\]}>)】》\s]+/, '').replace(/[[{<(《【\s]+$/, '').trim();
+    if (!p || NOISE_PAYLOAD_REGEX.test(p)) return '';
+    return p;
+}
+
+export function extractBracketDirectives(text) {
+    const result = {
+        clean: String(text || ''),
+        memory: '',
+        location: '',
+        wardrobe: '',
+        routine: '',
+        vip: '',
+        imageTags: '',
+        systemEventImageTags: '',
+    };
+    if (!text || !DIRECTIVE_PROBE.test(text)) return result;
+
+    let work = String(text);
+    const absorb = (category, rawPayload, { fromSystemEvent = false } = {}) => {
+        const p = (category === 'vip' && /^(?:true|false)\s*$/i.test(String(rawPayload || '').trim()))
+            ? String(rawPayload).trim().toLowerCase()
+            : cleanDirectivePayload(rawPayload);
+        if (!p) return;
+        if (category === 'memory') result.memory += `${p}\n`;
+        else if (category === 'location') result.location += `${p}\n`;
+        else if (category === 'wardrobe') result.wardrobe += `${p}\n`;
+        else if (category === 'routine') result.routine += `${p}\n`;
+        else if (category === 'vip') result.vip += `${p}\n`;
+        else if (category === 'image') {
+            result.imageTags += `${p}\n`;
+            if (fromSystemEvent) result.systemEventImageTags += `${p}\n`;
+        }
+    };
+
+    work = work.replace(SYSTEM_EVENT_DIRECTIVE_REGEX, (_match, payload) => {
+        absorb('image', payload, { fromSystemEvent: true });
+        return '';
+    });
+    work = work.replace(/<System[._\s-]Event\b[^>]*>[\s\S]*?<\/System[._\s-]Event\s*>/gi, '');
+    work = work.replace(/<System[._\s-]Event\b[^>]*>[\s\S]*$/gi, '');
+    work = work.replace(/<\/?System[._\s-]Event[^>]*>/gi, '');
+
+    work = work.replace(BRACKET_DIRECTIVE_REGEX, (match, _opener, label, payload) => {
+        const category = classifyDirectiveLabel(label);
+        if (!category) return match;
+        absorb(category, payload);
+        return '';
+    });
+    work = work.replace(BOLD_DIRECTIVE_REGEX, (match, label, payload) => {
+        const category = classifyDirectiveLabel(label);
+        if (!category) return match;
+        absorb(category, payload);
+        return '';
+    });
+    work = work.replace(ASTERISK_DIRECTIVE_REGEX, (match, label, payload) => {
+        const category = classifyDirectiveLabel(label);
+        if (!category) return match;
+        absorb(category, payload);
+        return '';
+    });
+    work = work.replace(LINE_DIRECTIVE_REGEX, (match, label, payload) => {
+        const category = classifyDirectiveLabel(label);
+        if (!category) return match;
+        absorb(category, payload);
+        return '';
+    });
+
+    result.imageTags = result.imageTags.replace(/\n/g, ', ').replace(/,\s*,/g, ',').replace(/,\s*$/, '').trim();
+    result.systemEventImageTags = result.systemEventImageTags.replace(/\n/g, ', ').replace(/,\s*,/g, ',').replace(/,\s*$/, '').trim();
+    result.clean = work;
+    return result;
+}
+
+export function scrubNakedTagLines(text) {
+    if (!text || text.indexOf(',') === -1) return text || '';
+    const isStrictTag = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
+    const isTagShapedLine = (line) => {
+        const t = line.trim();
+        if (!t || t.length > 160) return false;
+        if (/^(?:image\s*prompt|tags?|prompt)\s*[:-]/i.test(t)) return true;
+        if (/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{2B00}-\u{2BFF}]/u.test(t)) return false;
+        if (/[.!?"'()[\]{}]/.test(t.replace(/_/g, ''))) return false;
+        return t === t.toLowerCase();
+    };
+    const isNakedTagBlock = (blockText) => {
+        const segs = blockText.split(',').map((s) => s.trim()).filter(Boolean);
+        if (segs.length < 2) return false;
+        if (/^(?:image\s*prompt|tags?|prompt)\s*[:-]/i.test(blockText)) return true;
+        if (segs.some((s) => isStrictTag.test(s)) && segs.length >= 3) return true;
+        if (/^selfie\b/i.test(blockText) && segs.some((s) => s.split(/\s+/).length >= 2 || isStrictTag.test(s))) return true;
+        return false;
+    };
+    const lines = String(text).split('\n');
+    let start = lines.length;
+    while (start > 0 && (lines.length - start) < 4 && isTagShapedLine(lines[start - 1])) start -= 1;
+    if (start >= lines.length) return String(text);
+    const block = lines.slice(start).join(' ').replace(/,\s*$/, '');
+    if (isNakedTagBlock(block)) return lines.slice(0, start).join('\n').replace(/[ \t]+$/, '');
+    return String(text);
+}
+
+const KNOWN_MACHINE_TAGS = [
+    'think', 'thought',
+    'send_image', 'send-image', 'send_photo', 'send-photo', 'sendimage',
+    'image_prompt', 'image-prompt', 'photo_prompt', 'image_tags', 'image_url',
+    'photo_request', 'image_request',
+    'outfit', 'pose_and_expression', 'environment',
+    'heat', 'current_location', 'wardrobe_addition', 'routine_update', 'memory',
+    'System_Event', 'System.Event',
+    'drop_vip_set', 'battle_status', 'dream_state', 'paws_update',
+    'reply', 'speaker', 'message',
+    'image', 'pic', 'img', 'photo',
+];
+const KNOWN_MACHINE_TAG_ALT = KNOWN_MACHINE_TAGS.map(escapeRe).join('|');
+const KNOWN_CLOSED_TAG_RE = new RegExp(`<(?:${KNOWN_MACHINE_TAG_ALT})\\b[^>]*>[\\s\\S]*?<\\/(?:${KNOWN_MACHINE_TAG_ALT})\\s*>`, 'gi');
+const KNOWN_OPEN_TAG_RE = new RegExp(`<(?:${KNOWN_MACHINE_TAG_ALT})\\b[^>]*>[\\s\\S]*$`, 'gi');
+
+export function scrubXmlTags(text) {
+    let out = String(text ?? '');
+    if (!out) return '';
+    out = out.replace(KNOWN_CLOSED_TAG_RE, '');
+    out = out.replace(KNOWN_OPEN_TAG_RE, '');
+    out = out.replace(/<([a-zA-Z][a-zA-Z0-9_.:-]*)(?:\s+[^>]*)?>[\s\S]*?<\/\1\s*>/gi, '');
+    out = out.replace(/<\/?[a-zA-Z][a-zA-Z0-9_.:-]*(?:\s+[^>]*)?\/?>/gi, '');
+    out = out.replace(/<\/?[a-zA-Z][a-zA-Z0-9_.:-]*[^>]*$/g, '');
+    out = out.replace(/\[(?:IMG|IMAGE|PIC|URL|SEND_PHOTO)\]/gi, '');
+    return out;
+}
+
+export function scrubAssistantReply(rawText, { stripAsterisks = false } = {}) {
+    const raw = String(rawText ?? '').replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
+    const bracket = extractBracketDirectives(raw);
+    let clean = scrubXmlTags(bracket.clean);
+    clean = scrubNakedTagLines(clean);
+    if (stripAsterisks) clean = clean.replace(/\*[^*\n]*\*/g, '');
+    clean = clean.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    return {
+        clean,
+        memory: bracket.memory.trim(),
+        location: bracket.location.trim(),
+        wardrobe: bracket.wardrobe.trim(),
+        routine: bracket.routine.trim(),
+        vip: bracket.vip.trim(),
+        imageTags: bracket.imageTags.trim(),
+        systemEventImageTags: bracket.systemEventImageTags.trim(),
+    };
+}
+
+const REASONING_TAG_NAMES = new Set(['think', 'thought']);
+const MAX_OPEN_TAG_BUFFER = 120;
+
+export function createProseStreamFilter({ onReasoning, rawStream = false } = {}) {
+    let pending = '';
+    let activeTag = null;
+    let trimLeadingAfterTag = false;
+
+    function shouldInterceptTag(tagName) {
+        if (!tagName) return false;
+        if (rawStream) return REASONING_TAG_NAMES.has(tagName);
+        return true;
+    }
+
+    function process(flushAll = false) {
+        let emit = '';
+        while (pending.length > 0) {
+            if (activeTag) {
+                const closeRe = new RegExp(`<\\/${escapeRe(activeTag.name)}\\s*>`, 'i');
+                const match = closeRe.exec(pending);
+                if (match) {
+                    if (activeTag.isReasoning && match.index > 0) {
+                        try { onReasoning?.(pending.slice(0, match.index)); } catch { /* ignore */ }
+                    }
+                    const shouldTrim = activeTag.trimAfter;
+                    pending = pending.slice(match.index + match[0].length);
+                    activeTag = null;
+                    if (shouldTrim) trimLeadingAfterTag = true;
+                    continue;
+                }
+                if (flushAll) {
+                    if (activeTag.isReasoning && pending) {
+                        try { onReasoning?.(pending); } catch { /* ignore */ }
+                    }
+                    pending = '';
+                    break;
+                }
+                const lastLt = pending.lastIndexOf('<');
+                if (lastLt !== -1 && (pending.length - lastLt) < (activeTag.name.length + 12)) {
+                    const tail = pending.slice(lastLt);
+                    const prefixOfClose = `</${activeTag.name}`;
+                    const lowerTail = tail.toLowerCase();
+                    const isPartialClose = lowerTail.length === 1
+                        || prefixOfClose.startsWith(lowerTail)
+                        || (lowerTail.startsWith(prefixOfClose) && /^\s*$/.test(lowerTail.slice(prefixOfClose.length)));
+                    if (isPartialClose) {
+                        if (activeTag.isReasoning && lastLt > 0) {
+                            try { onReasoning?.(pending.slice(0, lastLt)); } catch { /* ignore */ }
+                        }
+                        pending = tail;
+                        break;
+                    }
+                }
+                if (activeTag.isReasoning) {
+                    try { onReasoning?.(pending); } catch { /* ignore */ }
+                }
+                pending = '';
+                break;
+            }
+
+            if (trimLeadingAfterTag) {
+                const trimmed = pending.replace(/^[\s\r\n]+/, '');
+                if (trimmed.length === 0) { pending = ''; break; }
+                pending = trimmed;
+                trimLeadingAfterTag = false;
+            }
+
+            const ltIdx = pending.indexOf('<');
+            if (ltIdx === -1) { emit += pending; pending = ''; break; }
+            if (ltIdx > 0) { emit += pending.slice(0, ltIdx); pending = pending.slice(ltIdx); }
+            if (pending.length === 1) {
+                if (flushAll) { emit += pending; pending = ''; }
+                break;
+            }
+            if (!/[a-zA-Z/]/.test(pending[1])) {
+                emit += '<';
+                pending = pending.slice(1);
+                continue;
+            }
+            const gtIdx = pending.indexOf('>');
+            if (gtIdx === -1) {
+                if (flushAll || pending.indexOf('\n') !== -1 || pending.length > MAX_OPEN_TAG_BUFFER) {
+                    emit += pending;
+                    pending = '';
+                }
+                break;
+            }
+            const rawTag = pending.slice(0, gtIdx + 1);
+            const tagMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9_.:-]*)(?:\s[^>]*)?(\/?)>$/.exec(rawTag);
+            if (!tagMatch) {
+                emit += '<';
+                pending = pending.slice(1);
+                continue;
+            }
+            const isClosing = tagMatch[1] === '/';
+            const tagName = tagMatch[2].toLowerCase();
+            const isSelfClosing = tagMatch[3] === '/';
+            if (!shouldInterceptTag(tagName)) {
+                emit += rawTag;
+                pending = pending.slice(gtIdx + 1);
+                continue;
+            }
+            pending = pending.slice(gtIdx + 1);
+            if (isClosing || isSelfClosing) continue;
+            const isReasoning = REASONING_TAG_NAMES.has(tagName);
+            activeTag = { name: tagName, isReasoning, trimAfter: isReasoning };
+        }
+        return emit;
+    }
+
+    return {
+        push(chunk) {
+            if (chunk) pending += String(chunk);
+            return process(false);
+        },
+        flush() {
+            return process(true);
+        },
+    };
+}
+
+export const PHOTO_CONTRACT_OOB = [
+    '[IMAGE SHARING]',
+    'You can share a visual moment, snapshot, or selfie from the scene when it feels right — most turns are just normal conversation without images.',
+    '- Normal message (no image): append <send_image>false</send_image> at the very end of your response.',
+    '- Sharing an image (when asked, when showing what you are doing, or when a moment genuinely calls for it): append <send_image>true</send_image> at the very end of your response. The camera desk handles the image tags — do NOT write tags, prompts, or camera directions yourself.',
+    '- AGREEMENT: never describe sending or showing an image unless you output <send_image>true</send_image>.',
+    '- NEVER write <System_Event> tags or "Shared an image depicting:" lines — ONLY use <send_image>true</send_image> to send a photo.',
+].join('\n');
+
 // ─── Photo Envelope & Consent Gate ────────────────────────────────────────────
 const PHOTO_REQUEST_RE = /\b(?:send|show|take|snap|share)\s+(?:me\s+)?(?:a\s+)?(?:pic(?:ture)?|photo|selfie|image|snap|shot)\b|\bcan i see (?:you|what you(?:'re| are) wearing)\b/i;
 
@@ -399,15 +750,70 @@ export function resolvePromptingStyle(imageSettings = {}) {
 }
 
 export function extractPhotoEnvelope(rawText = '') {
-    let text = String(rawText || '');
+    const raw = String(rawText || '');
     let wantsPhoto = false;
+    let sendImageVerdict = '';
     let hint = '';
-    text = text.replace(/<send_image(?:\s+reason\s*=\s*["']([^"']*)["'])?\s*(?:\/>|>([\s\S]*?)<\/send_image>)/gi, (_m, attr, body) => {
-        wantsPhoto = true;
-        hint = String(body || attr || '').trim().slice(0, 400);
+    let salvagedFromHallucination = false;
+
+    const closedPromptMatch = /<(?:image_prompt|image-prompt|photo_prompt)\b[^>]*>([\s\S]*?)<\/(?:image_prompt|image-prompt|photo_prompt)\s*>/i.exec(raw);
+    const hadClosedImagePrompt = Boolean(closedPromptMatch);
+    let rawImagePrompt = closedPromptMatch ? String(closedPromptMatch[1] || '').trim() : '';
+    if (!hadClosedImagePrompt) {
+        const openMatch = /<(?:image_prompt|image-prompt|photo_prompt)\b[^>]*>([\s\S]*)$/i.exec(raw);
+        if (openMatch) {
+            rawImagePrompt = String(openMatch[1] || '').replace(/<\/?(?:send_image|heat)\b[^>]*>[\s\S]*$/i, '').trim();
+        }
+    }
+
+    let text = raw.replace(/<send_image(?:\s+reason\s*=\s*["']([^"']*)["'])?\s*(?:\/>|>([\s\S]*?)<\/send_image\s*>)/gi, (_m, attr, body) => {
+        const inner = String(body || attr || '').trim();
+        if (/^(?:false|no|0)$/i.test(inner)) {
+            sendImageVerdict = 'false';
+            wantsPhoto = false;
+        } else if (/^(?:true|yes|1)$/i.test(inner)) {
+            sendImageVerdict = 'true';
+            wantsPhoto = true;
+        } else {
+            sendImageVerdict = 'true';
+            wantsPhoto = true;
+            if (inner) hint = inner.slice(0, 400);
+        }
         return '';
     });
-    return { wantsPhoto, hint, cleanText: text.trim() };
+
+    text = text
+        .replace(/<send_image\b[^>]*>[\s\S]*$/gi, '')
+        .replace(/<(?:image_prompt|image-prompt|photo_prompt)\b[^>]*>[\s\S]*?<\/(?:image_prompt|image-prompt|photo_prompt)\s*>/gi, '')
+        .replace(/<(?:image_prompt|image-prompt|photo_prompt)\b[^>]*>[\s\S]*$/gi, '')
+        .replace(/<\/?(?:outfit|pose_and_expression|environment)\b[^>]*>/gi, '');
+
+    if (rawImagePrompt && !hint) {
+        const outfit = /<outfit\b[^>]*>([\s\S]*?)<\/outfit\s*>/i.exec(rawImagePrompt)?.[1]?.trim() || '';
+        const pose = /<pose_and_expression\b[^>]*>([\s\S]*?)<\/pose_and_expression\s*>/i.exec(rawImagePrompt)?.[1]?.trim() || '';
+        const env = /<environment\b[^>]*>([\s\S]*?)<\/environment\s*>/i.exec(rawImagePrompt)?.[1]?.trim() || '';
+        hint = (outfit || pose || env) ? [outfit, pose, env].filter(Boolean).join(', ') : rawImagePrompt;
+    }
+
+    const bracket = extractBracketDirectives(text);
+    if (!hadClosedImagePrompt && !hint && bracket.imageTags && sendImageVerdict !== 'false') {
+        hint = bracket.imageTags.slice(0, 400);
+        wantsPhoto = true;
+        salvagedFromHallucination = true;
+    }
+
+    const cleanText = scrubNakedTagLines(scrubXmlTags(bracket.clean))
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+    return {
+        wantsPhoto,
+        sendImageVerdict,
+        hint,
+        salvagedFromHallucination,
+        cleanText,
+    };
 }
 
 export function decideSendsPhoto({ userText = '', envelopeWantsPhoto = false, selfieAutonomy = true, proactiveSelfies = false } = {}) {

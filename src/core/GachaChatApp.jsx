@@ -45,6 +45,8 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         freePool: null,
         bridgeStatus: {},
         cloudStatus: {},
+        groupActivityById: {},
+        groupTelemetry: null,
         isStreaming: false,
         streamingText: '',
         toast: '',
@@ -138,9 +140,11 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
     const handleSelectChat = (id, isGroup) => {
         if (isGroup) {
             setActiveGroupId(id);
+            host.selectGroup?.(id);
             setScreen('chat');
         } else {
             setActiveGroupId('');
+            host.selectGroup?.('');
             host.selectCharacter?.(id);
             setScreen('chat');
         }
@@ -224,6 +228,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     freePool={state.freePool}
                     bridgeStatus={state.bridgeStatus}
                     cloudStatus={state.cloudStatus}
+                    groupTelemetry={state.groupTelemetry}
                     host={host}
                     onBack={() => setScreen(activeCharacter || activeGroup ? 'chat' : 'inbox')}
                     onOpenBridgeDeck={caps.hasBridgeClient ? () => setScreen('bridge') : null}
@@ -275,6 +280,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                             messages={activeMessages}
                             isStreaming={state.isStreaming}
                             streamingText={state.streamingText}
+                            groupActivity={activeGroup ? (state.groupActivityById?.[activeGroup.id] || null) : null}
                             settings={state.settings}
                             kvAudit={state.kvAudit}
                             host={host}
