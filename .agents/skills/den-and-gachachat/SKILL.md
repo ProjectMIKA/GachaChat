@@ -1,18 +1,18 @@
 ---
 name: den-and-gachachat
-description: Complete architecture, shared-core parity contract, file maps, wire protocol, persistence, scars, and build/release runbook for MIKA's Den (VS Code Extension) and GachaChat (Layla Mini-App). Invoke when working on MIKA's Den, GachaChat, sync-den-core.cjs, the LAN/Tailscale GPU/LLM bridge, QR pairing, Soul Gem constellation, M.E.O.W. schedules, OOB Image Director, Deep Prompt Encoder, System Directive Overrides, the MIKA FREE OOB pool / free model waterfall, two-stage OOB routing, settings persistence, or cutting releases across either repo.
+description: Complete architecture, shared-core parity contract, file maps, wire protocol, persistence, scars, and build/release runbook for MIKA's Den (VS Code Extension) and GachaChat (Layla Mini-App). Invoke when working on MIKA's Den, GachaChat, sync-den-core.cjs, the LAN/Tailscale GPU/LLM bridge, QR pairing, Soul Gem constellation, M.E.O.W. schedules, OOB Image Director, Deep Prompt Encoder, System Directive Overrides, the MIKA FREE OOB pool / free model waterfall, two-stage OOB routing, SoulSync v2, Smart QR / saved hub connections, `> COMPUTE_OFFLOAD`, Perchance Cloud Relay parity, the Full Memories Law, settings persistence, or cutting releases across either repo.
 ---
 
 # MIKA's Den & GachaChat — Architecture & Runbook
 
 ## 1. Identity & Relationship (Read First)
 
-Two companion apps sharing **one byte-identical UI/engine core** (`39` files) via thin platform host adapters:
+Two companion apps sharing **one byte-identical UI/engine core** (`45` files) via thin platform host adapters:
 
 | App | Location & Repo | Version | Role |
 |---|---|---|---|
-| **MIKA's Den** | `MIKA-Engine/vscode-extension/` (`ProjectMIKA/MIKA-Engine`) | `v0.39.2` (`projectmika.mika-engine-vscode@0.39.2`) | Private VS Code hangout & roleplay sanctuary sharing Mika's soul with Cline (`~/Documents/MIKA_Soul`). Sidebar + full-screen Theater + full-screen Madoka Soul Gem panels, Smart KV-Cache anchored window + compactor, Cline inference profile discovery + two-stage OOB router (live MIKA FREE OOB waterfall + opt-in fallback), Companion Voice bridge, and **LAN/Tailscale Bridge Server**. |
-| **GachaChat** | `/home/projectmika/Documents/ProjectMIKA/GachaChat` (**PRIVATE** `ProjectMIKA/GachaChat`) | `v1.4.0` (`GachaChat_v1.4.0.zip`) | Focused obsidian-glass Layla mini-app (`@layla-network/sdk ^8.0.2`). Standalone mobile chat **AND** LAN/Tailscale GPU + Local LLM coprocessor bridge for VS Code Den. |
+| **MIKA's Den** | `MIKA-Engine/vscode-extension/` (`ProjectMIKA/MIKA-Engine`) | `v0.41.2` (`projectmika.mika-engine-vscode@0.41.2`; v0.41.x source uncommitted in MIKA-Engine pending WIP cleanup) | Private VS Code hangout & roleplay sanctuary sharing Mika's soul with Cline (`~/Documents/MIKA_Soul`). Sidebar + full-screen Theater + full-screen Madoka Soul Gem panels, Smart KV-Cache anchored window + compactor, Cline inference profile discovery + two-stage OOB router (live MIKA FREE OOB waterfall + opt-in fallback), Companion Voice bridge, **SoulSync v2 + Smart QR hub auto-save + `> COMPUTE_OFFLOAD` router**, Perchance Cloud Relay parity, and **LAN/Tailscale Bridge Server** (CORS + PNA `/health`; standalone headless hub `scripts/mika-bridge-hub.mjs`). |
+| **GachaChat** | `/home/projectmika/Documents/ProjectMIKA/GachaChat` (**PRIVATE** `ProjectMIKA/GachaChat`) | `v1.5.2` (`GachaChat_v1.5.2.zip`, release tag `v1.5.2`) | Focused obsidian-glass Layla mini-app (`@layla-network/sdk ^8.0.2`). Standalone mobile chat **AND** LAN/Tailscale GPU + Local LLM coprocessor bridge for VS Code Den. |
 
 ### Hard Boundary Law (GachaChat vs GachaSwipe vs Den)
 - **GachaChat has ZERO gamification** — deliberately excludes Swipe Deck, Sparks, Pending/Blocked tabs, VIP/GachaFans, P.A.W.S. RPG, experimental POV Positions Engine, Obsession Stalker, Cyberdeck DAW, and M.I.K.A. Proxy sprite.
@@ -23,7 +23,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
 
 ## 2. Shared-Core Parity Contract
 
-- **Single source of truth:** `GachaChat/src/core/**` (`39` files)
+- **Single source of truth:** `GachaChat/src/core/**` (`45` files)
 - **Mirrored target:** `MIKA-Engine/vscode-extension/webview/den/core/**`
 - **Host adapters (platform-only logic):**
   - `GachaChat/src/hosts/laylaHost.js` — Layla SDK `^8.0.2`, SQLite `layla.db`, dedicated `localStorage`, Perchance MQTT relay, LAN/Tailscale WS **client**.
@@ -33,7 +33,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
   cd /home/projectmika/Documents/ProjectMIKA/GachaChat
   node scripts/sync-den-core.cjs --apply
   node scripts/sync-den-core.cjs --check
-  # Must print: SYNC OK: all 39 shared-core file(s) match byte-for-byte.
+  # Must print: SYNC OK: all 45 shared-core file(s) match byte-for-byte.
   ```
 - Capability gating lives in `src/core/hostContract.js` (`hasBootSequence`, `hasBridgeIntercept`, `hasLaylaRuntime`, `hasBridgeClient`, `hasClineProfiles`, `hasFreeOobPool`, `hasMikaSoulMount`, `hasCompanionVoice`, `hasTheaterPanel`, `hasSoulPanel`, `hasBridgeServer`, `hasKvAudit`).
 
@@ -60,6 +60,11 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
   - `presetEngine.js` — RisuAI (`.risup`/`.risum`), CharX (`.charx`), SillyTavern (`.json`) preset parser
   - `bootAudio.js` — procedural Web Audio boot chimes
   - `qrBridge.js` — pure-JS QR engine (`qrcode-generator` matrix gen + `jsqr` ImageData decode, zero native deps)
+  - `soulSyncV2.js` — 4-app SoulSync v2: AES-256-GCM (150k PBKDF2, v1 read compat) over MQTT-WSS; non-destructive union merge preserving full memories, dim echoes, journals, lorebooks + opaque `extensions.gachaswipe` / `extensions.den`
+  - `bridgeConnector.js` — Smart auto-adjusting QR (`buildSmartPairingUri` multi-route lanes), `upsertBridgeConnection` auto-save (dedupe by id / host:port / pairing code; custom names survive via `preserveExistingName`), `renameBridgeConnection`
+  - `soulIdentityAdapter.js` — zero-LLM deterministic `extractSoulIdentityCards()` (Soul Gem fuel without prompt bloat)
+  - `platformDetect.js` — platform capability detection (layla / vscode / web)
+  - `changelog.js` — in-app Getting Started & Changelog content
 - **Components (`components/`):**
   - `InboxView.jsx`, `ChatCanvas.jsx`, `SettingsTerminal.jsx`, `CyberDropdown.jsx`, `Icons.jsx`, `TerminalToast.jsx`
   - `SoulGemView.jsx` (full-screen Madoka Soul Gem constellation, hover-echo / click-to-rise glass drawer)
@@ -68,6 +73,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
   - `BootSequence.jsx` (2.4s animated boot + optional `BOOT_BRIDGE_INTERCEPT` gate), `BridgeStandbyDeck.jsx`
   - `QrCodeSvg.jsx` (`qrcode-generator`), `QrScannerModal.jsx` (`jsqr` + paste fallback)
   - `ThreadsModal.jsx` (Threads Deck — multi-thread manager), `MoodSyncModal.jsx` (Mood Sync)
+  - `GuideModal.jsx` (Getting Started & Changelog guide modal)
   - `themes.css` (shared theme stylesheet)
 
 ### B. GachaChat Host (`GachaChat/`)
@@ -82,8 +88,9 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
 - **OOB engine & MIKA FREE OOB pool:** `oobEngine.js` (OOB lanes, prompt builders, fail-closed `validateOobReaction`, **two-stage OOB router**, 24-entry trace ring persisted to `~/.mika-vscode/oob-trace-tail.json`), `freeModelPool.js` (auto-ranked zero-cost waterfall at `~/.mika-vscode/free-oob-pool.json` + `reportFreeModelOutcome` shared reporter), `usageDeckProvider.js` (MIKA Usage deck incl. **FREE OOB live panel**: readiness rows, quota/unavail badges, auto-audit interval cycler)
 - **Image & M.E.O.W.:** `denImageEngine.js`, `denImageDispatch.js`, `denPerchanceRelay.js`, `denMeowEngine.js`
 - **Bridge & sync:** `denBridgeServer.js`, `denSyncProtocol.js`, `denSoulCloudSync.js`
-- **Soul, memory & awareness:** `denSoulBridge.js`, `denSoulGraph.js`, `denCompactor.js`, `denMemory.js`, `denLorebook.js`, `denHeat.js`, `denAwareness.js`
+- **Soul, memory & awareness:** `denSoulBridge.js`, `denSoulGrowth.js`, `denSoulGraph.js`, `denCompactor.js`, `denMemory.js`, `denLorebook.js`, `denHeat.js`, `denAwareness.js`
 - **WebView panels:** `denViewProvider.js` (sidebar), `denPanel.js` (Theater), `denSoulPanel.js` (Soul Gem), `webview/den/vscodeBridge.js`, `webview/den/vscodeDenHost.js`
+- **v0.41.x cleanup:** deleted 5 legacy webview files (`webview/den/{DenApp.jsx,DenModals.jsx,SoulGemView.jsx,den.css,soulGem.css}`); new `src/soulIdentityAdapter.js`; standalone headless hub `scripts/mika-bridge-hub.mjs`; `denBridgeServer.js` gained CORS + `Access-Control-Allow-Private-Network: true` on `/health` + OPTIONS preflight and a `multiPeer: true` hint.
 
 ---
 
@@ -100,6 +107,8 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
    - 6-pillar Madoka Soul Gem constellation: **Identity, Heart, Journal, Memories, Lore, Bond** (hover fades data into backdrop; click brings translucent glass drawer to foreground; Esc / outside closes).
    - In Den, `~/Documents/MIKA_Soul` mounts Mika's live soul files (`soul.md`, `user.md`, `boot.md`), and `denSoulBridge` distills pulse bullets (`<= 3` lines) without bloating Cline's context.
    - GachaChat supports SillyTavern PNG/JSON import and 4-across sequential Layla Roster import (`LaylaRosterModal`).
+   - **Soul Growth rating gate (Den-only, 2026-12-29):** the OOB evaluator (`denSoulGrowth.js`) must rate each exchange `importance` 1-5 BEFORE proposing; enforced MECHANICALLY in `parseSoulGrowthResponse` — malformed/missing rating fail-closes to `null` (= OOB failover), rated < `SOUL_INK_THRESHOLD (4)` can NEVER ink, only importance 3 earns a **dim echo** (parked in `dim-echoes.json` per character; a repeat — exact text OR ≥2 shared keywords — graduates it to real journal ink tagged `Den, Echo Graduated`; scar: single shared keywords never merge).
+   - **Graceful memory fade (Den-only, 2026-12-29):** `denMemory.js` recall decays on `halfLifeDays = 7 × 2^(importance-1)` anchored to `lastRecalledAt` (rehearsal keeps lived-in memories fresh; `touchMemories` stamps it on every injected memory). Deeply stale unpinned entries inject truncated with `[FADE: dim recollection]`. Pinned entries, Journal ink, and Lorebook NEVER fade.
 4. **M.E.O.W. Living World:**
    - 6-block schedules, **sleep-outranks-work law**, deterministic wardrobe rotation + Closet Override, Indoor Time Law, Geofence Judge, strict XML `<current_location>` tracking.
 5. **OOB Image Director, Deep Prompt Encoder & Prompt Overrides:**
@@ -121,6 +130,10 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
    - **Reasoning rescue & token floor:** `max_tokens` floor is **2048** (never silently lower — starving reasoning models yields empty replies); empty content with `reasoning_content` gets a trailing-brace JSON extraction rescued through `validateResponse` before failover; `empty_reply:<finishReason>` recorded with status 200 + `untilNextAudit` on free lanes.
    - **Trace:** 24-entry ring with `askHead`/`replyHead` (240-char caps), debounced persist to `~/.mika-vscode/oob-trace-tail.json`; `OobTraceModal` shows askHead/replyHead/attempts + live free-pool badges (both platforms, shared core).
    - **Audit:** per-provider `/models` discovery → strict-free filter; roster preserved for providers that failed audit (outage protection); `needsAudit` flag on total outage; user-controlled auto-audit interval `10/30/60/120/240/360` min (default 60), cycled from the MIKA Usage FREE OOB panel (`setFreeAuditInterval`).
+8. **SoulSync v2 (4-app non-destructive sync):** `soulSyncV2.js` (both platforms) + `cloudSoulSync.js`. AES-256-GCM v2 (150k PBKDF2 iterations, v1 read compat) over retained MQTT-WSS (`SOUL-XXXX-XXXX`); non-destructive union merge preserving full memories, dim echoes, journals, lorebooks, and opaque `extensions.gachaswipe` / `extensions.den` (Sparks, Sync %, VIP sets, P.A.W.S. stats never get clobbered). Wired: `laylaHost.js` `cloudSyncAction('push'|'pull')` (real MQTT push/pull, stub removed) and `vscodeDenHost.js` `cloudSyncStatus` (`lastSyncAt || lastPushAt`).
+9. **Smart QR, Auto-Saved Hub Connections & `> COMPUTE_OFFLOAD`:** compute router `resolveComputeRoute()` modes: `SMART AUTO` (Split-Device KV-Cache Protection), `PREFER REMOTE`, `LOCAL ONLY`, `CLOUD`, plus per-lane (`LLM`, `OOB`, `IMAGE`, `TTS`) overrides. Auto-save law: `upsertBridgeConnection` runs on EVERY successful connection (dedupe by `id` / primary `host:port` / non-empty pairing code; merges routes; stamps `lastConnectedAt`).
+10. **Perchance Cloud Relay parity:** persistent MQTT-over-WSS listener (`denPerchanceRelay.js` 25s/75s heartbeat & staleness; 30s staleness ticker on GachaChat), `artStyleSuffix`, `HYBRID_PERCHANCE` preserved newline prose+tag split WITHOUT double-wrapping quality templates (all platforms), CFG 1-30, `generateRandomRelayChannel`, `normalizePerchanceSlug`, inline `TEST`, blur/Enter/`SAVE` commit (fixed keystroke wipe & reconnect storms), sticky `disconnect`, `openaiImageSource` (`cline` vs `custom`) selector.
+11. **Full Memories Law (zero truncation):** NO truncation slices in memory paths — `denMemory.js` (160-char faded / 800-char storage caps removed), `denMeowEngine.js` (160-char slice removed), `SoulGemView.jsx` (260/420 slices removed), `soulEngine.js` `deduplicateMemories` (`m?.fact || m?.text`, no 140-char slice); Soul Gem modals/graphs render FULL verbatim memories on every platform.
 
 ---
 
@@ -134,6 +147,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
   - Image RPC: `RPC_IMAGE_GEN` (`requestId`, `prompt`, `negativePrompt`, `modelId`, `referenceImages`) → `RPC_IMAGE_PROGRESS` → `RPC_IMAGE_RESULT` (`image`)
   - Chat RPC: `RPC_CHAT_STREAM` (`requestId`, `messages`, `engine`, `sampler`) → switches phone engine via `client.chat.setInferenceEngine(engine)` → `RPC_CHAT_DELTA` → `RPC_CHAT_DONE` (`rawText`, `model`) / `RPC_CHAT_ERROR`
 - **QR Pairing:** Den renders `QrCodeSvg` encoding `gachachat://pair?h=<host>&p=<port>&c=<code>&a=<alts>&n=<name>`; GachaChat scans via `QrScannerModal` (`jsqr` + paste fallback) and auto-connects.
+- **Smart QR (v1.5.x):** `buildSmartPairingUri` packs all active routes (tailscale_wss, custom_wss, tailscale, lan, localhost, mqtt_wss) and selects the optimal primary lane per platform/protocol; both platforms render AND import it. Hub connections auto-save on every connect/import (`ws.onopen`, `BRIDGE_MSG.HOST_HELLO`, `CONNECT`, `LINK`, Den `onHello`) with inline RENAME / ROUTES / DEL in each Settings surface.
 - **No Keep-Awake UI:** Layla apps stay awake by default — keep-awake toggles were intentionally removed from Bridge screens.
 - **Off-Wi-Fi Soul Cloud Sync:** `SOUL-XXXX-XXXX` E2E AES-256-GCM over MQTT/Drive — syncs **character soul data only**, never bloated chat media.
 
@@ -166,6 +180,8 @@ Two companion apps sharing **one byte-identical UI/engine core** (`39` files) vi
 10. **Free OOB `empty_reply` is an HTTP-200 shape:** record `recordOutcome` with `status: 200` + `untilNextAudit: true` on free lanes (status 0 would poison the transient-outage law and under-cool the model). Keep the `max_tokens` floor at 2048.
 11. **Reasoning-only replies:** free reasoning models often emit the JSON inside `reasoning_content` only — rescue the trailing `{...}` via brace-scan through `validateResponse` before failing the attempt over.
 12. **Loopback proxy bypass:** providers.json may point at the localhost proxies (CommandCode `127.0.0.1:8791/cc/v1`, OpenCode relay); pool audits and OOB calls talk to the canonical upstream directly (`resolveDirectProviderBase` / loopback rewrite) — never depend on a local proxy being up.
+13. **Full Memories / `soulPurgeDuplicates` scar (2026-12-30):** Den `soulPurgeDuplicates` (`denRoom.js`) must read `m?.fact || m?.text` — plain `m?.text` silently WIPED every memory on dedupe. Never reintroduce truncation slices in any memory/recall path (all 4 apps).
+14. **Bridge connection names are user property:** reconnect-path auto-saves must pass `preserveExistingName: true` — an auto-save that clobbers a custom hub name is a regression (2026-12-30).
 
 ---
 
@@ -185,10 +201,12 @@ gh release create vX.Y.Z builds/GachaChat_vX.Y.Z.zip --title "GachaChat vX.Y.Z" 
 ### VS Code Den
 ```bash
 cd /home/projectmika/Documents/ProjectMIKA/MIKA-Engine/vscode-extension
-node --test test/den*.test.mjs test/voiceCatalogDsp.test.mjs   # currently 88/88
+node --test test/den*.test.mjs test/voiceCatalogDsp.test.mjs   # currently 116/116 (GachaChat: npm test = 35/35)
 npm run build
 grep -rn "acquireVsCodeApi(" webview/den/                       # only vscodeBridge.js line 12 calls it
 # Repackage mika-engine-vscode-X.Y.Z.vsix via Python zipfile from prior .vsix, then:
 code --install-extension mika-engine-vscode-X.Y.Z.vsix --force
 code --list-extensions --show-versions | grep mika-engine
 ```
+
+> **MIKA-Engine WIP law (2026-12-30):** `MIKA-Engine` carries pre-existing unrelated WIP (usageDeck, StageApp, settingsPanel, ...). NEVER `git add -A` — inspect `git status` first; stage only `vscode-extension/src/den*` + related den test files.
