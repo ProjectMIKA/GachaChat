@@ -854,9 +854,14 @@ html, body, #root {
 
 /* ── Soul Gem Constellation ── */
 .sg-shell {
-    position: relative;
+    position: fixed;
+    inset: 0;
+    z-index: 60;
     width: 100%;
-    height: 100%;
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
     background:
         radial-gradient(ellipse at 50% 48%, color-mix(in srgb, var(--sg-color, var(--gc-primary)) 14%, transparent) 0%, transparent 52%),
@@ -867,7 +872,7 @@ html, body, #root {
 }
 .sg-topbar {
     position: absolute;
-    top: 12px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
     left: 14px;
     right: 14px;
     z-index: 30;
@@ -1236,17 +1241,23 @@ html, body, #root {
     z-index: 0;
 }
 .sg-stage {
-    position: relative;
-    flex: 1;
+    position: absolute;
+    inset: 0;
     width: 100%;
-    min-height: 0;
+    height: 100%;
     z-index: 2;
     overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
 }
 .sg-svg {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     display: block;
+    overflow: visible;
 }
 .sg-bg-echo {
     position: absolute;
@@ -1300,7 +1311,7 @@ html, body, #root {
 }
 .sg-zoom-hud {
     position: absolute;
-    bottom: 34px;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
     right: 14px;
     z-index: 12;
     display: flex;

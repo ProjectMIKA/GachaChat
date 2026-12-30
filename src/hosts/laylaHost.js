@@ -1366,7 +1366,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.6',
+            appVersion: '1.4.7',
             scope: 'all',
             autoSync: state.settings.bridgeSettings?.autoSync !== false,
             imageModels: state.laylaImageModels || [],

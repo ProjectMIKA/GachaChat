@@ -199,10 +199,56 @@ export default function SoulGemView({
     const [hoveredId, setHoveredId] = useState('');
     const [echoId, setEchoId] = useState('');
     const [openedId, setOpenedId] = useState('');
+    const stageRef = useRef(null);
+    const [stageSize, setStageSize] = useState(() => ({
+        w: typeof window !== 'undefined' ? (window.innerWidth || 1000) : 1000,
+        h: typeof window !== 'undefined' ? (window.innerHeight || 720) : 720,
+    }));
     const [cam, setCam] = useState({ tx: 0, ty: 0, scale: 1 });
+    const camRef = useRef(cam);
+    const initializedCamRef = useRef(false);
     const [isDragging, setIsDragging] = useState(false);
-    const dragRef = useRef({ active: false, startX: 0, startY: 0, tx: 0, ty: 0 });
+    const pointersRef = useRef(new Map());
+    const gestureRef = useRef({ mode: 'none' });
+    const suppressClickRef = useRef(false);
     const fileInputRef = useRef(null);
+
+    useEffect(() => {
+        camRef.current = cam;
+    }, [cam]);
+
+    const fitScale = useMemo(
+        () => Math.min(1.05, Math.max(0.52, Math.min(stageSize.w / 760, stageSize.h / 740))),
+        [stageSize.w, stageSize.h],
+    );
+
+    useEffect(() => {
+        const el = stageRef.current;
+        if (!el) return undefined;
+        const measure = () => {
+            const w = el.clientWidth || window.innerWidth || 1000;
+            const h = el.clientHeight || window.innerHeight || 720;
+            setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+        };
+        measure();
+        let ro = null;
+        if (typeof globalThis.ResizeObserver !== 'undefined') {
+            ro = new globalThis.ResizeObserver(measure);
+            ro.observe(el);
+        }
+        window.addEventListener('resize', measure);
+        return () => {
+            if (ro) ro.disconnect();
+            window.removeEventListener('resize', measure);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!initializedCamRef.current && stageSize.w > 0 && stageSize.h > 0) {
+            initializedCamRef.current = true;
+            setCam({ tx: 0, ty: 0, scale: fitScale });
+        }
+    }, [stageSize.w, stageSize.h, fitScale]);
 
     const [memText, setMemText] = useState('');
     const [memKeys, setMemKeys] = useState('');
@@ -266,37 +312,153 @@ export default function SoulGemView({
 
     // Smooth camera focus when opening a pillar/shard
     const focusNode = useCallback((nodeId) => {
+        if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+        }
         setEchoId(nodeId);
         setOpenedId(nodeId);
     }, []);
 
-    const onWheel = useCallback((e) => {
-        if (openedId) return;
-        e.preventDefault();
-        const factor = e.deltaY > 0 ? 0.9 : 1.11;
-        setCam((c) => ({ ...c, scale: Math.max(0.5, Math.min(2.6, c.scale * factor)) }));
+    const clampScale = (s) => Math.max(0.35, Math.min(3.2, s));
+
+    // Non-passive wheel listener for smooth cursor-anchored desktop zoom
+    useEffect(() => {
+        const el = stageRef.current;
+        if (!el) return undefined;
+        const onWheelNative = (e) => {
+            if (openedId) return;
+            e.preventDefault();
+            const rect = el.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            const cx = rect.width / 2;
+            const cy = rect.height / 2;
+            const factor = e.deltaY > 0 ? 0.9 : 1.11;
+            const cur = camRef.current;
+            const nextScale = clampScale(cur.scale * factor);
+            const worldX = (mx - cx - cur.tx) / cur.scale;
+            const worldY = (my - cy - cur.ty) / cur.scale;
+            setCam({
+                tx: mx - cx - worldX * nextScale,
+                ty: my - cy - worldY * nextScale,
+                scale: nextScale,
+            });
+        };
+        el.addEventListener('wheel', onWheelNative, { passive: false });
+        return () => el.removeEventListener('wheel', onWheelNative);
     }, [openedId]);
 
-    const onPointerDown = useCallback((e) => {
-        if (openedId || e.target.closest('[role="button"]')) return;
-        dragRef.current = { active: true, startX: e.clientX, startY: e.clientY, tx: cam.tx, ty: cam.ty };
+    const enterPinchMode = useCallback(() => {
+        const el = stageRef.current;
+        if (!el) return;
+        const pts = [...pointersRef.current.values()];
+        if (pts.length < 2) return;
+        const rect = el.getBoundingClientRect();
+        const [p1, p2] = pts;
+        const startDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const startMidX = ((p1.x + p2.x) / 2) - rect.left;
+        const startMidY = ((p1.y + p2.y) / 2) - rect.top;
+        const cx = rect.width / 2;
+        const cy = rect.height / 2;
+        const cur = camRef.current;
+        gestureRef.current = {
+            mode: 'pinch',
+            startDist: Math.max(8, startDist),
+            startScale: cur.scale,
+            cx,
+            cy,
+            worldX: (startMidX - cx - cur.tx) / cur.scale,
+            worldY: (startMidY - cy - cur.ty) / cur.scale,
+        };
+        suppressClickRef.current = true;
         setIsDragging(true);
-    }, [openedId, cam.tx, cam.ty]);
+    }, []);
+
+    const onPointerDown = useCallback((e) => {
+        if (openedId) return;
+        pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointersRef.current.size === 1) {
+            suppressClickRef.current = false;
+            const cur = camRef.current;
+            gestureRef.current = {
+                mode: 'pan',
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                startTx: cur.tx,
+                startTy: cur.ty,
+                moved: false,
+            };
+        } else if (pointersRef.current.size >= 2) {
+            enterPinchMode();
+        }
+    }, [openedId, enterPinchMode]);
 
     const onPointerMove = useCallback((e) => {
-        if (!dragRef.current.active) return;
-        const dx = e.clientX - dragRef.current.startX;
-        const dy = e.clientY - dragRef.current.startY;
-        setCam((c) => ({ ...c, tx: dragRef.current.tx + dx, ty: dragRef.current.ty + dy }));
+        if (!pointersRef.current.has(e.pointerId)) return;
+        pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (pointersRef.current.size >= 2) {
+            if (gestureRef.current.mode !== 'pinch') enterPinchMode();
+            const g = gestureRef.current;
+            const el = stageRef.current;
+            if (!el || g.mode !== 'pinch') return;
+            const [p1, p2] = [...pointersRef.current.values()];
+            const rect = el.getBoundingClientRect();
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            const midX = ((p1.x + p2.x) / 2) - rect.left;
+            const midY = ((p1.y + p2.y) / 2) - rect.top;
+            const nextScale = clampScale(g.startScale * (dist / g.startDist));
+            setCam({
+                tx: midX - g.cx - g.worldX * nextScale,
+                ty: midY - g.cy - g.worldY * nextScale,
+                scale: nextScale,
+            });
+            return;
+        }
+
+        const g = gestureRef.current;
+        if (g.mode === 'pan' && g.pointerId === e.pointerId) {
+            const dx = e.clientX - g.startX;
+            const dy = e.clientY - g.startY;
+            if (!g.moved && Math.hypot(dx, dy) >= 6) {
+                g.moved = true;
+                suppressClickRef.current = true;
+                setIsDragging(true);
+                try { stageRef.current?.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+            }
+            if (g.moved) {
+                setCam((c) => ({ ...c, tx: g.startTx + dx, ty: g.startTy + dy }));
+            }
+        }
+    }, [enterPinchMode]);
+
+    const onPointerEnd = useCallback((e) => {
+        if (pointersRef.current.has(e.pointerId)) {
+            pointersRef.current.delete(e.pointerId);
+        }
+        try { stageRef.current?.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+        if (pointersRef.current.size === 1) {
+            const [[remId, remPt]] = [...pointersRef.current.entries()];
+            const cur = camRef.current;
+            gestureRef.current = {
+                mode: 'pan',
+                pointerId: remId,
+                startX: remPt.x,
+                startY: remPt.y,
+                startTx: cur.tx,
+                startTy: cur.ty,
+                moved: true,
+            };
+        } else if (pointersRef.current.size === 0) {
+            gestureRef.current = { mode: 'none' };
+            setIsDragging(false);
+        }
     }, []);
 
-    const onPointerUp = useCallback(() => {
-        dragRef.current.active = false;
-        setIsDragging(false);
-    }, []);
-
-    const zoomBy = (factor) => setCam((c) => ({ ...c, scale: Math.max(0.5, Math.min(2.6, c.scale * factor)) }));
-    const resetCam = () => setCam({ tx: 0, ty: 0, scale: 1 });
+    const zoomBy = (factor) => setCam((c) => ({ ...c, scale: clampScale(c.scale * factor) }));
+    const resetCam = () => setCam({ tx: 0, ty: 0, scale: fitScale });
 
     const handleImportCardFile = async (e) => {
         const file = e.target.files?.[0];
@@ -421,17 +583,17 @@ export default function SoulGemView({
                 </div>
             </div>
 
-            {/* Interactive Pan/Zoom Constellation SVG */}
+            {/* Interactive Pan/Pinch-Zoom Constellation SVG */}
             <div
+                ref={stageRef}
                 className="sg-stage"
-                onWheel={onWheel}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
-                onPointerLeave={onPointerUp}
+                onPointerUp={onPointerEnd}
+                onPointerCancel={onPointerEnd}
                 style={{ cursor: isDragging ? 'grabbing' : 'grab', touchAction: 'none' }}
             >
-                <svg className="sg-svg" viewBox="0 0 1000 720" preserveAspectRatio="xMidYMid meet">
+                <svg className="sg-svg" viewBox={`0 0 ${stageSize.w} ${stageSize.h}`}>
                     <defs>
                         <radialGradient id="gc-sg-aura-grad" cx="50%" cy="50%" r="50%">
                             <stop offset="0%" stopColor={graph.soulColor} stopOpacity="0.46" />
@@ -453,7 +615,7 @@ export default function SoulGemView({
                         </clipPath>
                     </defs>
 
-                    <g style={{ transform: `translate(${cam.tx}px, ${cam.ty}px) scale(${cam.scale})`, transformOrigin: '500px 360px', transition: isDragging ? 'none' : 'transform 0.22s ease-out' }}>
+                    <g transform={`translate(${stageSize.w / 2 + cam.tx} ${stageSize.h / 2 + cam.ty}) scale(${cam.scale}) translate(${-CX} ${-CY})`}>
                         {/* Faint orbital rings */}
                         <circle cx={CX} cy={CY} r="195" fill="none" stroke={graph.soulColor} strokeOpacity="0.12" strokeDasharray="4 10" />
                         <circle cx={CX} cy={CY} r="300" fill="none" stroke={graph.soulAccent} strokeOpacity="0.09" strokeDasharray="2 12" />
@@ -586,10 +748,6 @@ export default function SoulGemView({
                 </span>
                 <button type="button" className="gc-circle-btn" title="Zoom Out" onClick={() => zoomBy(0.84)}><ZoomOutIcon size={13} /></button>
                 <button type="button" className="gc-circle-btn" title="Reset Camera" onClick={resetCam}><RefreshIcon size={12} /></button>
-            </div>
-
-            <div className="sg-hint gc-mono">
-                SCROLL / + − TO ZOOM · DRAG TO PAN · HOVER TO ECHO · CLICK TO RISE · ESC TO CLOSE
             </div>
 
             {/* Raised frosted-glass drawer for center / pillar / individual sub-node shard */}
