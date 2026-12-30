@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.5.2';
-export const GC_TUTORIAL_VERSION = 2;
+export const GACHACHAT_VERSION = '1.5.3';
+export const GC_TUTORIAL_VERSION = 3;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.5.3',
+        date: '2026-12-30',
+        icon: '🧭',
+        color: '#FF2A85',
+        title: 'THE_CONSTELLATION_TIDY',
+        body: "Bugfix wave for the Soul Gem Constellation — the character switcher is now a tidy DROPDOWN instead of a wall of pills (big rosters used to flood the whole screen!). One pill shows your active character; tap it to open a filterable list — type a name, hit Enter, or poke a row. Layer discipline is now explicit (canvas → stage → HUD → topbar → dropdown → raised window) and the graphics are hardened against WebView compositor pressure: the dozens of per-pill blur layers are gone, the stardust canvas resize is debounced, and the starfield pauses when the tab sleeps. Same fix shipped to GachaSwipe, GachaSwipe-Web, and MIKA's Den. > MIKA // one dropdown to rule them all. 🐾",
+    },
     {
         version: '1.5.2',
         date: '2026-12-30',

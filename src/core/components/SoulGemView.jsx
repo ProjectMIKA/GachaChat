@@ -66,16 +66,28 @@ function StardustCanvas({ soulColor, soulAccent }) {
             accent: i % 3 === 0,
         }));
 
+        let resizeRaf = 0;
         const resize = () => {
-            width = canvas.clientWidth || window.innerWidth;
-            height = canvas.clientHeight || window.innerHeight;
-            canvas.width = width;
-            canvas.height = height;
+            const w = canvas.clientWidth || window.innerWidth;
+            const h = canvas.clientHeight || window.innerHeight;
+            if (w === width && h === height) return;
+            width = w;
+            height = h;
+            canvas.width = w;
+            canvas.height = h;
+        };
+        const onWindowResize = () => {
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            resizeRaf = requestAnimationFrame(resize);
         };
         resize();
-        window.addEventListener('resize', resize);
+        window.addEventListener('resize', onWindowResize);
 
         const draw = (t) => {
+            if (typeof document !== 'undefined' && document.hidden) {
+                raf = requestAnimationFrame(draw);
+                return;
+            }
             ctx.clearRect(0, 0, width, height);
             for (const m of motes) {
                 if (!reduced) {
@@ -99,7 +111,8 @@ function StardustCanvas({ soulColor, soulAccent }) {
 
         return () => {
             if (raf) cancelAnimationFrame(raf);
-            window.removeEventListener('resize', resize);
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            window.removeEventListener('resize', onWindowResize);
         };
     }, [soulColor, soulAccent]);
 
@@ -199,6 +212,10 @@ export default function SoulGemView({
     const [hoveredId, setHoveredId] = useState('');
     const [echoId, setEchoId] = useState('');
     const [openedId, setOpenedId] = useState('');
+    const [switcherOpen, setSwitcherOpen] = useState(false);
+    const [switcherQuery, setSwitcherQuery] = useState('');
+    const switcherRef = useRef(null);
+    const switcherInputRef = useRef(null);
     const stageRef = useRef(null);
     const [stageSize, setStageSize] = useState(() => ({
         w: typeof window !== 'undefined' ? (window.innerWidth || 1000) : 1000,
@@ -302,13 +319,32 @@ export default function SoulGemView({
     useEffect(() => {
         const onKey = (e) => {
             if (e.key === 'Escape') {
-                if (openedId) setOpenedId('');
+                if (switcherOpen) setSwitcherOpen(false);
+                else if (openedId) setOpenedId('');
                 else onClose?.();
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [openedId, onClose]);
+    }, [openedId, onClose, switcherOpen]);
+
+    // Character-switcher dropdown: outside-click close + autofocus the filter input.
+    useEffect(() => {
+        if (!switcherOpen) return undefined;
+        const onDocPointerDown = (e) => {
+            if (switcherRef.current && !switcherRef.current.contains(e.target)) {
+                setSwitcherOpen(false);
+            }
+        };
+        document.addEventListener('pointerdown', onDocPointerDown, true);
+        const focusTimer = window.setTimeout(() => {
+            try { switcherInputRef.current?.focus(); } catch { /* ignore */ }
+        }, 30);
+        return () => {
+            document.removeEventListener('pointerdown', onDocPointerDown, true);
+            window.clearTimeout(focusTimer);
+        };
+    }, [switcherOpen]);
 
     // Smooth camera focus when opening a pillar/shard
     const focusNode = useCallback((nodeId) => {
@@ -530,25 +566,87 @@ export default function SoulGemView({
 
             {/* Top floating sanctuary bar */}
             <div className="sg-topbar">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {characters.map((c) => (
-                        <button
-                            key={c.id}
-                            type="button"
-                            className={`sg-pill ${c.id === character?.id ? 'active' : ''}`}
-                            onClick={() => {
-                                setOpenedId('');
-                                onSelectCharacter?.(c.id);
-                            }}
-                        >
-                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: c.soulColor || 'var(--gc-primary)', boxShadow: `0 0 8px ${c.soulColor || 'var(--gc-primary)'}` }} />
-                            {c.name}
-                        </button>
-                    ))}
-                    <button type="button" className="sg-pill" onClick={() => fileInputRef.current?.click()}>
-                        <UploadIcon size={11} /> IMPORT CARD
-                    </button>
-                    <input ref={fileInputRef} type="file" accept=".png,.json" style={{ display: 'none' }} onChange={handleImportCardFile} />
+                <div ref={switcherRef} className="sg-switcher">
+                    {(() => {
+                        const chars = Array.isArray(characters) ? characters : [];
+                        const activeChar = chars.find((c) => c.id === character?.id) || chars[0] || character || null;
+                        const q = switcherQuery.trim().toLowerCase();
+                        const filteredChars = q
+                            ? chars.filter((c) => String(c.name || c.id).toLowerCase().includes(q))
+                            : chars;
+                        return (
+                            <>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                                    <button
+                                        type="button"
+                                        className={`sg-pill ${chars.length > 1 ? 'active' : ''}`}
+                                        title={chars.length > 1 ? 'Switch character' : undefined}
+                                        aria-expanded={chars.length > 1 ? switcherOpen : undefined}
+                                        onClick={() => {
+                                            if (chars.length <= 1) return;
+                                            setSwitcherOpen((open) => {
+                                                if (!open) setSwitcherQuery('');
+                                                return !open;
+                                            });
+                                        }}
+                                    >
+                                        <span style={{ width: 7, height: 7, borderRadius: '50%', background: activeChar?.soulColor || graph.soulColor || 'var(--gc-primary)', boxShadow: `0 0 8px ${activeChar?.soulColor || graph.soulColor || 'var(--gc-primary)'}` }} />
+                                        <span className="sg-pill-name">{activeChar?.name || graph.name}</span>
+                                        {chars.length > 1 && <span aria-hidden="true">{switcherOpen ? '▴' : '▾'}</span>}
+                                    </button>
+                                    <button type="button" className="sg-pill" onClick={() => fileInputRef.current?.click()}>
+                                        <UploadIcon size={11} /> IMPORT CARD
+                                    </button>
+                                </div>
+                                <input ref={fileInputRef} type="file" accept=".png,.json" style={{ display: 'none' }} onChange={handleImportCardFile} />
+                                {switcherOpen && chars.length > 1 && (
+                                    <div className="sg-switcher-panel" role="listbox" aria-label="Soul Gem characters">
+                                        <input
+                                            ref={switcherInputRef}
+                                            className="sg-switcher-input gc-mono"
+                                            type="text"
+                                            value={switcherQuery}
+                                            placeholder="FILTER CHARACTERS…"
+                                            onChange={(e) => setSwitcherQuery(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' && filteredChars.length > 0) {
+                                                    const pick = filteredChars[0];
+                                                    setSwitcherOpen(false);
+                                                    setSwitcherQuery('');
+                                                    setOpenedId('');
+                                                    onSelectCharacter?.(pick.id);
+                                                }
+                                            }}
+                                        />
+                                        <div className="sg-switcher-list">
+                                            {filteredChars.map((c) => (
+                                                <button
+                                                    key={c.id}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={c.id === character?.id}
+                                                    className={`sg-switcher-row ${c.id === character?.id ? 'active' : ''}`}
+                                                    onClick={() => {
+                                                        setSwitcherOpen(false);
+                                                        setSwitcherQuery('');
+                                                        setOpenedId('');
+                                                        onSelectCharacter?.(c.id);
+                                                    }}
+                                                >
+                                                    <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: c.soulColor || 'var(--gc-primary)', boxShadow: `0 0 8px ${c.soulColor || 'var(--gc-primary)'}` }} />
+                                                    <span className="sg-switcher-row-name">{c.name}</span>
+                                                    {c.id === character?.id && <span aria-hidden="true">💎</span>}
+                                                </button>
+                                            ))}
+                                            {filteredChars.length === 0 && (
+                                                <div className="sg-switcher-empty">NO MATCHES</div>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+                            </>
+                        );
+                    })()}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

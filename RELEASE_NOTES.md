@@ -1,3 +1,16 @@
+# 🧭 GachaChat v1.5.3 // The Constellation Tidy
+
+Hotfix wave for the Soul Gem Constellation — big rosters broke the switcher and the pixel soup under load was a crime scene. Both fixed, and mirrored to MIKA's Den:
+
+## What's New
+- **Dropdown Character Switcher:** The constellation topbar no longer renders one pill per character (50 characters = 50 pills = no constellation). One active pill (soul dot + name + ▾) opens a compact filterable dropdown — type to filter, Enter picks the first match, tap a row to switch (current character marked 💎). Outside-click and Esc close it; single-character rosters stay a plain pill. `IMPORT CARD` still rides beside it.
+- **Layer Discipline:** Explicit internal layer ladder (canvas → stage → HUD → topbar → dropdown → raised window) under `isolation: isolate`, so nothing bleeds through and nothing floats above the raised glass card by accident.
+- **Graphics Hardening:** Removed the per-pill `backdrop-filter` blur layers (dozens of concurrent GPU blur surfaces were crushing the WebView compositor — the flashing/torn texture class of bug), debounced the stardust canvas resize, and the starfield now pauses while the tab is hidden. Same fix shipped to GachaSwipe and GachaSwipe-Web.
+
+> MIKA // one dropdown to rule them all. 🐾
+
+---
+
 # ? GachaChat v1.5.2 // Single Help Button
 
 One tiny button to rule them both — because having `GUIDE` and `LOG` open the exact same tabbed modal was peak redundant UX.
