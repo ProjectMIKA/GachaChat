@@ -67,12 +67,21 @@ export const DEFAULT_IMAGE_PREFIX = 'masterpiece, best quality, ultra-detailed';
 
 export const OOB_TRACE_KIND_LABELS = Object.freeze({
     photo_tags: 'CAMERA DESK',
+    photoTags: 'PHOTO TAG PASS',
     scene_build: 'SCENE BUILDER',
+    sceneBuild: 'SET DRESSER',
     flux_rewrite: 'FLUX REWRITE',
+    fluxConvert: 'FLUX REWRITE',
     memory_log: 'MEMORY LOG',
+    memoryExtract: 'MEMORY EXTRACT',
     compactor: 'COMPACTOR',
     geofence: 'GEOFENCE JUDGE',
+    locationArbiter: 'LOCATION ARBITER',
+    locationReconcile: 'GEOFENCE JUDGE',
     meow_compile: 'M.E.O.W. COMPILE',
+    meowCompile: 'M.E.O.W. COMPILE',
+    schedulePlaces: 'PLACE ANNOTATOR',
+    soulGrowth: 'SOUL GROWTH',
 });
 
 // ─── Deep Prompt Encoder Constants (parity with denImageEngine.js) ────────────
@@ -1184,8 +1193,8 @@ export function buildOobPhotoTagsPrompt({
         dialogueBlock,
         '',
         style === PROMPTING_STYLES.FLUX || style === PROMPTING_STYLES.HYBRID_PERCHANCE
-            ? `Write 2-3 cohesive natural-language sentences describing pose, expression, exact state of dress/undress, setting, lighting, and camera framing.${undress.isNude && level >= 2 ? ' Character is COMPLETELY NUDE — explicitly describe full nudity with NO clothing.' : ''} No meta text.`
-            : `Return ONLY comma-separated Danbooru-style tags (state of dress/undress, expression, action/pose, setting, lighting, framing). ${COMPACT_DEPTH_RULE}${undress.isNude && level >= 2 ? ' MUST include "nude" and NO clothing tags.' : ''} No sentences, no quotes, no meta text.`,
+            ? `Write 2-3 cohesive natural-language sentences describing pose, expression, exact state of dress/undress, setting, lighting, and camera framing.${undress.isNude && level >= 2 ? ' Character is COMPLETELY NUDE — explicitly describe full nudity with NO clothing.' : ''} Keep internal reasoning brief and output the requested prompt immediately. No meta text.`
+            : `Return ONLY comma-separated Danbooru-style tags (state of dress/undress, expression, action/pose, setting, lighting, framing). ${COMPACT_DEPTH_RULE}${undress.isNude && level >= 2 ? ' MUST include "nude" and NO clothing tags.' : ''} Keep internal reasoning brief and output the requested prompt immediately. No sentences, no quotes, no meta text.`,
     ].filter(Boolean);
     return baseLines.join('\n');
 }

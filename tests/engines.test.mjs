@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    OOB_TRACE_KIND_LABELS,
     PROMPTING_STYLES,
     assembleImagePrompt,
     buildOobPhotoTagsPrompt,
@@ -268,4 +269,10 @@ test('imageDirector enforces nude undress override and anatomy modulation across
     assert.ok(tokens.indexOf('nipples') > tokens.indexOf('lying'));
     assert.ok(tokens.indexOf('nipples') < tokens.indexOf('forest camp'));
     assert.ok(tokens.indexOf('pussy') < tokens.indexOf('sunlight'));
+
+    // OOB_TRACE_KIND_LABELS supports both snake_case and camelCase Den trace kinds
+    assert.equal(OOB_TRACE_KIND_LABELS.sceneBuild, 'SET DRESSER');
+    assert.equal(OOB_TRACE_KIND_LABELS.photoTags, 'PHOTO TAG PASS');
+    assert.equal(OOB_TRACE_KIND_LABELS.locationReconcile, 'GEOFENCE JUDGE');
+    assert.equal(OOB_TRACE_KIND_LABELS.memoryExtract, 'MEMORY EXTRACT');
 });

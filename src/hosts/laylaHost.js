@@ -411,6 +411,66 @@ export function createLaylaHost() {
         return preview;
     };
 
+    const stripOobReasoning = (raw = '') => {
+        let out = String(raw || '')
+            .replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '')
+            .replace(/<thought\b[^>]*>[\s\S]*?<\/thought\s*>/gi, '')
+            .replace(/<reasoning\b[^>]*>[\s\S]*?<\/reasoning\s*>/gi, '')
+            .trim();
+        const openMatch = out.match(/<(?:think|thought|reasoning)\b[^>]*>/i);
+        if (openMatch && typeof openMatch.index === 'number') {
+            const before = out.slice(0, openMatch.index).trim();
+            out = before || '';
+        }
+        return out.trim();
+    };
+
+    const runOobWithRetry = async (prompt, {
+        kind = 'oob',
+        maxTokens = 768,
+        temperature = 0.4,
+        maxRetries = 1,
+        validate = null,
+    } = {}) => {
+        const startedOverall = Date.now();
+        const attempts = [];
+        let curPrompt = String(prompt || '');
+        let curMaxTokens = Math.max(256, Number(maxTokens) || 768);
+        let lastError = 'empty_reply';
+        let lastRaw = '';
+
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+            if (mainTurnActive) {
+                lastError = 'deferred_to_main_turn';
+                break;
+            }
+            const t0 = Date.now();
+            try {
+                const raw = await callLlm([{ role: 'user', content: curPrompt }], {
+                    maxTokens: curMaxTokens,
+                    temperature,
+                    isOob: true,
+                });
+                lastRaw = String(raw || '');
+                const cleaned = stripOobReasoning(lastRaw);
+                const valid = Boolean(cleaned) && (typeof validate !== 'function' || Boolean(validate(cleaned)));
+                const latencyMs = Date.now() - t0;
+                if (valid) {
+                    attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: true, error: '', latencyMs });
+                    return { ok: true, text: cleaned, raw: lastRaw, error: '', latencyMs: Date.now() - startedOverall, attempts };
+                }
+                lastError = cleaned ? 'invalid_format' : 'empty_reply';
+                attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs });
+            } catch (err) {
+                lastError = String(err?.message || err || 'oob_error');
+                attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
+            }
+            curMaxTokens = Math.min(4096, Math.max(1024, curMaxTokens * 2));
+            curPrompt = `${String(prompt || '')}\n\n[RETRY: Keep internal reasoning brief and output ONLY the requested answer immediately.]`;
+        }
+        return { ok: false, text: '', raw: lastRaw, error: lastError, latencyMs: Date.now() - startedOverall, attempts };
+    };
+
     const getPerchanceCfg = () => {
         const img = state.settings.imageSettings || {};
         return normalizePerchanceConfig({
@@ -532,26 +592,29 @@ export function createLaylaHost() {
         const recentText = thread.messages.slice(-6).map((m) => String(m.content || '')).join('\n');
 
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
-            const t0 = Date.now();
-            try {
-                const dirPrompt = buildOobPhotoTagsPrompt({
-                    character: char,
-                    recentMessages: thread.messages.slice(-6),
-                    hint,
-                    location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
-                    wearing: diag.wearing,
-                    explicitMode: effectiveExplicitMode,
-                    dynamicExplicit,
-                    strictCensor: Boolean(state.settings.strictImageCensor),
-                    style,
-                    customInstructions: imgSettings.customOobPromptInstructions,
-                });
-                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 240, temperature: 0.7, isOob: true });
-                if (reply.trim()) sceneTags = reply.trim();
-                oobTrace.push({ kind: 'photo_tags', ok: true, latencyMs: Date.now() - t0, prompt: dirPrompt, reply: sceneTags });
-            } catch (err) {
-                oobTrace.push({ kind: 'photo_tags', ok: false, latencyMs: Date.now() - t0, error: err.message });
-            }
+            const dirPrompt = buildOobPhotoTagsPrompt({
+                character: char,
+                recentMessages: thread.messages.slice(-6),
+                hint,
+                location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+                wearing: diag.wearing,
+                explicitMode: effectiveExplicitMode,
+                dynamicExplicit,
+                strictCensor: Boolean(state.settings.strictImageCensor),
+                style,
+                customInstructions: imgSettings.customOobPromptInstructions,
+            });
+            const res = await runOobWithRetry(dirPrompt, { kind: 'photoTags', maxTokens: 768, temperature: 0.7, maxRetries: 1 });
+            if (res.ok && res.text) sceneTags = res.text;
+            oobTrace.push({
+                kind: 'photoTags',
+                ok: res.ok,
+                latencyMs: res.latencyMs,
+                prompt: dirPrompt,
+                reply: res.ok ? sceneTags : res.raw,
+                error: res.ok ? '' : res.error,
+                attempts: res.attempts,
+            });
         }
 
         const assembled = assembleImagePrompt({
@@ -627,18 +690,31 @@ export function createLaylaHost() {
         const oobTrace = [...(assistantMsg.oobTrace || [])];
         if (state.settings.slottedCartridges?.meow && state.settings.meowGeofenceJudge) {
             const diag = computeMeowDiagnostic(char);
-            const t0 = Date.now();
-            try {
-                const prompt = buildGeofenceJudgePrompt({
-                    characterName: char.name,
-                    scheduledPlace: diag.scheduledPlace,
-                    currentLocation: diag.liveLocation?.place || '',
-                    recentMessages: thread.messages.slice(-6),
-                    currentText: assistantMsg.content,
-                });
-                const raw = await callLlm([{ role: 'user', content: prompt }], { maxTokens: 80, temperature: 0.1, isOob: true });
-                const parsed = parseGeofenceJudgeResponse(raw);
-                oobTrace.push({ kind: 'geofence', ok: true, latencyMs: Date.now() - t0, prompt, reply: raw });
+            const prompt = buildGeofenceJudgePrompt({
+                characterName: char.name,
+                scheduledPlace: diag.scheduledPlace,
+                currentLocation: diag.liveLocation?.place || '',
+                recentMessages: thread.messages.slice(-6),
+                currentText: assistantMsg.content,
+            });
+            const res = await runOobWithRetry(prompt, {
+                kind: 'geofence',
+                maxTokens: 512,
+                temperature: 0.1,
+                maxRetries: 1,
+                validate: (t) => /\{[\s\S]*\}/.test(t),
+            });
+            oobTrace.push({
+                kind: 'geofence',
+                ok: res.ok,
+                latencyMs: res.latencyMs,
+                prompt,
+                reply: res.ok ? res.text : res.raw,
+                error: res.ok ? '' : res.error,
+                attempts: res.attempts,
+            });
+            if (res.ok) {
+                const parsed = parseGeofenceJudgeResponse(res.text);
                 if (parsed.moved && parsed.place) {
                     const cIdx = state.characters.findIndex((c) => c.id === char.id);
                     if (cIdx >= 0) {
@@ -648,43 +724,47 @@ export function createLaylaHost() {
                         };
                     }
                 }
-            } catch (err) {
-                oobTrace.push({ kind: 'geofence', ok: false, latencyMs: Date.now() - t0, error: err.message });
             }
         }
         if (state.settings.autoMemoryEnabled) {
             const assistantCount = thread.messages.filter((m) => m.role === 'assistant').length;
             const recentLogged = thread.messages.slice(-4).some((m) => Boolean(m.memoryLogged));
             if (!recentLogged && assistantCount > 0 && assistantCount % 5 === 0) {
-                const tMem = Date.now();
-                try {
-                    const prompt = buildFirstPersonMemoryPrompt({
-                        characterName: char.name,
-                        userName: state.settings.userName || 'User',
-                        messages: thread.messages.slice(-8),
-                    });
-                    const rawMem = await callLlm(
-                        [{ role: 'user', content: prompt }],
-                        { maxTokens: 480, temperature: 0.35, isOob: true },
-                    );
-                    const parsedMem = parseFirstPersonMemoryResponse(rawMem);
-                    oobTrace.push({ kind: 'memoryExtract', ok: Boolean(parsedMem), latencyMs: Date.now() - tMem, prompt, reply: rawMem });
-                    if (parsedMem?.text && !parsedMem.skipped) {
-                        const existing = state.memoriesByChar[char.id] || [];
-                        state.memoriesByChar[char.id] = deduplicateMemories([
-                            ...existing,
-                            {
-                                id: makeId('mem'),
-                                text: parsedMem.text,
-                                keywords: parsedMem.keywords || [],
-                                timestamp: Date.now(),
-                            },
-                        ]).kept;
-                        assistantMsg.memoryLogged = `( ${char.name} )\n»${parsedMem.text}«`;
-                        addToast(`MEMORY LOGGED (${char.name})`);
-                    }
-                } catch (err) {
-                    oobTrace.push({ kind: 'memoryExtract', ok: false, latencyMs: Date.now() - tMem, error: err.message });
+                const prompt = buildFirstPersonMemoryPrompt({
+                    characterName: char.name,
+                    userName: state.settings.userName || 'User',
+                    messages: thread.messages.slice(-8),
+                });
+                const res = await runOobWithRetry(prompt, {
+                    kind: 'memoryExtract',
+                    maxTokens: 768,
+                    temperature: 0.35,
+                    maxRetries: 1,
+                    validate: (t) => Boolean(parseFirstPersonMemoryResponse(t)),
+                });
+                const parsedMem = res.ok ? parseFirstPersonMemoryResponse(res.text) : null;
+                oobTrace.push({
+                    kind: 'memoryExtract',
+                    ok: Boolean(parsedMem),
+                    latencyMs: res.latencyMs,
+                    prompt,
+                    reply: res.ok ? res.text : res.raw,
+                    error: parsedMem ? '' : (res.error || 'invalid_format'),
+                    attempts: res.attempts,
+                });
+                if (parsedMem?.text && !parsedMem.skipped) {
+                    const existing = state.memoriesByChar[char.id] || [];
+                    state.memoriesByChar[char.id] = deduplicateMemories([
+                        ...existing,
+                        {
+                            id: makeId('mem'),
+                            text: parsedMem.text,
+                            keywords: parsedMem.keywords || [],
+                            timestamp: Date.now(),
+                        },
+                    ]).kept;
+                    assistantMsg.memoryLogged = `( ${char.name} )\n»${parsedMem.text}«`;
+                    addToast(`MEMORY LOGGED (${char.name})`);
                 }
             }
         }
@@ -698,7 +778,7 @@ export function createLaylaHost() {
             type: BRIDGE_MSG.HELLO,
             deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.4',
+            appVersion: '1.4.5',
             scope: 'all',
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
@@ -951,23 +1031,31 @@ export function createLaylaHost() {
             : 0;
         const dynamicExplicit = state.settings.dynamicExplicit !== false;
         const recentText = grp.messages.slice(-6).map((m) => String(m.content || '')).join('\n');
+        const grpOobTrace = [...(grp.messages[msgIdx].oobTrace || [])];
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
-            try {
-                const dirPrompt = buildOobPhotoTagsPrompt({
-                    character: speaker,
-                    recentMessages: grp.messages.slice(-6),
-                    hint,
-                    location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
-                    wearing: diag.wearing,
-                    explicitMode: effectiveExplicitMode,
-                    dynamicExplicit,
-                    strictCensor: Boolean(state.settings.strictImageCensor),
-                    style,
-                    customInstructions: imgSettings.customOobPromptInstructions,
-                });
-                const reply = await callLlm([{ role: 'user', content: dirPrompt }], { maxTokens: 240, temperature: 0.7, isOob: true });
-                if (reply.trim()) sceneTags = reply.trim();
-            } catch { /* fallback */ }
+            const dirPrompt = buildOobPhotoTagsPrompt({
+                character: speaker,
+                recentMessages: grp.messages.slice(-6),
+                hint,
+                location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+                wearing: diag.wearing,
+                explicitMode: effectiveExplicitMode,
+                dynamicExplicit,
+                strictCensor: Boolean(state.settings.strictImageCensor),
+                style,
+                customInstructions: imgSettings.customOobPromptInstructions,
+            });
+            const res = await runOobWithRetry(dirPrompt, { kind: 'photoTags', maxTokens: 768, temperature: 0.7, maxRetries: 1 });
+            if (res.ok && res.text) sceneTags = res.text;
+            grpOobTrace.push({
+                kind: 'photoTags',
+                ok: res.ok,
+                latencyMs: res.latencyMs,
+                prompt: dirPrompt,
+                reply: res.ok ? sceneTags : res.raw,
+                error: res.ok ? '' : res.error,
+                attempts: res.attempts,
+            });
         }
         const assembled = assembleImagePrompt({
             character: speaker,
@@ -1009,6 +1097,7 @@ export function createLaylaHost() {
                 photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 100, error: '' },
                 imageDataUrl: dataUrl,
                 generatedImagePrompt: assembled.prompt,
+                oobTrace: grpOobTrace,
             };
         } catch (err) {
             grp.messages[msgIdx] = {
@@ -1016,6 +1105,7 @@ export function createLaylaHost() {
                 photoStatus: 'error',
                 photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 0, error: String(err?.message || err) },
                 generatedImagePrompt: assembled.prompt,
+                oobTrace: grpOobTrace,
             };
         }
         grp.updatedAt = Date.now();
@@ -1032,8 +1122,26 @@ export function createLaylaHost() {
                 messages: grp.messages.slice(-10),
                 otherNames,
             });
-            const rawMem = await callLlm([{ role: 'user', content: prompt }], { maxTokens: 480, temperature: 0.35, isOob: true });
-            const parsedMem = parseFirstPersonMemoryResponse(rawMem);
+            const res = await runOobWithRetry(prompt, {
+                kind: 'memoryExtract',
+                maxTokens: 768,
+                temperature: 0.35,
+                maxRetries: 1,
+                validate: (t) => Boolean(parseFirstPersonMemoryResponse(t)),
+            });
+            const parsedMem = res.ok ? parseFirstPersonMemoryResponse(res.text) : null;
+            msg.oobTrace = [
+                ...(Array.isArray(msg.oobTrace) ? msg.oobTrace : []),
+                {
+                    kind: 'memoryExtract',
+                    ok: Boolean(parsedMem),
+                    latencyMs: res.latencyMs,
+                    prompt,
+                    reply: res.ok ? res.text : res.raw,
+                    error: parsedMem ? '' : (res.error || 'invalid_format'),
+                    attempts: res.attempts,
+                },
+            ];
             if (!parsedMem || parsedMem.skipped || !parsedMem.text) return;
             for (const p of participants) {
                 const existing = state.memoriesByChar[p.id] || [];
