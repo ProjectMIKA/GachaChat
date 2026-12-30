@@ -45,7 +45,27 @@ import {
 } from '../core/engines/soulEngine.js';
 import { buildNarrationDirective, stripAsteriskActionsForSpeech, stripThinkingBlocks } from '../core/engines/narrationEngine.js';
 import { parseArchivePayload } from '../core/engines/archiveFormats.js';
-import { BRIDGE_MSG, buildBridgeWsUrl, normalizePairingCode } from '../core/engines/bridgeProtocol.js';
+import {
+    BRIDGE_MSG,
+    buildBridgeWsUrl,
+    buildFullSyncManifest,
+    chunkSyncDeltaPayload,
+    computeMediaIdFromDataUrl,
+    diffFullSyncManifests,
+    isValidMediaId,
+    mergeCharactersNonDestructive,
+    mergeGroupsNonDestructive,
+    mergeJournalsNonDestructive,
+    mergeLorebooksNonDestructive,
+    mergeMemoriesNonDestructive,
+    mergeSoulFilesNonDestructive,
+    mergeThreadsNonDestructive,
+    normalizeMessageForSync,
+    normalizePairingCode,
+    parseDataUrlToBase64,
+    toGachaJournalList,
+    toGachaMemoriesList,
+} from '../core/engines/bridgeProtocol.js';
 import { normalizeSoulSyncCode } from '../core/engines/cloudSoulSync.js';
 import {
     PERCHANCE_HTML_TEMPLATE,
@@ -65,6 +85,20 @@ import {
 
 const STORAGE_KEY = 'gachachat_state_v1';
 const SETTINGS_STORAGE_KEY = 'gachachat_settings_v1';
+const DEVICE_ID_STORAGE_KEY = 'gachachat_device_id_v1';
+
+function getOrCreateDeviceId() {
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+            if (existing) return existing;
+            const created = `gc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+            localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
+            return created;
+        }
+    } catch { /* ignore */ }
+    return `gc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
 
 function isInsideLaylaWebView() {
     return typeof window !== 'undefined' && Boolean(window.ReactNativeWebView);
@@ -115,6 +149,27 @@ function buildDataSnapshot(snapshot) {
         memoriesByChar: snapshot.memoriesByChar,
         lorebookByChar: snapshot.lorebookByChar,
         journalByChar: snapshot.journalByChar,
+        soulFilesByChar: snapshot.soulFilesByChar,
+    };
+}
+
+function stripInlineMediaForLocalQuota(data) {
+    const stripMsg = (m) => {
+        if (!m || typeof m !== 'object' || !m.mediaId || !m.imageDataUrl) return m;
+        const copy = { ...m };
+        delete copy.imageDataUrl;
+        return copy;
+    };
+    return {
+        ...data,
+        threads: (Array.isArray(data.threads) ? data.threads : []).map((t) => ({
+            ...t,
+            messages: (Array.isArray(t?.messages) ? t.messages : []).map(stripMsg),
+        })),
+        groups: (Array.isArray(data.groups) ? data.groups : []).map((g) => ({
+            ...g,
+            messages: (Array.isArray(g?.messages) ? g.messages : []).map(stripMsg),
+        })),
     };
 }
 
@@ -125,7 +180,8 @@ function hasAnyData(doc) {
         || (Array.isArray(doc.threads) && doc.threads.length > 0)
         || (doc.memoriesByChar && Object.keys(doc.memoriesByChar).length > 0)
         || (doc.lorebookByChar && Object.keys(doc.lorebookByChar).length > 0)
-        || (doc.journalByChar && Object.keys(doc.journalByChar).length > 0);
+        || (doc.journalByChar && Object.keys(doc.journalByChar).length > 0)
+        || (doc.soulFilesByChar && Object.keys(doc.soulFilesByChar).length > 0);
 }
 
 function loadPersisted() {
@@ -150,14 +206,21 @@ function loadPersisted() {
 }
 
 function saveDataLocal(snapshot) {
+    const data = buildDataSnapshot(snapshot);
     try {
         if (typeof localStorage === 'undefined') return false;
         // Intentionally excludes settings & keeps media separate from gachachat_settings_v1
         // so QuotaExceededError from base64 portraits/images can never drop settings.
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(buildDataSnapshot(snapshot)));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
         return true;
     } catch {
-        return false;
+        try {
+            // Fallback: omit inline base64 images that already have content-addressed mediaId in SQLite
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(stripInlineMediaForLocalQuota(data)));
+            return true;
+        } catch {
+            return false;
+        }
     }
 }
 
@@ -171,6 +234,11 @@ export function createLaylaHost() {
     let sdk = null;
     let bridgeWs = null;
     let keepAliveTimer = null;
+    let manualDisconnect = false;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let lastSilentLogAt = 0;
+    let connectBridge = () => {};
     let abortCtrl = null;
     let mainTurnActive = false;
     let dbReady = null;
@@ -178,6 +246,15 @@ export function createLaylaHost() {
     let settingsMutatedBeforeHydrate = false;
     let dataMutatedBeforeHydrate = false;
     let dataDbTimer = null;
+    const deviceId = getOrCreateDeviceId();
+    const mediaCache = new Map(); // mediaId -> dataUrl
+    let applyingRemoteSync = false;
+    let peerAutoSync = true;
+    const mediaPullQueue = [];
+    const mediaPullQueuedSet = new Set();
+    let mediaPullBusy = false;
+    let saveMediaToStore = async () => false;
+    let pushLiveSync = () => {};
     const listeners = new Set();
 
     const saved = loadPersisted() || {};
@@ -190,9 +267,9 @@ export function createLaylaHost() {
         memoriesByChar: saved.memoriesByChar && typeof saved.memoriesByChar === 'object' ? saved.memoriesByChar : {},
         lorebookByChar: saved.lorebookByChar && typeof saved.lorebookByChar === 'object' ? saved.lorebookByChar : {},
         journalByChar: saved.journalByChar && typeof saved.journalByChar === 'object' ? saved.journalByChar : {},
-        soulFilesByChar: {},
+        soulFilesByChar: saved.soulFilesByChar && typeof saved.soulFilesByChar === 'object' ? saved.soulFilesByChar : {},
         settings: createDefaultSettings(saved.settings || {}),
-        bridgeStatus: { connected: false, logs: [] },
+        bridgeStatus: { connected: false, syncing: false, lastSyncAt: 0, lastSyncSummary: '', peerAutoSync: true, logs: [] },
         meowCompiling: false,
         laylaEngines: [],
         laylaImageModels: [],
@@ -309,15 +386,49 @@ export function createLaylaHost() {
         notifyOnly();
     };
 
+    const hasValidBridgeTarget = () => {
+        const bs = state.settings.bridgeSettings || {};
+        return Boolean(String(bs.host || '').trim() && normalizePairingCode(bs.pairingCode));
+    };
+
+    const clearReconnectTimer = () => {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+    };
+
+    const scheduleBridgeReconnect = () => {
+        if (manualDisconnect || state.settings.bridgeSettings?.autoConnect === false || !hasValidBridgeTarget()) return;
+        if (bridgeWs && (bridgeWs.readyState === 0 || bridgeWs.readyState === 1)) return;
+        if (reconnectTimer) return;
+        const delay = Math.min(30_000, Math.round(3_000 * (1.6 ** Math.min(reconnectAttempt, 5))));
+        reconnectAttempt += 1;
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectBridge({ silent: true });
+        }, delay);
+    };
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         const onFlush = () => {
             saveSettingsLocal(state.settings);
             flushDataDb();
         };
+        const tryImmediateReconnect = () => {
+            if (manualDisconnect || state.settings.bridgeSettings?.autoConnect === false || !hasValidBridgeTarget()) return;
+            if (!bridgeWs || bridgeWs.readyState > 1) {
+                reconnectAttempt = 0;
+                clearReconnectTimer();
+                connectBridge({ silent: true });
+            }
+        };
         window.addEventListener('pagehide', onFlush);
+        window.addEventListener('online', tryImmediateReconnect);
         if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'hidden') onFlush();
+                else if (document.visibilityState === 'visible') tryImmediateReconnect();
             });
         }
     }
@@ -663,11 +774,14 @@ export function createLaylaHost() {
                     notifyOnly();
                 },
             });
+            const mediaId = await computeMediaIdFromDataUrl(dataUrl);
+            if (mediaId) await saveMediaToStore(mediaId, dataUrl);
             thread.messages[msgIdx] = {
                 ...thread.messages[msgIdx],
                 photoStatus: 'done',
                 photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 100, error: '' },
                 imageDataUrl: dataUrl,
+                ...(mediaId ? { mediaId } : {}),
                 generatedImagePrompt: assembled.prompt,
                 oobTrace,
             };
@@ -683,6 +797,7 @@ export function createLaylaHost() {
         }
         thread.updatedAt = Date.now();
         emit();
+        pushLiveSync({ threads: [thread] });
     };
 
     const runOobSideEffects = async (char, thread, assistantMsg) => {
@@ -772,45 +887,535 @@ export function createLaylaHost() {
         emit();
     };
 
+    saveMediaToStore = async (mediaId, dataUrl) => {
+        if (!isValidMediaId(mediaId) || !dataUrl || !String(dataUrl).startsWith('data:image/')) return false;
+        if (!mediaCache.has(mediaId)) {
+            mediaCache.set(mediaId, dataUrl);
+            const client = sdk || await ensureSdk();
+            if (client?.db?.executeSql) {
+                dbSet(client, `media:${mediaId}`, dataUrl).catch(() => {});
+            }
+        }
+        return true;
+    };
+
+    const loadMediaFromStore = async (mediaId) => {
+        if (!isValidMediaId(mediaId)) return '';
+        if (mediaCache.has(mediaId)) return mediaCache.get(mediaId);
+        const client = sdk || await ensureSdk();
+        if (client?.db?.executeSql) {
+            const row = await dbGet(client, `media:${mediaId}`);
+            if (row?.value && typeof row.value === 'string' && row.value.startsWith('data:image/')) {
+                mediaCache.set(mediaId, row.value);
+                return row.value;
+            }
+        }
+        return '';
+    };
+
+    const ensureAllLocalMediaIds = async () => {
+        const inspectMsgs = async (msgs) => {
+            for (const m of Array.isArray(msgs) ? msgs : []) {
+                if (!m || typeof m !== 'object') continue;
+                if (m.imageDataUrl && String(m.imageDataUrl).startsWith('data:image/')) {
+                    if (!isValidMediaId(m.mediaId)) {
+                        const mid = await computeMediaIdFromDataUrl(m.imageDataUrl);
+                        if (mid) m.mediaId = mid;
+                    }
+                    if (isValidMediaId(m.mediaId)) {
+                        await saveMediaToStore(m.mediaId, m.imageDataUrl);
+                    }
+                } else if (isValidMediaId(m.mediaId) && !mediaCache.has(m.mediaId)) {
+                    const loaded = await loadMediaFromStore(m.mediaId);
+                    if (loaded) m.imageDataUrl = loaded;
+                }
+            }
+        };
+        for (const t of state.threads) await inspectMsgs(t.messages);
+        for (const g of state.groups) await inspectMsgs(g.messages);
+    };
+
+    const hydrateMessageImagesById = (mediaId, dataUrl) => {
+        let updated = false;
+        for (const t of state.threads) {
+            for (const m of t.messages || []) {
+                if (m && m.mediaId === mediaId && !m.imageDataUrl) {
+                    m.imageDataUrl = dataUrl;
+                    m.photoStatus = 'done';
+                    updated = true;
+                }
+            }
+        }
+        for (const g of state.groups) {
+            for (const m of g.messages || []) {
+                if (m && m.mediaId === mediaId && !m.imageDataUrl) {
+                    m.imageDataUrl = dataUrl;
+                    m.photoStatus = 'done';
+                    updated = true;
+                }
+            }
+        }
+        return updated;
+    };
+
+    const isAutoSyncActive = () => (
+        Boolean(bridgeWs && bridgeWs.readyState === 1)
+        && state.settings.bridgeSettings?.autoSync !== false
+        && peerAutoSync !== false
+    );
+
+    const buildSyncSummary = (counts = {}) => {
+        const parts = [];
+        if (counts.threads) parts.push(`${counts.threads} thread(s)`);
+        if (counts.groups) parts.push(`${counts.groups} group(s)`);
+        if (counts.characters) parts.push(`${counts.characters} char(s)`);
+        if (counts.memories) parts.push(`${counts.memories} mem doc(s)`);
+        if (counts.lorebook) parts.push(`${counts.lorebook} lore doc(s)`);
+        if (counts.journals) parts.push(`${counts.journals} journal(s)`);
+        if (counts.soulFiles) parts.push(`${counts.soulFiles} soul file(s)`);
+        if (counts.media) parts.push(`${counts.media} img(s)`);
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return parts.length > 0 ? `${time} · ${parts.join(' · ')}` : `${time} · up to date`;
+    };
+
+    const sendWireJson = (obj) => {
+        if (!bridgeWs || bridgeWs.readyState !== 1) return false;
+        try {
+            bridgeWs.send(JSON.stringify(obj));
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    const threadToWire = (t) => ({
+        ...t,
+        messages: (Array.isArray(t?.messages) ? t.messages : []).map(normalizeMessageForSync).filter(Boolean),
+    });
+
+    const groupToWire = (g) => ({
+        ...g,
+        messages: (Array.isArray(g?.messages) ? g.messages : []).map(normalizeMessageForSync).filter(Boolean),
+    });
+
+    const sendChunkedSyncDelta = (payload = {}, msgType = BRIDGE_MSG.SYNC_DELTA) => {
+        const chunks = chunkSyncDeltaPayload(payload);
+        let ok = true;
+        for (const chunk of chunks) {
+            if (!sendWireJson({ type: msgType, ...chunk })) ok = false;
+        }
+        return ok;
+    };
+
+    const pumpMediaPullQueue = () => {
+        if (mediaPullBusy || !bridgeWs || bridgeWs.readyState !== 1) return;
+        const nextId = mediaPullQueue.shift();
+        if (!nextId) return;
+        mediaPullBusy = true;
+        sendWireJson({ type: BRIDGE_MSG.SYNC_MEDIA_GET, mediaId: nextId });
+        setTimeout(() => {
+            if (mediaPullBusy) {
+                mediaPullBusy = false;
+                pumpMediaPullQueue();
+            }
+        }, 12_000);
+    };
+
+    const enqueueMediaPull = (mediaIds = []) => {
+        for (const rawId of Array.isArray(mediaIds) ? mediaIds : []) {
+            const id = String(rawId || '').trim();
+            if (!isValidMediaId(id) || mediaCache.has(id) || mediaPullQueuedSet.has(id)) continue;
+            mediaPullQueuedSet.add(id);
+            mediaPullQueue.push(id);
+        }
+        pumpMediaPullQueue();
+    };
+
+    const collectMissingMediaFromRecords = (threads = [], groups = []) => {
+        const missing = [];
+        for (const rec of [...threads, ...groups]) {
+            for (const m of Array.isArray(rec?.messages) ? rec.messages : []) {
+                const mid = String(m?.mediaId || '').trim();
+                if (isValidMediaId(mid) && !mediaCache.has(mid)) missing.push(mid);
+            }
+        }
+        if (missing.length > 0) enqueueMediaPull(missing);
+    };
+
+    const buildLocalFullManifest = () => buildFullSyncManifest({
+        deviceId,
+        threads: state.threads,
+        groups: state.groups,
+        characters: state.characters,
+        memoriesByChar: state.memoriesByChar,
+        lorebookByChar: state.lorebookByChar,
+        journalByChar: state.journalByChar,
+        soulFilesByChar: state.soulFilesByChar,
+        mediaIds: [...mediaCache.keys()],
+    });
+
+    const triggerFullSync = async ({ replyExpected = true, manual = false } = {}) => {
+        if (!bridgeWs || bridgeWs.readyState !== 1) {
+            if (manual) addToast('Connect to VS Code Den first.');
+            return false;
+        }
+        if (!manual && !isAutoSyncActive()) return false;
+        state.bridgeStatus = { ...state.bridgeStatus, syncing: true };
+        notifyOnly();
+        await ensureAllLocalMediaIds();
+        const manifest = buildLocalFullManifest();
+        sendWireJson({
+            type: BRIDGE_MSG.SYNC_MANIFEST,
+            manifest,
+            replyExpected: Boolean(replyExpected),
+            manual: Boolean(manual),
+            ts: Date.now(),
+        });
+        logBridge(manual ? 'Manual full sync started...' : 'Auto-sync manifest sent to Den.');
+        return true;
+    };
+
+    pushLiveSync = ({
+        threads = [],
+        groups = [],
+        characters = [],
+        memoryCharIds = [],
+        loreCharIds = [],
+        journalCharIds = [],
+    } = {}) => {
+        if (applyingRemoteSync || !isAutoSyncActive()) return;
+        const payload = {};
+        if (threads.length) payload.threads = threads.filter(Boolean).map(threadToWire);
+        if (groups.length) payload.groups = groups.filter(Boolean).map(groupToWire);
+        if (characters.length) payload.characters = characters.filter(Boolean);
+        if (memoryCharIds.length) {
+            payload.memories = {};
+            for (const cid of memoryCharIds) payload.memories[cid] = state.memoriesByChar[cid] || [];
+        }
+        if (loreCharIds.length) {
+            payload.lorebook = {};
+            for (const cid of loreCharIds) payload.lorebook[cid] = state.lorebookByChar[cid] || [];
+        }
+        if (journalCharIds.length) {
+            payload.journals = {};
+            for (const cid of journalCharIds) payload.journals[cid] = state.journalByChar[cid] || [];
+        }
+        if (Object.keys(payload).length > 0) {
+            sendChunkedSyncDelta(payload, BRIDGE_MSG.SYNC_PUSH);
+        }
+    };
+
+    const handleSyncMessage = async (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === BRIDGE_MSG.SYNC_MANIFEST && msg.manifest) {
+            await ensureAllLocalMediaIds();
+            const localManifest = buildLocalFullManifest();
+            const diff = diffFullSyncManifests(localManifest, msg.manifest);
+
+            // Request missing structured records from Den
+            if (
+                diff.wantThreads.length ||
+                diff.wantGroups.length ||
+                diff.wantCharacters.length ||
+                diff.wantMemories.length ||
+                diff.wantLorebooks.length ||
+                diff.wantJournals.length ||
+                diff.wantSoulFiles.length
+            ) {
+                sendWireJson({
+                    type: BRIDGE_MSG.SYNC_REQUEST,
+                    threads: diff.wantThreads,
+                    groups: diff.wantGroups,
+                    characters: diff.wantCharacters,
+                    memories: diff.wantMemories,
+                    lorebook: diff.wantLorebooks,
+                    journals: diff.wantJournals,
+                    soulFiles: diff.wantSoulFiles,
+                });
+            }
+            if (diff.wantMedia.length > 0) enqueueMediaPull(diff.wantMedia);
+
+            // Push local records Den needs (chunked < 3 MB per frame, no inline base64 images)
+            const deltaPayload = {};
+            if (diff.pushThreads.length) {
+                const tSet = new Set(diff.pushThreads);
+                deltaPayload.threads = state.threads.filter((t) => tSet.has(t.id)).map(threadToWire);
+            }
+            if (diff.pushGroups.length) {
+                const gSet = new Set(diff.pushGroups);
+                deltaPayload.groups = state.groups.filter((g) => gSet.has(g.id)).map(groupToWire);
+            }
+            if (diff.pushCharacters.length) {
+                const cSet = new Set(diff.pushCharacters);
+                deltaPayload.characters = state.characters.filter((c) => cSet.has(c.id));
+            }
+            if (diff.pushMemories.length) {
+                deltaPayload.memories = Object.fromEntries(diff.pushMemories.map((cid) => [cid, state.memoriesByChar[cid] || []]));
+            }
+            if (diff.pushLorebooks.length) {
+                deltaPayload.lorebook = Object.fromEntries(diff.pushLorebooks.map((cid) => [cid, state.lorebookByChar[cid] || []]));
+            }
+            if (diff.pushJournals.length) {
+                deltaPayload.journals = Object.fromEntries(diff.pushJournals.map((cid) => [cid, state.journalByChar[cid] || []]));
+            }
+            if (Object.keys(deltaPayload).length > 0) {
+                sendChunkedSyncDelta(deltaPayload, BRIDGE_MSG.SYNC_DELTA);
+            }
+
+            if (msg.replyExpected !== false) {
+                sendWireJson({
+                    type: BRIDGE_MSG.SYNC_MANIFEST,
+                    manifest: localManifest,
+                    replyExpected: false,
+                    ts: Date.now(),
+                });
+            }
+
+            const totalChanged = diff.wantThreads.length + diff.pushThreads.length
+                + diff.wantGroups.length + diff.pushGroups.length
+                + diff.wantCharacters.length + diff.pushCharacters.length
+                + diff.wantMemories.length + diff.pushMemories.length
+                + diff.wantLorebooks.length + diff.pushLorebooks.length
+                + diff.wantJournals.length + diff.pushJournals.length
+                + diff.wantSoulFiles.length
+                + diff.wantMedia.length;
+            if (totalChanged === 0) {
+                state.bridgeStatus = {
+                    ...state.bridgeStatus,
+                    syncing: false,
+                    lastSyncAt: Date.now(),
+                    lastSyncSummary: buildSyncSummary({}),
+                };
+                emit();
+            }
+            return;
+        }
+
+        if (msg.type === BRIDGE_MSG.SYNC_REQUEST) {
+            await ensureAllLocalMediaIds();
+            const payload = {};
+            if (Array.isArray(msg.threads) && msg.threads.length) {
+                const tSet = new Set(msg.threads);
+                const list = state.threads.filter((t) => tSet.has(t.id)).map(threadToWire);
+                if (list.length) payload.threads = list;
+            }
+            if (Array.isArray(msg.groups) && msg.groups.length) {
+                const gSet = new Set(msg.groups);
+                const list = state.groups.filter((g) => gSet.has(g.id)).map(groupToWire);
+                if (list.length) payload.groups = list;
+            }
+            if (Array.isArray(msg.characters) && msg.characters.length) {
+                const cSet = new Set(msg.characters);
+                const list = state.characters.filter((c) => cSet.has(c.id));
+                if (list.length) payload.characters = list;
+            }
+            if (Array.isArray(msg.memories) && msg.memories.length) {
+                payload.memories = Object.fromEntries(msg.memories.map((cid) => [cid, state.memoriesByChar[cid] || []]));
+            }
+            if (Array.isArray(msg.lorebook) && msg.lorebook.length) {
+                payload.lorebook = Object.fromEntries(msg.lorebook.map((cid) => [cid, state.lorebookByChar[cid] || []]));
+            }
+            if (Array.isArray(msg.journals) && msg.journals.length) {
+                payload.journals = Object.fromEntries(msg.journals.map((cid) => [cid, state.journalByChar[cid] || []]));
+            }
+            if (Object.keys(payload).length > 0) sendChunkedSyncDelta(payload, BRIDGE_MSG.SYNC_DELTA);
+            return;
+        }
+
+        if (msg.type === BRIDGE_MSG.SYNC_DELTA || msg.type === BRIDGE_MSG.SYNC_PUSH) {
+            const counts = { threads: 0, groups: 0, characters: 0, memories: 0, lorebook: 0, journals: 0, soulFiles: 0, media: 0 };
+            let changed = false;
+            applyingRemoteSync = true;
+            try {
+                if (Array.isArray(msg.characters) && msg.characters.length) {
+                    const cMap = new Map(state.characters.map((c) => [c.id, c]));
+                    for (const rc of msg.characters) {
+                        if (!rc?.id) continue;
+                        const merged = mergeCharactersNonDestructive(cMap.get(rc.id), rc);
+                        if (!merged) continue;
+                        cMap.set(merged.id, merged);
+                        counts.characters += 1;
+                        changed = true;
+                    }
+                    state.characters = [...cMap.values()];
+                }
+                const touchedThreads = [];
+                if (Array.isArray(msg.threads) && msg.threads.length) {
+                    const tMap = new Map(state.threads.map((t) => [t.id, t]));
+                    for (const rt of msg.threads) {
+                        if (!rt?.id) continue;
+                        const merged = mergeThreadsNonDestructive(tMap.get(rt.id), rt, {
+                            resolveMediaUrl: (mid) => mediaCache.get(mid) || '',
+                        });
+                        if (!merged) continue;
+                        tMap.set(merged.id, merged);
+                        touchedThreads.push(merged);
+                        counts.threads += 1;
+                        changed = true;
+                    }
+                    state.threads = [...tMap.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+                }
+                const touchedGroups = [];
+                if (Array.isArray(msg.groups) && msg.groups.length) {
+                    const gMap = new Map(state.groups.map((g) => [g.id, g]));
+                    for (const rg of msg.groups) {
+                        if (!rg?.id) continue;
+                        const merged = mergeGroupsNonDestructive(gMap.get(rg.id), rg, {
+                            resolveMediaUrl: (mid) => mediaCache.get(mid) || '',
+                        });
+                        if (!merged) continue;
+                        gMap.set(merged.id, merged);
+                        touchedGroups.push(merged);
+                        counts.groups += 1;
+                        changed = true;
+                    }
+                    state.groups = [...gMap.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+                }
+                if (msg.memories && typeof msg.memories === 'object') {
+                    for (const [cid, remoteMem] of Object.entries(msg.memories)) {
+                        state.memoriesByChar[cid] = toGachaMemoriesList(mergeMemoriesNonDestructive(state.memoriesByChar[cid], remoteMem));
+                        counts.memories += 1;
+                        changed = true;
+                    }
+                }
+                if (msg.lorebook && typeof msg.lorebook === 'object') {
+                    for (const [cid, remoteLore] of Object.entries(msg.lorebook)) {
+                        state.lorebookByChar[cid] = mergeLorebooksNonDestructive(state.lorebookByChar[cid], remoteLore);
+                        counts.lorebook += 1;
+                        changed = true;
+                    }
+                }
+                if (msg.journals && typeof msg.journals === 'object') {
+                    for (const [cid, remoteJournal] of Object.entries(msg.journals)) {
+                        state.journalByChar[cid] = toGachaJournalList(mergeJournalsNonDestructive(state.journalByChar[cid], remoteJournal));
+                        counts.journals += 1;
+                        changed = true;
+                    }
+                }
+                if (msg.soulFiles && typeof msg.soulFiles === 'object') {
+                    for (const [cid, remoteFiles] of Object.entries(msg.soulFiles)) {
+                        state.soulFilesByChar[cid] = mergeSoulFilesNonDestructive(state.soulFilesByChar[cid], remoteFiles);
+                        counts.soulFiles += 1;
+                        changed = true;
+                    }
+                }
+                if (!state.activeCharacterId && state.characters.length > 0) {
+                    const mika = state.characters.find((c) => c.id === 'mika');
+                    state.activeCharacterId = mika ? 'mika' : state.characters[0].id;
+                }
+                if (!state.activeThreadId && state.threads.length > 0) {
+                    const preferred = state.threads.find((t) => t.characterId === state.activeCharacterId) || state.threads[0];
+                    state.activeThreadId = preferred?.id || '';
+                }
+                if (touchedThreads.length || touchedGroups.length) {
+                    collectMissingMediaFromRecords(touchedThreads, touchedGroups);
+                }
+            } finally {
+                applyingRemoteSync = false;
+            }
+            if (changed) {
+                const summary = buildSyncSummary(counts);
+                state.bridgeStatus = {
+                    ...state.bridgeStatus,
+                    syncing: mediaPullBusy,
+                    lastSyncAt: Date.now(),
+                    lastSyncSummary: summary,
+                };
+                logBridge(`Synced: ${summary}`);
+                emit();
+                if (msg.type === BRIDGE_MSG.SYNC_DELTA) addToast('SYNCED WITH DEN');
+            }
+            return;
+        }
+
+        if (msg.type === BRIDGE_MSG.SYNC_MEDIA_GET && msg.mediaId) {
+            const mid = String(msg.mediaId);
+            const dataUrl = await loadMediaFromStore(mid);
+            const parsed = parseDataUrlToBase64(dataUrl);
+            if (parsed) {
+                sendWireJson({
+                    type: BRIDGE_MSG.SYNC_MEDIA_DATA,
+                    mediaId: mid,
+                    mime: parsed.mime,
+                    base64: parsed.base64,
+                });
+            }
+            return;
+        }
+
+        if (msg.type === BRIDGE_MSG.SYNC_MEDIA_DATA && msg.mediaId && msg.base64) {
+            const mid = String(msg.mediaId);
+            const mime = String(msg.mime || 'image/png');
+            const cleanB64 = String(msg.base64).replace(/^data:image\/[^;]+;base64,/i, '').replace(/\s+/g, '');
+            const dataUrl = `data:${mime};base64,${cleanB64}`;
+            await saveMediaToStore(mid, dataUrl);
+            const hydrated = hydrateMessageImagesById(mid, dataUrl);
+            mediaPullQueuedSet.delete(mid);
+            mediaPullBusy = false;
+            if (mediaPullQueue.length === 0) {
+                state.bridgeStatus = { ...state.bridgeStatus, syncing: false, lastSyncAt: Date.now() };
+            }
+            if (hydrated || mediaPullQueue.length === 0) emit();
+            if (mediaPullQueue.length > 0) pumpMediaPullQueue();
+        }
+    };
+
     const sendBridgeHello = () => {
         if (!bridgeWs || bridgeWs.readyState !== 1) return false;
         bridgeWs.send(JSON.stringify({
             type: BRIDGE_MSG.HELLO,
-            deviceId: `gachachat_${state.activeCharacterId || 'phone'}`,
+            deviceId,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.5',
+            appVersion: '1.4.6',
             scope: 'all',
+            autoSync: state.settings.bridgeSettings?.autoSync !== false,
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
         }));
         return true;
     };
 
-    const connectBridge = () => {
+    connectBridge = ({ silent = false } = {}) => {
         const bs = state.settings.bridgeSettings || {};
-        if (!bs.host) {
-            addToast('Set laptop LAN or Tailscale IP in Settings > SYNC & BRIDGE');
+        if (!silent) {
+            manualDisconnect = false;
+            reconnectAttempt = 0;
+            clearReconnectTimer();
+        }
+        if (!bs.host || !String(bs.host).trim()) {
+            if (!silent) addToast('Set laptop LAN or Tailscale IP in Settings > SYNC & BRIDGE');
             return;
         }
         const pairingCode = normalizePairingCode(bs.pairingCode);
         if (!pairingCode) {
-            addToast('Enter a valid pairing code (DEN-XXXX-XXXX).');
+            if (!silent) addToast('Enter a valid pairing code (DEN-XXXX-XXXX).');
             return;
         }
         const url = buildBridgeWsUrl(bs.host, bs.port || 8794, pairingCode);
         if (!url) {
-            addToast('Invalid bridge host or port.');
+            if (!silent) addToast('Invalid bridge host or port.');
+            return;
+        }
+        if (silent && bridgeWs && (bridgeWs.readyState === 0 || bridgeWs.readyState === 1)) {
             return;
         }
         if (bridgeWs) {
             try { bridgeWs.close(); } catch {}
             bridgeWs = null;
         }
-        logBridge(`Connecting to ${bs.host.trim()}:${Number(bs.port) || 8794}...`);
+        const now = Date.now();
+        if (!silent || now - lastSilentLogAt > 60_000) {
+            lastSilentLogAt = now;
+            logBridge(`${silent ? 'Auto-connecting' : 'Connecting'} to ${bs.host.trim()}:${Number(bs.port) || 8794}...`);
+        }
         try {
             const ws = new WebSocket(url);
+            let wasOpen = false;
             bridgeWs = ws;
             ws.onopen = () => {
+                wasOpen = true;
+                reconnectAttempt = 0;
+                clearReconnectTimer();
                 sendBridgeHello();
                 state.bridgeStatus = { ...state.bridgeStatus, connected: true };
                 logBridge('Authenticated handshake sent to VS Code Den.');
@@ -858,7 +1463,22 @@ export function createLaylaHost() {
                 let msg;
                 try { msg = JSON.parse(String(ev.data || '')); } catch { return; }
                 if (msg.type === BRIDGE_MSG.HOST_HELLO) {
+                    peerAutoSync = msg.autoSync !== false;
+                    state.bridgeStatus = { ...state.bridgeStatus, peerAutoSync };
                     logBridge(`Linked with ${msg.hostName || 'VS Code Den'}`);
+                    if (state.settings.bridgeSettings?.autoSync !== false && peerAutoSync) {
+                        triggerFullSync({ replyExpected: true, manual: false }).catch(() => {});
+                    }
+                    notifyOnly();
+                } else if (
+                    msg.type === BRIDGE_MSG.SYNC_MANIFEST ||
+                    msg.type === BRIDGE_MSG.SYNC_REQUEST ||
+                    msg.type === BRIDGE_MSG.SYNC_DELTA ||
+                    msg.type === BRIDGE_MSG.SYNC_PUSH ||
+                    msg.type === BRIDGE_MSG.SYNC_MEDIA_GET ||
+                    msg.type === BRIDGE_MSG.SYNC_MEDIA_DATA
+                ) {
+                    handleSyncMessage(msg).catch((err) => logBridge(`Sync error: ${err.message}`));
                 } else if (msg.type === BRIDGE_MSG.RPC_ABORT) {
                     if (abortCtrl) abortCtrl.abort();
                     sdk?.chat?.cancel?.().catch?.(() => {});
@@ -945,15 +1565,20 @@ export function createLaylaHost() {
                 }
             };
             ws.onclose = () => {
-                state.bridgeStatus = { ...state.bridgeStatus, connected: false };
+                if (bridgeWs !== ws) return;
+                bridgeWs = null;
+                state.bridgeStatus = { ...state.bridgeStatus, connected: false, syncing: false };
                 if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
-                logBridge('Disconnected from VS Code Den.');
+                if (wasOpen || !silent) logBridge('Disconnected from VS Code Den.');
+                else notifyOnly();
+                scheduleBridgeReconnect();
             };
             ws.onerror = () => {
-                logBridge('WebSocket error — check IP, port & Wi-Fi.');
+                if (!silent) logBridge('WebSocket error — check IP, port & Wi-Fi.');
             };
         } catch (err) {
-            logBridge(`Bridge error: ${err.message}`);
+            if (!silent) logBridge(`Bridge error: ${err.message}`);
+            scheduleBridgeReconnect();
         }
     };
 
@@ -1091,11 +1716,14 @@ export function createLaylaHost() {
                     notifyOnly();
                 },
             });
+            const mediaId = await computeMediaIdFromDataUrl(dataUrl);
+            if (mediaId) await saveMediaToStore(mediaId, dataUrl);
             grp.messages[msgIdx] = {
                 ...grp.messages[msgIdx],
                 photoStatus: 'done',
                 photoProgress: { directing: false, status: '', step: 0, totalSteps: 0, percent: 100, error: '' },
                 imageDataUrl: dataUrl,
+                ...(mediaId ? { mediaId } : {}),
                 generatedImagePrompt: assembled.prompt,
                 oobTrace: grpOobTrace,
             };
@@ -1110,6 +1738,7 @@ export function createLaylaHost() {
         }
         grp.updatedAt = Date.now();
         emit();
+        pushLiveSync({ groups: [grp] });
     };
 
     const extractGroupMemoryViaOob = async (grp, msg, speaker, participants) => {
@@ -1218,7 +1847,13 @@ export function createLaylaHost() {
             syncGroupActivity(groupId);
         }
 
-        if (mutated) emit();
+        if (mutated) {
+            emit();
+            for (const gid of [...groupLastSpoolAt.keys()]) {
+                const grp = state.groups.find((g) => g.id === gid);
+                if (grp) pushLiveSync({ groups: [grp] });
+            }
+        }
 
         const candidates = new Set([...(activeViewingGroupId ? [activeViewingGroupId] : []), ...groupQueues.keys()]);
         for (const gid of candidates) {
@@ -1446,6 +2081,8 @@ export function createLaylaHost() {
                         state.memoriesByChar = d.memoriesByChar && typeof d.memoriesByChar === 'object' ? d.memoriesByChar : state.memoriesByChar;
                         state.lorebookByChar = d.lorebookByChar && typeof d.lorebookByChar === 'object' ? d.lorebookByChar : state.lorebookByChar;
                         state.journalByChar = d.journalByChar && typeof d.journalByChar === 'object' ? d.journalByChar : state.journalByChar;
+                        state.soulFilesByChar = d.soulFilesByChar && typeof d.soulFilesByChar === 'object' ? d.soulFilesByChar : state.soulFilesByChar;
+                        await ensureAllLocalMediaIds();
                         saveDataLocal(state);
                     } else if (hasAnyData(state)) {
                         await dbSet(client, 'data', buildDataSnapshot(state));
@@ -1476,14 +2113,40 @@ export function createLaylaHost() {
             }
             sendBridgeHello();
             syncPerchanceBridge();
+            if (state.settings.bridgeSettings?.autoConnect !== false && !manualDisconnect && hasValidBridgeTarget()) {
+                connectBridge({ silent: true });
+            }
             return { ...state };
         },
         updateSettings(patch) {
+            const prevAutoSync = state.settings.bridgeSettings?.autoSync !== false;
             if (!dbHydrated) settingsMutatedBeforeHydrate = true;
             state.settings = mergeSettings(state.settings, patch);
             if (patch?.imageSettings) syncPerchanceBridge();
             persistSettingsNow();
             notifyOnly();
+            const nextAutoSync = state.settings.bridgeSettings?.autoSync !== false;
+            if (patch?.bridgeSettings?.autoSync !== undefined && bridgeWs?.readyState === 1) {
+                sendBridgeHello();
+                if (!prevAutoSync && nextAutoSync && peerAutoSync) {
+                    triggerFullSync({ replyExpected: true, manual: false }).catch(() => {});
+                }
+            }
+            if (patch?.bridgeSettings?.autoConnect === false) {
+                clearReconnectTimer();
+            } else if (
+                (patch?.bridgeSettings?.autoConnect === true
+                    || patch?.bridgeSettings?.host !== undefined
+                    || patch?.bridgeSettings?.pairingCode !== undefined)
+                && state.settings.bridgeSettings?.autoConnect !== false
+                && hasValidBridgeTarget()
+                && (!bridgeWs || bridgeWs.readyState > 1)
+            ) {
+                manualDisconnect = false;
+                reconnectAttempt = 0;
+                clearReconnectTimer();
+                connectBridge({ silent: true });
+            }
         },
         async refreshLaylaEngines() {
             const client = await ensureSdk();
@@ -1685,7 +2348,9 @@ export function createLaylaHost() {
         },
         updateCharacter(charId, patch) {
             state.characters = state.characters.map((c) => (c.id === charId ? { ...c, ...patch, updatedAt: Date.now() } : c));
+            const updated = state.characters.find((c) => c.id === charId);
             emit();
+            if (updated) pushLiveSync({ characters: [updated] });
         },
         deleteCharacter(charId) {
             state.characters = state.characters.filter((c) => c.id !== charId);
@@ -1879,6 +2544,10 @@ export function createLaylaHost() {
             const dirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
                 ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => String(s || '').trim()).filter(Boolean)
                 : [];
+            const soulFiles = Array.isArray(state.soulFilesByChar[char.id]) ? state.soulFilesByChar[char.id] : [];
+            const soulFilesBlock = soulFiles.length > 0
+                ? `[SOUL_FILES]\n${soulFiles.map((f) => `### ${f.name}\n${String(f.content || '').trim()}`).join('\n\n').slice(0, 2400)}`
+                : '';
             const systemPrompt = [
                 `You are ${char.name}.`,
                 char.description,
@@ -1886,6 +2555,7 @@ export function createLaylaHost() {
                 char.scenario ? `Scenario: ${char.scenario}` : '',
                 state.settings.userName ? `User: ${state.settings.userName}${state.settings.userBio ? ` — ${state.settings.userBio}` : ''}` : '',
                 buildNarrationDirective({ style: state.settings.chatStyleMode, person: state.settings.narrationPerson, charName: char.name }),
+                soulFilesBlock,
                 loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
                 memories.length ? `[RECALLED MEMORIES]\n${memories.map((m) => `- ${m.text}`).join('\n')}` : '',
                 meowTail,
@@ -1977,6 +2647,7 @@ export function createLaylaHost() {
             thread.updatedAt = Date.now();
             host.updateCharacter(char.id, { mood: moodInfo.mood });
             emit();
+            pushLiveSync({ threads: [thread] });
 
             if (decision.send && consentMode !== 'ask') {
                 await sendImageForMessage(thread, assistantMsg.id, char, env.hint);
@@ -1991,6 +2662,7 @@ export function createLaylaHost() {
             activeViewingGroupId = groupId;
             groupPausedById.set(groupId, false);
             emit();
+            pushLiveSync({ groups: [grp] });
             await runPooledGroupBatch(groupId, { isUserInteraction: true, userText: text });
         },
         async groupControl(groupId, action) {
@@ -2127,6 +2799,7 @@ export function createLaylaHost() {
             const list = state.memoriesByChar[charId] || [];
             state.memoriesByChar[charId] = [{ id: makeId('mem'), text, keywords, pinned: false, createdAt: Date.now() }, ...list];
             emit();
+            pushLiveSync({ memoryCharIds: [charId] });
         },
         soulTogglePinMemory(charId, memId) {
             state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => (m.id === memId ? { ...m, pinned: !m.pinned } : m));
@@ -2150,6 +2823,7 @@ export function createLaylaHost() {
             const list = state.lorebookByChar[charId] || [];
             state.lorebookByChar[charId] = [{ id: entry.id || makeId('lore'), ...entry }, ...list.filter((l) => l.id !== entry.id)];
             emit();
+            pushLiveSync({ loreCharIds: [charId] });
         },
         soulDeleteLore(charId, loreId) {
             state.lorebookByChar[charId] = (state.lorebookByChar[charId] || []).filter((l) => l.id !== loreId);
@@ -2159,6 +2833,7 @@ export function createLaylaHost() {
             const list = state.journalByChar[charId] || [];
             state.journalByChar[charId] = [{ id: makeId('jrnl'), ...entry, createdAt: Date.now() }, ...list];
             emit();
+            pushLiveSync({ journalCharIds: [charId] });
         },
         async logMemoryNow(charId, threadId) {
             const char = state.characters.find((c) => c.id === charId);
@@ -2229,12 +2904,20 @@ export function createLaylaHost() {
             }
         },
         bridgeAction(action) {
-            if (action === 'connect') connectBridge();
-            else if (action === 'disconnect') {
+            if (action === 'connect') {
+                manualDisconnect = false;
+                reconnectAttempt = 0;
+                clearReconnectTimer();
+                connectBridge({ silent: false });
+            } else if (action === 'disconnect') {
+                manualDisconnect = true;
+                clearReconnectTimer();
                 bridgeWs?.close();
                 bridgeWs = null;
-                state.bridgeStatus = { ...state.bridgeStatus, connected: false };
+                state.bridgeStatus = { ...state.bridgeStatus, connected: false, syncing: false };
                 emit();
+            } else if (action === 'syncNow') {
+                triggerFullSync({ replyExpected: true, manual: true }).catch((err) => addToast(`Sync failed: ${err.message}`));
             }
         },
         async cloudSyncAction(action) {

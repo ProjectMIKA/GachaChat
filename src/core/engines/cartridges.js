@@ -369,7 +369,7 @@ export function createDefaultSettings(overrides = {}) {
             host: '',
             port: 8794,
             pairingCode: '',
-            autoConnect: false,
+            autoConnect: true,
             autoSync: true,
             exposeGpu: true,
             exposeLlm: true,

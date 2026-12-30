@@ -1,14 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { webcrypto } from 'node:crypto';
+import crypto, { webcrypto } from 'node:crypto';
 import {
     decryptSoulPayload,
     encryptSoulPayload,
     generateSoulSyncCode,
     normalizeSoulSyncCode,
 } from '../src/core/engines/cloudSoulSync.js';
-import { buildBridgeWsUrl, generatePairingCode, isTailscaleIp, mergeRecordsByUpdatedAt, normalizePairingCode } from '../src/core/engines/bridgeProtocol.js';
+import {
+    buildBridgeWsUrl,
+    buildFullSyncManifest,
+    chunkSyncDeltaPayload,
+    computeMediaIdFromDataUrl,
+    computeMediaIdFromDataUrlSync,
+    diffFullSyncManifests,
+    generatePairingCode,
+    isTailscaleIp,
+    mergeCharactersNonDestructive,
+    mergeGroupsNonDestructive,
+    mergeJournalsNonDestructive,
+    mergeLorebooksNonDestructive,
+    mergeMemoriesNonDestructive,
+    mergeRecordsByUpdatedAt,
+    mergeSoulFilesNonDestructive,
+    mergeThreadsNonDestructive,
+    normalizePairingCode,
+} from '../src/core/engines/bridgeProtocol.js';
 import { buildArchivePayload, parseArchivePayload } from '../src/core/engines/archiveFormats.js';
+import { createDefaultSettings } from '../src/core/engines/cartridges.js';
 
 test('SOUL sync code normalizer preserves valid L character (never corrupts L -> 1)', () => {
     const code = normalizeSoulSyncCode('SOUL-LABC-DEFG');
@@ -51,4 +70,134 @@ test('archive round-trip preserves messages and memories', () => {
     const parsed = parseArchivePayload(JSON.stringify(payload));
     assert.equal(parsed.messages.length, 2);
     assert.equal(parsed.memories.length, 1);
+});
+
+test('full sync media ID matches Node SHA-256 bit-for-bit', async () => {
+    const sampleBytes = Buffer.from('hello-mika-image-bytes');
+    const dataUrl = `data:image/jpeg;base64,${sampleBytes.toString('base64')}`;
+    const expectedHash = crypto.createHash('sha256').update(sampleBytes).digest('hex').slice(0, 32);
+    assert.equal(computeMediaIdFromDataUrlSync(dataUrl), `${expectedHash}.jpg`);
+    assert.equal(await computeMediaIdFromDataUrl(dataUrl), `${expectedHash}.jpg`);
+});
+
+test('full sync diff & merges are strictly non-destructive (zero delete, zero overwrite)', () => {
+    const phoneThread = {
+        id: 't1',
+        characterId: 'mika',
+        title: 'Phone Chat',
+        updatedAt: 5000,
+        messages: [
+            { id: 'm1', role: 'user', content: 'Hey Mika!', timestamp: 1000 },
+            { id: 'm2', role: 'assistant', content: 'Phone reply!', timestamp: 2000, photoStatus: 'pending' },
+            { id: 'm3', role: 'user', content: 'Offline from phone', timestamp: 4000 },
+        ],
+    };
+    const denThread = {
+        id: 't1',
+        characterId: 'mika',
+        title: 'Den Session',
+        updatedAt: 4500,
+        summary: 'A cozy afternoon chat summary from laptop.',
+        messages: [
+            { id: 'm1', role: 'user', text: 'Hey Mika!', ts: 1000 },
+            {
+                id: 'm2',
+                role: 'mika',
+                text: 'Laptop reply!',
+                ts: 2000,
+                mediaId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
+                photoRequest: { status: 'done', mediaId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', prompt: 'catgirl cafe' },
+            },
+            { id: 'm4', role: 'mika', text: 'Offline from laptop', ts: 3500 },
+        ],
+    };
+
+    const mergedThread = mergeThreadsNonDestructive(phoneThread, denThread);
+    assert.equal(mergedThread.messages.length, 4);
+    assert.equal(mergedThread.title, 'Phone Chat'); // keeps meaningful custom title over default
+    assert.equal(mergedThread.summary, 'A cozy afternoon chat summary from laptop.');
+    const m2 = mergedThread.messages.find((m) => m.id === 'm2');
+    assert.equal(m2.photoStatus, 'done'); // never overwrites done with pending
+    assert.equal(m2.mediaId, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png');
+    assert.equal(m2.swipes.length, 2); // preserves both divergent texts!
+
+    const mergedGroup = mergeGroupsNonDestructive(
+        { id: 'g1', name: 'Cafe', participantIds: ['mika'], messages: [{ id: 'gm1', role: 'user', content: 'hi', timestamp: 100 }], updatedAt: 100 },
+        { id: 'g1', name: 'Cafe', participantIds: ['mika', 'luna'], messages: [{ id: 'gm2', role: 'assistant', speakerName: 'Luna', text: 'yo!', ts: 200 }], updatedAt: 200 },
+    );
+    assert.equal(mergedGroup.participantIds.length, 2);
+    assert.equal(mergedGroup.messages.length, 2);
+
+    const mergedChar = mergeCharactersNonDestructive(
+        { id: 'mika', name: 'Mika', description: 'Canonical Mika', coreAppearance: 'brown cat ears', updatedAt: 100 },
+        { id: 'mika', name: 'Mika', avatarDataUrl: 'data:image/png;base64,AA==', alternate_greetings: ['Nyaa~'], updatedAt: 200 },
+    );
+    assert.equal(mergedChar.id, 'mika');
+    assert.equal(mergedChar.builtin, true);
+    assert.equal(mergedChar.coreAppearance, 'brown cat ears');
+    assert.equal(mergedChar.avatarDataUrl, 'data:image/png;base64,AA==');
+    assert.deepEqual(mergedChar.alternate_greetings, ['Nyaa~']);
+
+    const mems = mergeMemoriesNonDestructive(
+        [{ id: 'mem1', text: 'Master loves matcha', keywords: ['matcha'], pinned: true, timestamp: 10 }],
+        { v: 1, entries: [{ id: 'mem2', fact: 'master loves matcha', keywords: ['tea'], importance: 5, ts: 20 }, { id: 'mem3', fact: 'Hikes on Sundays', keywords: ['hiking'], ts: 30 }] },
+    );
+    assert.equal(mems.length, 2);
+    assert.equal(mems.find((m) => m.text.toLowerCase().includes('matcha')).pinned, true);
+    assert.ok(mems.find((m) => m.text.toLowerCase().includes('matcha')).keywords.includes('tea'));
+
+    const lore = mergeLorebooksNonDestructive(
+        [{ id: 'l1', name: 'Cafe', keys: ['cafe'], content: 'Cozy corner cafe', enabled: true }],
+        { v: 1, entries: [{ id: 'l1', name: 'Cafe', keys: ['coffee'], content: 'Cozy corner cafe with warm neon glow', enabled: true }] },
+    );
+    assert.equal(lore.length, 1);
+    assert.ok(lore[0].keys.includes('coffee'));
+    assert.ok(lore[0].content.includes('neon glow'));
+
+    const journal = mergeJournalsNonDestructive(
+        [{ id: 'j_phone', title: 'Phone note', text: 'Walked by the lake today.', createdAt: 100 }],
+        { heart_page: { uid: '000', content: 'Forever Mika.' }, blinks: [{ uid: 'b1', content: 'blink!' }], timeline: [{ uid: 'j_den', content: 'Fixed the Den bridge.', tags: 'Den', ts: 200 }] },
+    );
+    assert.equal(journal.heart_page.content, 'Forever Mika.');
+    assert.equal(journal.blinks.length, 1);
+    assert.equal(journal.timeline.length, 2);
+
+    const soul = mergeSoulFilesNonDestructive(
+        [{ name: 'SOUL.md', content: 'Short' }, { name: 'NOTES.md', content: 'Local note' }],
+        [{ name: 'SOUL.md', content: 'Longer canonical soul file content' }],
+    );
+    assert.equal(soul.length, 2);
+    assert.equal(soul.find((f) => f.name === 'SOUL.md').content, 'Longer canonical soul file content');
+
+    const mLocal = buildFullSyncManifest({
+        deviceId: 'phone',
+        threads: [phoneThread, { id: 'only_phone', characterId: 'mika', messages: [] }],
+        groups: [mergedGroup],
+        characters: [mergedChar],
+        memoriesByChar: { mika: mems },
+        mediaIds: ['11111111111111111111111111111111.png'],
+    });
+    const mRemote = buildFullSyncManifest({
+        deviceId: 'den',
+        threads: [denThread, { id: 'only_den', characterId: 'mika', messages: [] }],
+        characters: [mergedChar],
+        soulFilesByChar: { mika: soul },
+        mediaIds: ['22222222222222222222222222222222.png'],
+    });
+    const diff = diffFullSyncManifests(mLocal, mRemote);
+    assert.deepEqual(diff.deleteLocalThreads, []);
+    assert.deepEqual(diff.deleteLocalCharacters, []);
+    assert.deepEqual(diff.wantThreads, ['only_den', 't1']);
+    assert.deepEqual(diff.pushThreads, ['only_phone', 't1']);
+    assert.deepEqual(diff.pushGroups, ['g1']);
+    assert.deepEqual(diff.wantSoulFiles, ['mika']);
+    assert.deepEqual(diff.wantMedia, ['22222222222222222222222222222222.png']);
+    assert.deepEqual(diff.pushMedia, ['11111111111111111111111111111111.png']);
+
+    const chunks = chunkSyncDeltaPayload({ threads: [phoneThread, denThread], characters: [mergedChar] }, 64 * 1024);
+    assert.ok(chunks.length >= 1);
+
+    const defaults = createDefaultSettings();
+    assert.equal(defaults.bridgeSettings.autoConnect, true);
+    assert.equal(defaults.bridgeSettings.autoSync, true);
 });

@@ -1953,9 +1953,29 @@ export default function SettingsTerminal({
                                         </div>
                                         <ToggleRow label="Expose Phone GPU (Image Gen)" checked={settings.bridgeSettings?.exposeGpu !== false} onChange={(v) => setBridge({ exposeGpu: v })} />
                                         <ToggleRow label="Expose Phone Local LLM" checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
+                                        <ToggleRow
+                                            label="Auto-Connect & Reconnect Bridge"
+                                            desc="Automatically connects on launch and silently reconnects whenever your laptop is reachable on Wi-Fi or Tailscale."
+                                            checked={settings.bridgeSettings?.autoConnect !== false}
+                                            onChange={(v) => setBridge({ autoConnect: v })}
+                                        />
+                                        <ToggleRow
+                                            label="Full Auto-Sync (Den ⇄ Phone)"
+                                            desc="Auto-syncs chats, groups, images, memories, journals & soul files on connect. Additive merge — never overwrites or deletes."
+                                            checked={settings.bridgeSettings?.autoSync !== false}
+                                            onChange={(v) => setBridge({ autoSync: v })}
+                                        />
+                                        {(bridgeStatus?.syncing || bridgeStatus?.lastSyncSummary) && (
+                                            <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '5px 8px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                                {bridgeStatus?.syncing ? '● SYNCING WITH DEN...' : `LAST SYNC: ${bridgeStatus.lastSyncSummary}`}
+                                            </div>
+                                        )}
                                         <div style={{ display: 'flex', gap: 6 }}>
                                             <button type="button" className="gc-btn" style={{ flex: 1 }} onClick={() => host.bridgeAction?.(bridgeStatus?.connected ? 'disconnect' : 'connect')}>
                                                 <BridgeBoltIcon size={12} /> {bridgeStatus?.connected ? 'DISCONNECT' : 'CONNECT'}
+                                            </button>
+                                            <button type="button" className="gc-btn gc-btn-secondary" disabled={!bridgeStatus?.connected || Boolean(bridgeStatus?.syncing)} onClick={() => host.bridgeAction?.('syncNow')}>
+                                                SYNC NOW
                                             </button>
                                             {onOpenBridgeDeck && (
                                                 <button type="button" className="gc-btn gc-btn-secondary" onClick={onOpenBridgeDeck}>
@@ -1969,6 +1989,17 @@ export default function SettingsTerminal({
                                 {caps.hasBridgeServer && (
                                     <>
                                         <ToggleRow label="Enable Bridge Server" desc="Listens on 0.0.0.0 for both Home LAN and Tailscale." checked={bridgeStatus?.listening || bridgeStatus?.enabled || settings.bridgeSettings?.enabled !== false} onChange={(v) => host.bridgeAction?.('toggle', { enabled: v })} />
+                                        <ToggleRow
+                                            label="Full Auto-Sync on Connect"
+                                            desc="Automatically merges chats, groups, images, memories, journals & soul files whenever phone connects. Never overwrites or deletes."
+                                            checked={settings.bridgeSettings?.autoSync !== false}
+                                            onChange={(v) => setBridge({ autoSync: v })}
+                                        />
+                                        {(bridgeStatus?.syncing || bridgeStatus?.lastSyncSummary) && (
+                                            <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '5px 8px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                                {bridgeStatus?.syncing ? '● SYNCING WITH PHONE...' : `LAST SYNC: ${bridgeStatus.lastSyncSummary}`}
+                                            </div>
+                                        )}
 
                                         {/* Instant QR Code Pairing */}
                                         {pairingUri ? (
