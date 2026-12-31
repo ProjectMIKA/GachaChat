@@ -1,6 +1,7 @@
 // ✨ GACHACHAT THREAD CONTROL DECK + MULTI-GREETING PICKER ✨
 import React, { useMemo, useState } from 'react';
 import { CloseIcon, EditIcon, PlusIcon, TrashIcon } from './Icons.jsx';
+import { expandCharacterMacros } from '../engines/characterSafety.js';
 
 function formatWhen(ts) {
     if (!ts) return '';
@@ -15,6 +16,7 @@ export default function ThreadsModal({
     character = null,
     threads = [],
     activeThreadId = '',
+    settings = {},
     host,
     onClose,
 }) {
@@ -32,18 +34,21 @@ export default function ThreadsModal({
     const greetings = useMemo(() => {
         if (!character) return [];
         const titles = Array.isArray(character.greetingTitles) ? character.greetingTitles : [];
+        // ✨ MACRO DISPLAY LAW: greetings preview with real names (seed-side expansion in host is idempotent)
+        const macroCtx = { charName: character.name || 'Companion', userName: settings?.userName || 'Master' };
         const list = [];
         if (character.first_mes && String(character.first_mes).trim()) {
             list.push({
                 index: 0,
                 title: titles[0] || 'Default Greeting',
-                text: String(character.first_mes).trim(),
+                text: expandCharacterMacros(String(character.first_mes).trim(), macroCtx),
             });
         }
         const alts = Array.isArray(character.alternate_greetings) ? character.alternate_greetings : [];
         alts.forEach((g, i) => {
-            const txt = typeof g === 'string' ? g.trim() : String(g?.text || '').trim();
-            if (!txt) return;
+            const txtRaw = typeof g === 'string' ? g.trim() : String(g?.text || '').trim();
+            if (!txtRaw) return;
+            const txt = expandCharacterMacros(txtRaw, macroCtx);
             list.push({
                 index: list.length,
                 title: (typeof g === 'object' && g?.title) || titles[i + 1] || `Alternate Greeting #${i + 1}`,
@@ -51,7 +56,7 @@ export default function ThreadsModal({
             });
         });
         return list;
-    }, [character]);
+    }, [character, settings?.userName]);
 
     if (!character) return null;
 

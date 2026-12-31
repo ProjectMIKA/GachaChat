@@ -439,6 +439,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     character={activeCharacter}
                     threads={state.threads}
                     activeThreadId={activeThread?.id || ''}
+                    settings={state.settings}
                     host={host}
                     onClose={() => setShowThreadsModal(false)}
                 />

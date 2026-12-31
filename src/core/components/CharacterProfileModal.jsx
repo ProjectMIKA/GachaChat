@@ -1,6 +1,7 @@
 // ✨ GACHACHAT CHARACTER PROFILE, CLINE LINK & MULTI-GREETING EDITOR MODAL ✨
 import React, { useEffect, useState } from 'react';
 import { CloseIcon, LocationPinIcon, LockIcon, PlusIcon, SoulGemIcon, TrashIcon } from './Icons.jsx';
+import { isProtectedCharacter } from '../engines/characterSafety.js';
 
 export default function CharacterProfileModal({
     character,
@@ -33,8 +34,7 @@ export default function CharacterProfileModal({
     if (!character) return null;
 
     const hasClineLink = Boolean(host?.capabilities?.hasMikaSoulMount);
-    const linkedId = settings?.clineLinkedCharacterId || 'mika';
-    const isClineLinked = hasClineLink && (character.id === linkedId || (character.id === 'mika' && !settings?.clineLinkedCharacterId));
+    const isClineLinked = isProtectedCharacter(character, settings, { hasClineLink });
 
     const handleAvatarFile = (e) => {
         const file = e.target.files?.[0];

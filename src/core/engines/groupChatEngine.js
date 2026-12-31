@@ -3,6 +3,7 @@
 // while powering GachaSwipe-style pooled `<reply>` batches, living cadence & strict recall.
 
 import { extractPhotoEnvelope, scrubAssistantReply } from './imageDirector.js';
+import { expandCharacterMacros } from './characterSafety.js';
 import { normalizeMemoryCompareKey, recallMemories } from './soulEngine.js';
 
 export const GROUP_STYLE_MODES = Object.freeze(['dynamic_sms', 'long_sms', 'dynamic_rp', 'long_rp']);
@@ -89,10 +90,11 @@ export function buildGroupParticipantSystemPrompt({
 
     return [
         `You are ${speaker?.name || 'Character'} in a live group chat room called "${group?.name || 'Group Chat'}".`,
-        group?.scenario ? `Room Scenario: ${group.scenario}` : '',
+        // ✨ MACRO LAW: room scenario + per-speaker guidance expand {{char}}/{{user}} to real names.
+        group?.scenario ? `Room Scenario: ${expandCharacterMacros(group.scenario, { charName: speaker?.name || 'Character', userName })}` : '',
         `Other members present:\n${rosterLines.join('\n')}`,
         `User: ${userName}${userBio ? ` — ${userBio.slice(0, 240)}` : ''}`,
-        speaker?.system_prompt ? `Character Guidance: ${speaker.system_prompt.slice(0, 800)}` : '',
+        speaker?.system_prompt ? `Character Guidance: ${expandCharacterMacros(speaker.system_prompt.slice(0, 800), { charName: speaker?.name || 'Character', userName })}` : '',
         narrationDirective ? `Style: ${narrationDirective}` : '',
         chaosHint ? `[ROOM EVENT]: ${chaosHint}` : '',
         `Reply ONLY as ${speaker?.name || 'Character'}. Do NOT speak or write actions for other characters.`,
@@ -330,7 +332,7 @@ export function buildPooledGroupSystemPrompt({
     const systemPrompt = [
         '[SYSTEM: GROUP CHAT SERVER]',
         `Room: "${String(group?.name || 'Group Chat').trim()}"`,
-        group?.scenario ? `Room Scenario: ${String(group.scenario).trim()}` : '',
+        group?.scenario ? `Room Scenario: ${String(group.scenario).trim().replace(/\{\{\s*user\s*\}\}/gi, () => cleanUser)}` : '',
         `User: ${cleanUser}${userBio ? ` — ${String(userBio).slice(0, 240)}` : ''}`,
         `Participants:\n${rosterText}`,
         `CRITICAL RULES:\n${rules.join('\n')}\n\n${directives.xmlFormatExample}`,

@@ -1,6 +1,7 @@
 // ✨ GACHACHAT ACTIVE CHAT CANVAS — Exact GachaSwipe 2-row frosted HUD + MOOD + Soul Gem ✨
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getMoodMeta } from '../engines/moodEngine.js';
+import { expandCharacterMacros } from '../engines/characterSafety.js';
 import { computeMeowDiagnostic } from '../engines/meowEngine.js';
 import {
     BackIcon,
@@ -413,7 +414,15 @@ export default function ChatCanvas({
                         ? participantByName.get(String(msg.speakerName).toLowerCase())
                         : null;
                     const replyParts = (!isUser && isGroup) ? parseLeadingReplyQuote(msg) : { quote: null, body: msg.content };
-                    const displayBody = isUser ? msg.content : replyParts.body;
+                    // ✨ MACRO DISPLAY LAW: {{char}}/{{user}} always render as real names —
+                    // covers legacy threads whose stored greeting still carries raw macros.
+                    const macroCtx = {
+                        charName: (isUser ? (character?.name || group?.name || '') : (msg.speakerName || character?.name || group?.name || '')) || 'Companion',
+                        userName: settings?.userName || 'Master',
+                    };
+                    const displayBody = isUser
+                        ? expandCharacterMacros(msg.content, macroCtx)
+                        : expandCharacterMacros(replyParts.body, macroCtx);
                     return (
                         <div key={msg.id} className={`gc-msg-row ${isUser ? 'user' : 'assistant'}`}>
                             {!isUser && isGroup && msg.speakerName && (
@@ -622,7 +631,7 @@ export default function ChatCanvas({
                     <div className="gc-msg-row assistant">
                         <div className="gc-bubble assistant">
                             <span className="gc-bubble-lead">&gt;</span>
-                            {streamingText ? renderFormattedText(streamingText) : <span style={{ color: 'var(--gc-text-dim)' }}>...</span>}
+                            {streamingText ? renderFormattedText(expandCharacterMacros(streamingText, { charName: character?.name || group?.name || 'Companion', userName: settings?.userName || 'Master' })) : <span style={{ color: 'var(--gc-text-dim)' }}>...</span>}
                         </div>
                     </div>
                 )}

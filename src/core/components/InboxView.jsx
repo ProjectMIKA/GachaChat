@@ -12,6 +12,8 @@ import {
     TrashIcon,
     UploadIcon,
 } from './Icons.jsx';
+import { expandCharacterMacros, isProtectedCharacter } from '../engines/characterSafety.js';
+import DeleteConfirmModal from './DeleteConfirmModal.jsx';
 
 function formatShortTime(ts) {
     if (!ts) return '';
@@ -42,6 +44,7 @@ export default function InboxView({
     const [tab, setTab] = useState('characters');
     const [filterFav, setFilterFav] = useState(false);
     const [showAddMenu, setShowAddMenu] = useState(false);
+    const [deleteTarget, setDeleteTarget] = useState(null); // { kind: 'soul' | 'room', id, name }
     const fileRef = useRef(null);
 
     const lastMsgByChar = useMemo(() => {
@@ -238,12 +241,13 @@ export default function InboxView({
                     ) : visibleChars.map((c) => {
                         const info = lastMsgByChar[c.id];
                         const last = info?.last;
+                        const previewRaw = last?.content || c.first_mes || c.subtitle || 'Tap to start chatting...';
                         const preview = last?.imageDataUrl
                             ? 'Sent a photo'
-                            : (last?.content || c.first_mes || c.subtitle || 'Tap to start chatting...');
+                            : expandCharacterMacros(previewRaw, { charName: c.name, userName: settings?.userName || 'Master' });
                         const isActive = !activeIsGroup && activeId === c.id;
                         const hasClineLink = Boolean(host?.capabilities?.hasMikaSoulMount);
-                        const isProtected = hasClineLink && (c.id === (settings?.clineLinkedCharacterId || 'mika') || (c.id === 'mika' && !settings?.clineLinkedCharacterId));
+                        const isProtected = isProtectedCharacter(c, settings, { hasClineLink });
                         return (
                             <div
                                 key={c.id}
@@ -283,7 +287,7 @@ export default function InboxView({
                                             <StarIcon size={12} filled={c.favorite} />
                                         </button>
                                         {!isProtected && (
-                                            <button type="button" className="gc-row-icon-btn danger" title="Delete" onClick={() => host.deleteCharacter?.(c.id)}>
+                                            <button type="button" className="gc-row-icon-btn danger" title="Delete" onClick={() => setDeleteTarget({ kind: 'soul', id: c.id, name: c.name || 'Unnamed' })}>
                                                 <TrashIcon size={12} />
                                             </button>
                                         )}
@@ -330,7 +334,7 @@ export default function InboxView({
                                     <button type="button" className={`gc-row-icon-btn ${g.favorite ? 'fav-on' : ''}`} onClick={() => host.toggleFavorite?.(g.id, true)}>
                                         <StarIcon size={12} filled={g.favorite} />
                                     </button>
-                                    <button type="button" className="gc-row-icon-btn danger" onClick={() => host.deleteGroup?.(g.id)}>
+                                    <button type="button" className="gc-row-icon-btn danger" onClick={() => setDeleteTarget({ kind: 'room', id: g.id, name: g.name || 'Group Chat' })}>
                                         <TrashIcon size={12} />
                                     </button>
                                 </div>
@@ -362,6 +366,19 @@ export default function InboxView({
                     )
                 )}
             </div>
+
+            {deleteTarget && (
+                <DeleteConfirmModal
+                    kind={deleteTarget.kind}
+                    targetName={deleteTarget.name}
+                    onConfirm={() => {
+                        if (deleteTarget.kind === 'room') host.deleteGroup?.(deleteTarget.id);
+                        else host.deleteCharacter?.(deleteTarget.id);
+                        setDeleteTarget(null);
+                    }}
+                    onClose={() => setDeleteTarget(null)}
+                />
+            )}
         </div>
     );
 }

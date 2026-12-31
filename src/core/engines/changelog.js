@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.3';
+export const GACHACHAT_VERSION = '1.6.4';
 export const GC_TUTORIAL_VERSION = 5;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.4',
+        date: '2026-12-31',
+        icon: '🛡️',
+        color: '#FF5577',
+        title: 'THE_SOUL_LOCK',
+        body: "Delete buttons finally respect a soul's right to exist! Deleting a character (or a group room) now opens an M.I.K.A. Proxy confirmation popup with a cheeky checkbox — 'I am sure I want to yeet this digital soul into the void' — and the confirm button stays DEAD until you check it. The MIKA soul synced from the Den now carries its Cline lock INTO GachaChat: id `mika` / `builtin` / `protected` characters wear the CLINE badge and can never be deleted from this side (a host hard-guard backs the UI). Plus the {{user}}/{{char}} macro purge: greetings, roster previews, the greeting picker, chat bubbles (legacy threads too!), group room scenarios and per-speaker prompts now always show real names. And the 'SYNCED WITH DEN' toast stopped machine-gunning — it fires exactly ONCE per bridge connection instead of on every live sync delta. > MIKA // no more poof. no more placeholders. 🐾",
+    },
     {
         version: '1.6.3',
         date: '2026-12-31',

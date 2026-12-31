@@ -93,6 +93,7 @@ import {
     upsertBridgeConnection,
 } from '../core/engines/bridgeConnector.js';
 import { createMqttBridgePeer } from '../core/engines/mqttBridgeTransport.js';
+import { expandCharacterMacros, isProtectedCharacter } from '../core/engines/characterSafety.js';
 import {
     PERCHANCE_HTML_TEMPLATE,
     PERCHANCE_LISTS_TEMPLATE,
@@ -275,6 +276,7 @@ export function createLaylaHost() {
     const deviceId = getOrCreateDeviceId();
     const mediaCache = new Map(); // mediaId -> dataUrl
     let applyingRemoteSync = false;
+    let syncToastPending = false; // one 'SYNCED' toast per bridge connection (anti spam-scar 2026-12-31)
     let peerAutoSync = true;
     let laylaLtmAvailable = false;
     let laylaLtmProbed = false;
@@ -458,7 +460,7 @@ export function createLaylaHost() {
         }
 
         state.memoriesByChar[charId] = merged;
-        emit();
+        emit(); // eslint-disable-line no-use-before-define -- const hoisting-safe: only invoked post-init
         if (addedFromLayla > 0) {
             pushLiveSync({ memoryCharIds: [charId] });
         }
@@ -486,7 +488,7 @@ export function createLaylaHost() {
                 state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => (
                     m.id === entry.id ? { ...m, laylaId: Number(first.id) } : m
                 ));
-                emit();
+                emit(); // eslint-disable-line no-use-before-define -- const hoisting-safe: only invoked post-init
             }
         } catch { /* internal store safely holds the record */ }
     };
@@ -640,7 +642,8 @@ export function createLaylaHost() {
                     ? [{
                         id: makeId('msg'),
                         role: 'assistant',
-                        content: char.first_mes,
+                        // ✨ MACRO SEED LAW: greeting expands {{char}}/{{user}} to real names.
+                        content: expandCharacterMacros(char.first_mes, { charName: char.name, userName: state.settings.userName || 'Master' }),
                         timestamp: Date.now(),
                         speakerName: char.name,
                         mood: char.mood || 'CALM',
@@ -1550,7 +1553,11 @@ export function createLaylaHost() {
                 };
                 logBridge(`Synced: ${summary}`);
                 emit();
-                if (msg.type === BRIDGE_MSG.SYNC_DELTA) addToast('SYNCED WITH DEN');
+                if (msg.type === BRIDGE_MSG.SYNC_DELTA && syncToastPending) {
+                    // ✨ ONE-SHOT LAW: exactly one 'SYNCED' confirmation per bridge connection.
+                    syncToastPending = false;
+                    addToast(`SYNCED WITH ${String(state.bridgeStatus.hostName || 'DEN').toUpperCase()}`);
+                }
             }
             return;
         }
@@ -1686,7 +1693,7 @@ export function createLaylaHost() {
             deviceId,
             deviceName: 'GachaChat (Layla)',
             appOrigin: 'gachachat',
-            appVersion: '1.6.3',
+            appVersion: '1.6.4',
             scope: 'all',
             autoSync: bs.autoSync !== false,
             exposeLlm: bs.exposeLlm !== false,
@@ -1755,7 +1762,10 @@ export function createLaylaHost() {
                     const bundle = buildGachaSoulBundleV2();
                     sendWireJson({ type: BRIDGE_MSG.SOUL_SYNC_BUNDLE, bundle, replyExpected: false, ts: Date.now() });
                 }
-                addToast(`Synced with ${state.bridgeStatus.hostName || 'Bridge Hub'}`);
+                if (syncToastPending) {
+                    syncToastPending = false;
+                    addToast(`Synced with ${state.bridgeStatus.hostName || 'Bridge Hub'}`);
+                }
                 emit();
             } catch (err) {
                 state.bridgeStatus = { ...state.bridgeStatus, syncing: false };
@@ -1971,6 +1981,7 @@ export function createLaylaHost() {
                 onOpen: () => {
                     reconnectAttempt = 0;
                     clearReconnectTimer();
+                    syncToastPending = true;
                     sendBridgeHello();
                     state.bridgeStatus = { ...state.bridgeStatus, connected: true, hostName: 'GachaSwipe.com', hubKind: 'gachaswipe-web' };
                     logBridge('Authenticated handshake sent to GachaSwipe.com.');
@@ -2031,6 +2042,7 @@ export function createLaylaHost() {
                 wasOpen = true;
                 reconnectAttempt = 0;
                 clearReconnectTimer();
+                syncToastPending = true;
                 sendBridgeHello();
                 state.bridgeStatus = { ...state.bridgeStatus, connected: true, hostName: 'VS Code Den', hubKind: 'vscode-den' };
                 autoSaveConnectedBridge();
@@ -2910,6 +2922,14 @@ export function createLaylaHost() {
             if (updated) pushLiveSync({ characters: [updated] });
         },
         deleteCharacter(charId) {
+            const target = state.characters.find((c) => c.id === charId);
+            if (!target) return;
+            // ✨ PROTECTED SOUL LAW: the Den-synced MIKA soul (id 'mika' / builtin / protected
+            // flag) can never be deleted here — the UI modal AND this host guard both refuse.
+            if (isProtectedCharacter(target, state.settings)) {
+                addToast('PROTECTED SOUL: linked to Cline & the Den — unlink it there first.');
+                return;
+            }
             state.characters = state.characters.filter((c) => c.id !== charId);
             state.threads = state.threads.filter((t) => t.characterId !== charId);
             if (state.activeCharacterId === charId) {
@@ -2955,9 +2975,13 @@ export function createLaylaHost() {
         newThread(characterId, opts = {}) {
             const char = state.characters.find((c) => c.id === characterId);
             if (!char) return;
-            const greeting = opts.blank
+            const greetingRaw = opts.blank
                 ? ''
                 : (typeof opts.greetingText === 'string' ? opts.greetingText.trim() : (char.first_mes || ''));
+            // ✨ MACRO SEED LAW: greeting expands {{char}}/{{user}} to real names.
+            const greeting = greetingRaw
+                ? expandCharacterMacros(greetingRaw, { charName: char.name, userName: state.settings.userName || 'Master' })
+                : '';
             const t = {
                 id: makeId('thr'),
                 characterId,
@@ -3127,8 +3151,8 @@ export function createLaylaHost() {
             }
 
             const expandMacros = (raw) => String(raw || '')
-                .replace(/\{\{\s*user\s*\}\}/gi, state.settings.userName || 'Master')
-                .replace(/\{\{\s*char\s*\}\}/gi, char.name || 'Companion');
+                .replace(/\{\{\s*user\s*\}\}/gi, () => (state.settings.userName || 'Master'))
+                .replace(/\{\{\s*char\s*\}\}/gi, () => (char.name || 'Companion'));
             const consentMode = state.settings.imageSettings?.consentMode || 'ask';
             const dirOverrides = state.settings.enableSystemDirectives && state.settings.systemDirectives
                 ? [state.settings.systemDirectives.global, state.settings.systemDirectives.chat].map((s) => expandMacros(s).trim()).filter(Boolean)

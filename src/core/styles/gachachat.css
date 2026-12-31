@@ -374,6 +374,7 @@ html, body, #root {
     background: rgba(255, 215, 0, 0.16);
 }
 .gc-row-icon-btn.danger { color: #FF5577; border-color: rgba(255, 51, 85, 0.3); }
+.gc-btn.danger { color: #FF5577; border-color: rgba(255, 51, 85, 0.35); }
 
 /* ── Active Chat Canvas ── */
 .gc-chat-wrap {
