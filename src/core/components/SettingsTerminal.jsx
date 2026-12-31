@@ -2126,7 +2126,7 @@ export default function SettingsTerminal({
                     const offload = settings.computeOffload || { mode: 'smart', lanes: { llm: 'auto', oob: 'auto', image: 'auto', tts: 'auto' } };
                     const savedConns = Array.isArray(settings.bridgeConnections) ? settings.bridgeConnections : [];
                     const statusLabel = bridgeStatus?.connected
-                        ? `● CONNECTED${bridgeStatus?.deviceName ? ` (${bridgeStatus.deviceName})` : ''}`
+                        ? `● CONNECTED${bridgeStatus?.hostName ? ` (${bridgeStatus.hostName})` : (bridgeStatus?.deviceName ? ` (${bridgeStatus.deviceName})` : '')}`
                         : (bridgeStatus?.listening ? `● LISTENING ON :${serverPort}` : '○ STANDBY');
 
                     return (
@@ -2150,12 +2150,12 @@ export default function SettingsTerminal({
                                 {caps.hasBridgeClient && (
                                     <>
                                         <button type="button" className="gc-btn" style={{ width: '100%', padding: '10px 12px', fontSize: 12 }} onClick={() => setShowQrScanner(true)}>
-                                            <QrIcon size={14} /> SCAN DEN QR CODE
+                                            <QrIcon size={14} /> SCAN DEN / WEB QR CODE
                                         </button>
                                         <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', textAlign: 'center', lineHeight: 1.4 }}>
-                                            Scan the QR in VS Code Den → SYNC &amp; BRIDGE to auto-fill Host, Port &amp; Pairing Code.
+                                            Scan the QR code in VS Code Den or GachaSwipe.com → BRIDGE to auto-fill Host, Port &amp; Pairing Code.
                                         </div>
-                                        <input className="gc-input" placeholder="Laptop LAN or Tailscale IP (e.g. 100.x.x.x / 192.168.x.x)" value={settings.bridgeSettings?.host || ''} onChange={(e) => setBridge({ host: e.target.value })} />
+                                        <input className="gc-input" placeholder="Den IP (100.x / 192.168.x) or mqtt-bridge (GachaSwipe.com)" value={settings.bridgeSettings?.host || ''} onChange={(e) => setBridge({ host: e.target.value, routeType: e.target.value.trim().toLowerCase() === 'mqtt-bridge' ? 'mqtt_wss' : (settings.bridgeSettings?.routeType === 'mqtt_wss' ? 'lan' : settings.bridgeSettings?.routeType) })} />
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 6 }}>
                                             <input className="gc-input" type="number" placeholder="Port" value={settings.bridgeSettings?.port || 8794} onChange={(e) => setBridge({ port: Number(e.target.value) })} />
                                             <input className="gc-input" placeholder="DEN-XXXX-XXXX" value={settings.bridgeSettings?.pairingCode || ''} onChange={(e) => setBridge({ pairingCode: e.target.value.toUpperCase() })} />
@@ -2164,19 +2164,19 @@ export default function SettingsTerminal({
                                         <ToggleRow label={runtimePlatform?.isLaylaPc ? 'Expose PC Local LLM' : 'Expose Phone Local LLM'} checked={settings.bridgeSettings?.exposeLlm !== false} onChange={(v) => setBridge({ exposeLlm: v })} />
                                         <ToggleRow
                                             label="Auto-Connect & Reconnect Bridge"
-                                            desc="Automatically connects on launch and silently reconnects whenever your laptop is reachable on Wi-Fi or Tailscale."
+                                            desc="Automatically connects on launch and silently reconnects to VS Code Den or GachaSwipe.com."
                                             checked={settings.bridgeSettings?.autoConnect !== false}
                                             onChange={(v) => setBridge({ autoConnect: v })}
                                         />
                                         <ToggleRow
-                                            label="Full Auto-Sync (Den ⇄ Phone)"
+                                            label="Full Auto-Sync (Hub ⇄ Phone)"
                                             desc="Auto-syncs chats, groups, images, memories, journals & soul files on connect. Additive merge — never overwrites or deletes."
                                             checked={settings.bridgeSettings?.autoSync !== false}
                                             onChange={(v) => setBridge({ autoSync: v })}
                                         />
                                         {(bridgeStatus?.syncing || bridgeStatus?.lastSyncSummary) && (
                                             <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '5px 8px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
-                                                {bridgeStatus?.syncing ? '● SYNCING WITH DEN...' : `LAST SYNC: ${bridgeStatus.lastSyncSummary}`}
+                                                {bridgeStatus?.syncing ? `● SYNCING WITH ${String(bridgeStatus?.hostName || 'HUB').toUpperCase()}...` : `LAST SYNC: ${bridgeStatus.lastSyncSummary}`}
                                             </div>
                                         )}
                                         <div style={{ display: 'flex', gap: 6 }}>
@@ -2286,8 +2286,8 @@ export default function SettingsTerminal({
 
                                             <div className="gc-mono" style={{ fontSize: 9.2, color: 'var(--gc-text-dim)', lineHeight: 1.5, marginTop: 4, padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.28)', border: '1px solid rgba(255,255,255,0.06)' }}>
                                                 <div style={{ color: 'var(--gc-primary)', fontWeight: 700, marginBottom: 3 }}>QUICK MANUAL SETUP:</div>
-                                                <div>1. On GachaChat, open Settings → SYNC &amp; BRIDGE.</div>
-                                                <div>2. Tap SCAN DEN QR (or enter Host, Port {serverPort}, and Code above).</div>
+                                                <div>1. On GachaChat or GachaSwipe, open Settings → BRIDGE / SYNC &amp; BRIDGE.</div>
+                                                <div>2. Tap SCAN QR (or enter Host, Port {serverPort}, and Code above).</div>
                                                 <div>3. If Layla blocks the socket, add the IP (or *) in Layla Settings → Mini-app Settings → Allowed URLs.</div>
                                                 <div>4. On Linux/ufw with Tailscale: allow port {serverPort}/tcp on tailscale0.</div>
                                             </div>
@@ -2435,7 +2435,7 @@ export default function SettingsTerminal({
                                                                 onClick={() => {
                                                                     const rt = conn.routes?.[0];
                                                                     if (rt) {
-                                                                        setBridge({ host: rt.host, port: rt.port || 8794, pairingCode: conn.pairingCode || settings.bridgeSettings?.pairingCode || '' });
+                                                                        setBridge({ host: rt.host, port: rt.port || 8794, pairingCode: conn.pairingCode || settings.bridgeSettings?.pairingCode || '', routeType: rt.type || '' });
                                                                         setTimeout(() => host.bridgeAction?.('connect'), 80);
                                                                     }
                                                                 }}
@@ -2580,13 +2580,15 @@ export default function SettingsTerminal({
                         setShowQrScanner(false);
                         const smart = parseSmartPairingUri(parsed.rawText || JSON.stringify(parsed)) || parsed;
                         const nextConns = upsertBridgeConnection(settings.bridgeConnections || [], smart);
+                        const routeType = smart.routes?.[0]?.type || parsed.routeType || (smart.mqttChannel ? 'mqtt_wss' : '');
                         setPatch({
                             bridgeConnections: nextConns,
                             bridgeSettings: {
                                 ...(settings.bridgeSettings || {}),
-                                host: smart.host || parsed.host,
-                                port: smart.port || parsed.port,
+                                host: smart.host || parsed.host || (routeType === 'mqtt_wss' ? 'mqtt-bridge' : ''),
+                                port: smart.port || parsed.port || (routeType === 'mqtt_wss' ? 8084 : 8794),
                                 pairingCode: smart.pairingCode || parsed.pairingCode,
+                                routeType,
                             },
                         });
                         onToast?.(`Paired ${smart.name || parsed.host} (${(smart.routes || []).length || 1} route(s))!`);

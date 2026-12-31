@@ -6,12 +6,18 @@ export default function BridgeStandbyDeck({ bridgeStatus = {}, settings = {}, ho
     const bs = settings.bridgeSettings || {};
     const connected = Boolean(bridgeStatus.connected);
     const logs = Array.isArray(bridgeStatus.logs) ? bridgeStatus.logs : [];
+    const hostLabel = String(
+        bridgeStatus.hostName ||
+        ((bs.routeType === 'mqtt_wss' || String(bs.host || '').trim().toLowerCase() === 'mqtt-bridge')
+            ? 'GachaSwipe.com'
+            : 'VS Code Den'),
+    );
 
     return (
         <div className="gc-settings" style={{ padding: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--gc-primary)', fontFamily: 'var(--gc-font-mono)', fontWeight: 800, fontSize: 14, letterSpacing: '0.1em' }}>
-                    <BridgeBoltIcon size={16} /> &gt; DEN_BRIDGE_DECK
+                    <BridgeBoltIcon size={16} /> &gt; BRIDGE_STANDBY_DECK
                 </div>
                 <button type="button" className="gc-btn" onClick={onOpenChat}>
                     <BackIcon size={13} /> OPEN CHAT
@@ -21,7 +27,7 @@ export default function BridgeStandbyDeck({ bridgeStatus = {}, settings = {}, ho
             <div className="gc-card" style={{ borderColor: connected ? 'var(--gc-primary)' : 'rgba(var(--gc-secondary-rgb), 0.5)', boxShadow: connected ? '0 0 24px rgba(var(--gc-primary-rgb), 0.22)' : 'none' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                     <span className="gc-mono" style={{ fontSize: 11, fontWeight: 800, color: connected ? 'var(--gc-primary)' : 'var(--gc-secondary)' }}>
-                        {connected ? '● LINKED TO VS CODE DEN' : '○ WAITING FOR DEN HOST'}
+                        {connected ? `● LINKED TO ${hostLabel.toUpperCase()}` : `○ WAITING FOR ${hostLabel.toUpperCase()}`}
                     </span>
                     <button type="button" className="gc-btn" onClick={() => host.bridgeAction?.(connected ? 'disconnect' : 'connect')}>
                         <RefreshIcon size={12} /> {connected ? 'DISCONNECT' : 'CONNECT'}
@@ -38,7 +44,7 @@ export default function BridgeStandbyDeck({ bridgeStatus = {}, settings = {}, ho
                 <div className="gc-settings-section-title" style={{ marginTop: 0 }}>&gt; BRIDGE_TELEMETRY</div>
                 {logs.length === 0 ? (
                     <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-text-dim)' }}>
-                        Idle — waiting for image gen or LLM requests from VS Code Den...
+                        Idle — waiting for image gen or LLM requests from VS Code Den or GachaSwipe.com...
                     </div>
                 ) : (
                     logs.slice(-40).reverse().map((entry, idx) => (

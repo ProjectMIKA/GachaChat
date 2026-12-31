@@ -11,7 +11,7 @@ export default function QrScannerModal({ onPaired, onClose }) {
     const fileInputRef = useRef(null);
     const [camActive, setCamActive] = useState(false);
     const [camError, setCamError] = useState('');
-    const [status, setStatus] = useState('Point camera at the QR code in VS Code Den.');
+    const [status, setStatus] = useState('Point camera at the QR code in VS Code Den or GachaSwipe.com.');
     const [pasteInput, setPasteInput] = useState('');
 
     const stopCamera = () => {
@@ -151,7 +151,7 @@ export default function QrScannerModal({ onPaired, onClose }) {
             <div className="gc-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid rgba(var(--gc-primary-rgb), 0.28)' }}>
                     <div className="gc-mono" style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--gc-primary)', fontWeight: 800, fontSize: 13 }}>
-                        <QrIcon size={14} /> &gt; SCAN_DEN_QR
+                        <QrIcon size={14} /> &gt; SCAN_BRIDGE_QR
                     </div>
                     <button type="button" className="gc-circle-btn close" onClick={() => { stopCamera(); onClose?.(); }}>
                         <CloseIcon size={13} />

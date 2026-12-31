@@ -21,6 +21,13 @@ export const BRIDGE_MSG = Object.freeze({
     RPC_CHAT_DELTA: 'RPC_CHAT_DELTA',
     RPC_CHAT_DONE: 'RPC_CHAT_DONE',
     RPC_CHAT_ERROR: 'RPC_CHAT_ERROR',
+    RPC_OOB_ASK: 'RPC_OOB_ASK',
+    RPC_OOB_RESULT: 'RPC_OOB_RESULT',
+    RPC_TTS_GEN: 'RPC_TTS_GEN',
+    RPC_TTS_RESULT: 'RPC_TTS_RESULT',
+    SOUL_SYNC_REQUEST: 'SOUL_SYNC_REQUEST',
+    SOUL_SYNC_BUNDLE: 'SOUL_SYNC_BUNDLE',
+    SOUL_SYNC_ACK: 'SOUL_SYNC_ACK',
     RPC_ABORT: 'RPC_ABORT',
 });
 
@@ -160,6 +167,9 @@ export function parsePairingUri(raw = '') {
                 pairingCode: code,
                 altHosts: Array.isArray(parsed.altHosts) ? parsed.altHosts.map(String).filter(Boolean) : [],
                 name: String(parsed.name || '').trim(),
+                routeType: String(parsed.routeType || parsed.type || '').trim(),
+                mqttChannel: String(parsed.mqtt || parsed.mqttChannel || '').trim(),
+                rawText: text,
             };
         } catch {
             return null;
@@ -182,6 +192,9 @@ export function parsePairingUri(raw = '') {
                 pairingCode: code,
                 altHosts: altRaw ? altRaw.split(',').map((s) => s.trim()).filter(Boolean) : [],
                 name: String(u.searchParams.get('name') || '').trim(),
+                routeType: String(u.searchParams.get('type') || '').trim(),
+                mqttChannel: String(u.searchParams.get('mqtt') || '').trim(),
+                rawText: text,
             };
         }
         if (proto === 'ws:' || proto === 'wss:') {

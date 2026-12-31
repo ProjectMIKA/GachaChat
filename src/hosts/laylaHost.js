@@ -92,6 +92,7 @@ import {
     parseSmartPairingUri,
     upsertBridgeConnection,
 } from '../core/engines/bridgeConnector.js';
+import { createMqttBridgePeer } from '../core/engines/mqttBridgeTransport.js';
 import {
     PERCHANCE_HTML_TEMPLATE,
     PERCHANCE_LISTS_TEMPLATE,
@@ -257,6 +258,7 @@ function savePersisted(snapshot) {
 export function createLaylaHost() {
     let sdk = null;
     let bridgeWs = null;
+    let bridgeMqtt = null;
     let keepAliveTimer = null;
     let manualDisconnect = false;
     let reconnectTimer = null;
@@ -531,9 +533,16 @@ export function createLaylaHost() {
         notifyOnly();
     };
 
+    const isMqttTargetSettings = (bs = {}) => {
+        const rt = String(bs.routeType || '').toLowerCase();
+        const host = String(bs.host || '').trim().toLowerCase();
+        return rt === 'mqtt_wss' || host === 'mqtt-bridge' || host.startsWith('mqtt://');
+    };
+
     const hasValidBridgeTarget = () => {
         const bs = state.settings.bridgeSettings || {};
-        return Boolean(String(bs.host || '').trim() && normalizePairingCode(bs.pairingCode));
+        if (!normalizePairingCode(bs.pairingCode)) return false;
+        return isMqttTargetSettings(bs) || Boolean(String(bs.host || '').trim());
     };
 
     const clearReconnectTimer = () => {
@@ -546,6 +555,7 @@ export function createLaylaHost() {
     const scheduleBridgeReconnect = () => {
         if (manualDisconnect || state.settings.bridgeSettings?.autoConnect === false || !hasValidBridgeTarget()) return;
         if (bridgeWs && (bridgeWs.readyState === 0 || bridgeWs.readyState === 1)) return;
+        if (bridgeMqtt && bridgeMqtt.isConnected()) return;
         if (reconnectTimer) return;
         const delay = Math.min(30_000, Math.round(3_000 * (1.6 ** Math.min(reconnectAttempt, 5))));
         reconnectAttempt += 1;
@@ -1179,7 +1189,16 @@ export function createLaylaHost() {
         return parts.length > 0 ? `${time} · ${parts.join(' · ')}` : `${time} · up to date`;
     };
 
+    const isBridgeOpen = () => (
+        Boolean(bridgeMqtt?.isConnected()) ||
+        Boolean(bridgeWs && bridgeWs.readyState === 1)
+    );
+
     const sendWireJson = (obj) => {
+        if (bridgeMqtt?.isConnected()) {
+            bridgeMqtt.sendJson(obj);
+            return true;
+        }
         if (!bridgeWs || bridgeWs.readyState !== 1) return false;
         try {
             bridgeWs.send(JSON.stringify(obj));
@@ -1568,19 +1587,347 @@ export function createLaylaHost() {
         }
     };
 
+    const buildGachaSoulBundleV2 = () => {
+        const records = state.characters.map((c) => buildCanonicalSoulCharacterRecord({
+            character: c,
+            memories: state.memoriesByChar[c.id] || [],
+            journal: state.journalByChar[c.id] || [],
+            lorebook: state.lorebookByChar[c.id] || [],
+            soulFiles: state.soulFilesByChar[c.id] || [],
+            appOrigin: 'gachachat',
+        }));
+        return buildSoulSyncBundleV2({
+            characters: records,
+            deviceId,
+            appOrigin: 'gachachat',
+            includeThreads: false,
+        });
+    };
+
+    const mergeIncomingGachaSoulBundleV2 = (bundle) => {
+        if (!bundle?.characters) return { mergedCount: 0, addedCount: 0 };
+        let mergedCount = 0;
+        let addedCount = 0;
+        const byId = new Map(state.characters.map((c) => [c.id, c]));
+        for (const remoteRec of Object.values(bundle.characters)) {
+            if (!remoteRec?.identity) continue;
+            const existing = state.characters.find((c) => (
+                c.id === remoteRec.sourceId ||
+                c.id === remoteRec.canonicalId ||
+                c.name?.toLowerCase() === remoteRec.identity.name?.toLowerCase()
+            ));
+            const localRec = existing ? buildCanonicalSoulCharacterRecord({
+                character: existing,
+                memories: state.memoriesByChar[existing.id] || [],
+                journal: state.journalByChar[existing.id] || [],
+                lorebook: state.lorebookByChar[existing.id] || [],
+                soulFiles: state.soulFilesByChar[existing.id] || [],
+                appOrigin: 'gachachat',
+            }) : null;
+            const merged = mergeCanonicalSoulCharacter(localRec, remoteRec);
+            const charId = existing?.id || remoteRec.sourceId || remoteRec.canonicalId;
+            const nextChar = {
+                ...(existing || {}),
+                id: charId,
+                name: merged.identity.name || existing?.name || 'Companion',
+                subtitle: merged.identity.subtitle || existing?.subtitle || '',
+                description: merged.identity.description || existing?.description || '',
+                personality: merged.identity.personality || existing?.personality || '',
+                scenario: merged.identity.scenario || existing?.scenario || '',
+                first_mes: merged.identity.first_mes || existing?.first_mes || '',
+                alternate_greetings: merged.identity.alternate_greetings || existing?.alternate_greetings || [],
+                coreAppearance: merged.identity.coreAppearance || existing?.coreAppearance || '',
+                defaultOutfits: merged.identity.defaultOutfits || existing?.defaultOutfits || [],
+                meowRoutine: merged.identity.meowRoutine || existing?.meowRoutine || null,
+                meowClosetOverride: merged.identity.meowClosetOverride || existing?.meowClosetOverride || '',
+                liveLocation: merged.identity.liveLocation || existing?.liveLocation || null,
+                avatarDataUrl: merged.identity.avatarDataUrl || existing?.avatarDataUrl || '',
+                favorite: Boolean(merged.identity.favorite),
+                mood: merged.identity.mood || existing?.mood || 'CALM',
+                updatedAt: merged.updatedAt,
+            };
+            byId.set(charId, nextChar);
+            state.memoriesByChar[charId] = merged.memories;
+            state.journalByChar[charId] = merged.journal;
+            state.lorebookByChar[charId] = merged.lorebook;
+            if (merged.soulFiles?.length) state.soulFilesByChar[charId] = merged.soulFiles;
+            if (existing) mergedCount += 1;
+            else addedCount += 1;
+        }
+        state.characters = [...byId.values()];
+        if (laylaLtmAvailable) {
+            for (const cid of byId.keys()) {
+                syncCharacterMemoriesInternal(cid, { force: true, pushLocal: true }).catch(() => {});
+            }
+        }
+        return { mergedCount, addedCount };
+    };
+
+    const triggerSoulBundleSync = ({ replyExpected = true } = {}) => {
+        if (!isBridgeOpen()) return false;
+        const bundle = buildGachaSoulBundleV2();
+        const count = Object.keys(bundle.characters || {}).length;
+        state.bridgeStatus = { ...state.bridgeStatus, syncing: true };
+        emit();
+        logBridge(`Sending ${count} soul(s) over live bridge...`);
+        return sendWireJson({
+            type: BRIDGE_MSG.SOUL_SYNC_BUNDLE,
+            bundle,
+            replyExpected,
+            ts: Date.now(),
+        });
+    };
+
     const sendBridgeHello = () => {
-        if (!bridgeWs || bridgeWs.readyState !== 1) return false;
-        bridgeWs.send(JSON.stringify({
+        if (!isBridgeOpen()) return false;
+        const bs = state.settings.bridgeSettings || {};
+        return sendWireJson({
             type: BRIDGE_MSG.HELLO,
             deviceId,
             deviceName: 'GachaChat (Layla)',
-            appVersion: '1.4.7',
+            appOrigin: 'gachachat',
+            appVersion: '1.6.3',
             scope: 'all',
-            autoSync: state.settings.bridgeSettings?.autoSync !== false,
+            autoSync: bs.autoSync !== false,
+            exposeLlm: bs.exposeLlm !== false,
+            exposeGpu: bs.exposeGpu !== false,
+            exposeTts: bs.exposeTts !== false,
             imageModels: state.laylaImageModels || [],
             llmEngines: state.laylaEngines || [],
-        }));
-        return true;
+            ttsVoices: state.laylaTtsVoices || [],
+        });
+    };
+
+    const handleBridgeWireMessage = async (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        const bs = state.settings.bridgeSettings || {};
+        if (msg.type === BRIDGE_MSG.PING) {
+            sendWireJson({ type: BRIDGE_MSG.PONG, ts: Date.now() });
+            return;
+        }
+        if (msg.type === BRIDGE_MSG.HOST_HELLO) {
+            peerAutoSync = msg.autoSync !== false;
+            const hostName = String(msg.hostName || 'VS Code Den');
+            const hubKind = String(msg.hubKind || 'vscode-den');
+            state.bridgeStatus = { ...state.bridgeStatus, peerAutoSync, hostName, hubKind };
+            const cleanHost = String(bs.host || (isMqttTargetSettings(bs) ? 'mqtt-bridge' : '')).trim();
+            const pairingCode = normalizePairingCode(bs.pairingCode);
+            if (cleanHost && pairingCode) {
+                const routeType = isMqttTargetSettings(bs) ? 'mqtt_wss' : classifyRouteType(cleanHost);
+                const nextConns = upsertBridgeConnection(state.settings.bridgeConnections || [], {
+                    name: hostName,
+                    pairingCode,
+                    routes: [{ type: routeType, host: cleanHost, port: Number(bs.port) || (routeType === 'mqtt_wss' ? 8084 : 8794) }],
+                    lastConnectedAt: Date.now(),
+                    preserveExistingName: true,
+                });
+                state.settings = { ...state.settings, bridgeConnections: nextConns };
+                persistSettingsNow();
+            }
+            logBridge(`Linked with ${hostName}`);
+            if (bs.autoSync !== false && peerAutoSync) {
+                if (hubKind === 'gachaswipe-web' || isMqttTargetSettings(bs)) {
+                    triggerSoulBundleSync({ replyExpected: true });
+                } else {
+                    triggerFullSync({ replyExpected: true, manual: false }).catch(() => {});
+                }
+            }
+            notifyOnly();
+        } else if (
+            msg.type === BRIDGE_MSG.SYNC_MANIFEST ||
+            msg.type === BRIDGE_MSG.SYNC_REQUEST ||
+            msg.type === BRIDGE_MSG.SYNC_DELTA ||
+            msg.type === BRIDGE_MSG.SYNC_PUSH ||
+            msg.type === BRIDGE_MSG.SYNC_MEDIA_GET ||
+            msg.type === BRIDGE_MSG.SYNC_MEDIA_DATA
+        ) {
+            handleSyncMessage(msg).catch((err) => logBridge(`Sync error: ${err.message}`));
+        } else if (msg.type === BRIDGE_MSG.SOUL_SYNC_REQUEST) {
+            triggerSoulBundleSync({ replyExpected: false });
+        } else if (msg.type === BRIDGE_MSG.SOUL_SYNC_BUNDLE) {
+            try {
+                const { mergedCount, addedCount } = mergeIncomingGachaSoulBundleV2(msg.bundle);
+                const summary = `${mergedCount} merged · ${addedCount} added`;
+                state.bridgeStatus = { ...state.bridgeStatus, syncing: false, lastSyncAt: Date.now(), lastSyncSummary: summary };
+                logBridge(`SoulSync merged: ${summary}`);
+                sendWireJson({ type: BRIDGE_MSG.SOUL_SYNC_ACK, updatedCount: mergedCount, addedCount, ts: Date.now() });
+                if (msg.replyExpected) {
+                    const bundle = buildGachaSoulBundleV2();
+                    sendWireJson({ type: BRIDGE_MSG.SOUL_SYNC_BUNDLE, bundle, replyExpected: false, ts: Date.now() });
+                }
+                addToast(`Synced with ${state.bridgeStatus.hostName || 'Bridge Hub'}`);
+                emit();
+            } catch (err) {
+                state.bridgeStatus = { ...state.bridgeStatus, syncing: false };
+                logBridge(`SoulSync error: ${err?.message || err}`);
+                emit();
+            }
+        } else if (msg.type === BRIDGE_MSG.SOUL_SYNC_ACK) {
+            const summary = `${Number(msg.updatedCount) || 0} merged · ${Number(msg.addedCount) || 0} added`;
+            state.bridgeStatus = { ...state.bridgeStatus, syncing: false, lastSyncAt: Date.now(), lastSyncSummary: summary };
+            logBridge(`Hub acknowledged sync (${summary}).`);
+            notifyOnly();
+        } else if (msg.type === BRIDGE_MSG.RPC_ABORT) {
+            if (abortCtrl) abortCtrl.abort();
+            sdk?.chat?.cancel?.().catch?.(() => {});
+            state.isStreaming = false;
+            state.streamingText = '';
+            emit();
+            logBridge(`Aborted request (${msg.requestId || '?'})`);
+        } else if (msg.type === BRIDGE_MSG.RPC_IMAGE_GEN && bs.exposeGpu !== false) {
+            const requestId = msg.requestId || msg.id || '';
+            logBridge(`IMAGE_GEN RPC: ${String(msg.prompt || '').slice(0, 48)}...`);
+            try {
+                const dataUrl = await generateImage(msg.prompt, msg.negativePrompt || '', {
+                    modelId: msg.modelId && msg.modelId !== 'auto' ? msg.modelId : undefined,
+                    referenceImageUrl: Array.isArray(msg.referenceImages) ? msg.referenceImages[0] : undefined,
+                    onProgress: (status, step, totalSteps) => {
+                        sendWireJson({
+                            type: BRIDGE_MSG.RPC_IMAGE_PROGRESS,
+                            requestId,
+                            status: String(status || 'Rendering...'),
+                            step: Number(step) || 0,
+                            totalSteps: Number(totalSteps) || 0,
+                        });
+                    },
+                });
+                sendWireJson({
+                    type: BRIDGE_MSG.RPC_IMAGE_RESULT,
+                    requestId,
+                    ok: true,
+                    image: dataUrl,
+                    modelId: String(msg.modelId || ''),
+                });
+                logBridge(`IMAGE_GEN done (${requestId})`);
+            } catch (err) {
+                sendWireJson({
+                    type: BRIDGE_MSG.RPC_IMAGE_RESULT,
+                    requestId,
+                    ok: false,
+                    error: err.message,
+                });
+                logBridge(`IMAGE_GEN error: ${err.message}`);
+            }
+        } else if (msg.type === BRIDGE_MSG.RPC_OOB_ASK && bs.exposeLlm !== false) {
+            const requestId = msg.requestId || msg.id || '';
+            logBridge(`OOB RPC (${requestId})`);
+            try {
+                const client = await ensureSdk();
+                let text = '';
+                if (typeof client?.contextual?.sendOutOfBandMessage === 'function' && msg.message) {
+                    text = await client.contextual.sendOutOfBandMessage(msg.message, {
+                        imageBase64: msg.imageBase64 || undefined,
+                    });
+                } else {
+                    const msgs = Array.isArray(msg.messages) && msg.messages.length > 0
+                        ? msg.messages
+                        : [{ role: 'user', content: String(msg.message || '') }];
+                    text = await callLlm(msgs, {
+                        maxTokens: msg.maxTokens || 1024,
+                        temperature: msg.temperature ?? 0.4,
+                    });
+                }
+                sendWireJson({ type: BRIDGE_MSG.RPC_OOB_RESULT, requestId, ok: true, text: String(text || '') });
+            } catch (err) {
+                sendWireJson({ type: BRIDGE_MSG.RPC_OOB_RESULT, requestId, ok: false, error: err.message });
+            }
+        } else if (msg.type === BRIDGE_MSG.RPC_TTS_GEN && bs.exposeTts !== false) {
+            const requestId = msg.requestId || msg.id || '';
+            logBridge(`TTS RPC (${requestId})`);
+            try {
+                const client = await ensureSdk();
+                if (!client?.tts?.generateVoiceToFile) throw new Error('TTS unavailable on device');
+                const gen = await client.tts.generateVoiceToFile(msg.voiceId || '', String(msg.text || ''));
+                if (!gen?.success || !gen?.filename) throw new Error(gen?.error || 'TTS failed');
+                let audioBase64 = '';
+                if (client.utils?.readFile) {
+                    const rf = await client.utils.readFile(gen.filename);
+                    audioBase64 = rf?.content_base64 || rf?.data || '';
+                }
+                if (!audioBase64) throw new Error('Could not read generated TTS audio');
+                sendWireJson({ type: BRIDGE_MSG.RPC_TTS_RESULT, requestId, ok: true, audioBase64, mime: 'audio/wav' });
+            } catch (err) {
+                sendWireJson({ type: BRIDGE_MSG.RPC_TTS_RESULT, requestId, ok: false, error: err.message });
+            }
+        } else if (msg.type === BRIDGE_MSG.RPC_CHAT_STREAM && bs.exposeLlm !== false) {
+            const requestId = msg.requestId || msg.id || '';
+            const requestedEngine = String(msg.engine || '').trim();
+            logBridge(`LLM RPC (${requestId}${requestedEngine ? ` · ${requestedEngine}` : ''})`);
+            try {
+                if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default') {
+                    try {
+                        const client = await ensureSdk();
+                        if (client?.chat?.setInferenceEngine) {
+                            const r = await client.chat.setInferenceEngine(requestedEngine);
+                            if (r && r.success === false) {
+                                logBridge(`Engine "${requestedEngine}" unavailable — using active engine.`);
+                            }
+                        }
+                    } catch (engErr) {
+                        logBridge(`Engine switch failed (${requestedEngine}): ${engErr.message}`);
+                    }
+                }
+                const rawText = await callLlm(msg.messages || [], {
+                    maxTokens: msg.sampler?.maxTokens || msg.maxTokens || 512,
+                    temperature: msg.sampler?.temperature ?? msg.temperature ?? 0.85,
+                    onDelta: (delta) => {
+                        sendWireJson({ type: BRIDGE_MSG.RPC_CHAT_DELTA, requestId, delta });
+                    },
+                });
+                sendWireJson({
+                    type: BRIDGE_MSG.RPC_CHAT_DONE,
+                    requestId,
+                    rawText,
+                    model: requestedEngine || state.settings.selectedLlmEngine || 'layla-default',
+                });
+            } catch (err) {
+                sendWireJson({
+                    type: BRIDGE_MSG.RPC_CHAT_ERROR,
+                    requestId,
+                    error: err.message,
+                });
+            }
+        }
+    };
+
+    const hydrateBridgeCapabilitiesAndSendHello = async () => {
+        const client = await ensureSdk();
+        if (!client) return;
+        let updated = false;
+        if ((state.laylaImageModels || []).length === 0 && client.images?.getImageGenerationModels) {
+            try {
+                const models = await client.images.getImageGenerationModels();
+                if (Array.isArray(models) && models.length > 0) {
+                    state.laylaImageModels = models;
+                    updated = true;
+                }
+            } catch { /* ignore */ }
+        }
+        if ((state.laylaEngines || []).length === 0 && client.chat?.getInferenceEngines) {
+            try {
+                const engines = await client.chat.getInferenceEngines();
+                if (Array.isArray(engines) && engines.length > 0) {
+                    state.laylaEngines = engines;
+                    updated = true;
+                }
+            } catch { /* ignore */ }
+        }
+        if ((!state.laylaTtsVoices || state.laylaTtsVoices.length === 0) && client.tts?.getVoices) {
+            try {
+                const voices = await client.tts.getVoices();
+                if (Array.isArray(voices) && voices.length > 0) {
+                    state.laylaTtsVoices = voices;
+                    updated = true;
+                }
+            } catch { /* ignore */ }
+        }
+        if (updated) {
+            emit();
+            if (isBridgeOpen()) {
+                sendBridgeHello();
+                logBridge(`Synced ${state.laylaImageModels.length} image model(s) & ${state.laylaEngines.length} LLM engine(s) to hub.`);
+            }
+        }
     };
 
     connectBridge = ({ silent = false } = {}) => {
@@ -1590,26 +1937,72 @@ export function createLaylaHost() {
             reconnectAttempt = 0;
             clearReconnectTimer();
         }
-        if (!bs.host || !String(bs.host).trim()) {
-            if (!silent) addToast('Set laptop LAN or Tailscale IP in Settings > SYNC & BRIDGE');
-            return;
-        }
         const pairingCode = normalizePairingCode(bs.pairingCode);
         if (!pairingCode) {
             if (!silent) addToast('Enter a valid pairing code (DEN-XXXX-XXXX).');
             return;
         }
-        const url = buildBridgeWsUrl(bs.host, bs.port || 8794, pairingCode);
-        if (!url) {
-            if (!silent) addToast('Invalid bridge host or port.');
+        const useMqtt = isMqttTargetSettings(bs);
+        if (!useMqtt && (!bs.host || !String(bs.host).trim())) {
+            if (!silent) addToast('Set Hub IP or scan QR in Settings > SYNC & BRIDGE');
             return;
         }
-        if (silent && bridgeWs && (bridgeWs.readyState === 0 || bridgeWs.readyState === 1)) {
+        if (silent && ((bridgeWs && (bridgeWs.readyState === 0 || bridgeWs.readyState === 1)) || bridgeMqtt?.isConnected())) {
             return;
         }
         if (bridgeWs) {
             try { bridgeWs.close(); } catch {}
             bridgeWs = null;
+        }
+        if (bridgeMqtt) {
+            try { bridgeMqtt.disconnect(); } catch {}
+            bridgeMqtt = null;
+        }
+
+        if (useMqtt) {
+            const now = Date.now();
+            if (!silent || now - lastSilentLogAt > 60_000) {
+                lastSilentLogAt = now;
+                logBridge(`${silent ? 'Auto-connecting' : 'Connecting'} to GachaSwipe.com encrypted relay (${pairingCode})...`);
+            }
+            const peer = createMqttBridgePeer({
+                role: 'mobile',
+                pairingCode,
+                onOpen: () => {
+                    reconnectAttempt = 0;
+                    clearReconnectTimer();
+                    sendBridgeHello();
+                    state.bridgeStatus = { ...state.bridgeStatus, connected: true, hostName: 'GachaSwipe.com', hubKind: 'gachaswipe-web' };
+                    logBridge('Authenticated handshake sent to GachaSwipe.com.');
+                    hydrateBridgeCapabilitiesAndSendHello().catch(() => {});
+                    if (!keepAliveTimer) {
+                        keepAliveTimer = setInterval(() => {
+                            if (bridgeMqtt?.isConnected()) sendWireJson({ type: BRIDGE_MSG.PING, ts: Date.now() });
+                        }, 22000);
+                    }
+                    notifyOnly();
+                },
+                onMessage: (msg) => { handleBridgeWireMessage(msg).catch((err) => logBridge(`Bridge msg error: ${err.message}`)); },
+                onClose: ({ manual }) => {
+                    if (bridgeMqtt !== peer) return;
+                    state.bridgeStatus = { ...state.bridgeStatus, connected: false, syncing: false };
+                    if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+                    if (manual || !silent) logBridge('Disconnected from GachaSwipe.com.');
+                    else notifyOnly();
+                },
+                onError: (err) => {
+                    if (!silent) logBridge(`Relay error: ${err?.message || err}`);
+                },
+            });
+            bridgeMqtt = peer;
+            peer.connect();
+            return;
+        }
+
+        const url = buildBridgeWsUrl(bs.host, bs.port || 8794, pairingCode);
+        if (!url) {
+            if (!silent) addToast('Invalid bridge host or port.');
+            return;
         }
         const now = Date.now();
         if (!silent || now - lastSilentLogAt > 60_000) {
@@ -1639,41 +2032,10 @@ export function createLaylaHost() {
                 reconnectAttempt = 0;
                 clearReconnectTimer();
                 sendBridgeHello();
-                state.bridgeStatus = { ...state.bridgeStatus, connected: true };
+                state.bridgeStatus = { ...state.bridgeStatus, connected: true, hostName: 'VS Code Den', hubKind: 'vscode-den' };
                 autoSaveConnectedBridge();
                 logBridge('Authenticated handshake sent to VS Code Den.');
-                if ((state.laylaImageModels || []).length === 0 || (state.laylaEngines || []).length === 0) {
-                    (async () => {
-                        const client = await ensureSdk();
-                        if (!client) return;
-                        let updated = false;
-                        if ((state.laylaImageModels || []).length === 0 && client.images?.getImageGenerationModels) {
-                            try {
-                                const models = await client.images.getImageGenerationModels();
-                                if (Array.isArray(models) && models.length > 0) {
-                                    state.laylaImageModels = models;
-                                    updated = true;
-                                }
-                            } catch { /* ignore */ }
-                        }
-                        if ((state.laylaEngines || []).length === 0 && client.chat?.getInferenceEngines) {
-                            try {
-                                const engines = await client.chat.getInferenceEngines();
-                                if (Array.isArray(engines) && engines.length > 0) {
-                                    state.laylaEngines = engines;
-                                    updated = true;
-                                }
-                            } catch { /* ignore */ }
-                        }
-                        if (updated) {
-                            emit();
-                            if (bridgeWs === ws && ws.readyState === 1) {
-                                sendBridgeHello();
-                                logBridge(`Synced ${state.laylaImageModels.length} image model(s) & ${state.laylaEngines.length} LLM engine(s) to Den.`);
-                            }
-                        }
-                    })();
-                }
+                hydrateBridgeCapabilitiesAndSendHello().catch(() => {});
                 if (!keepAliveTimer) {
                     keepAliveTimer = setInterval(() => {
                         if (bridgeWs?.readyState === 1) {
@@ -1685,115 +2047,14 @@ export function createLaylaHost() {
             ws.onmessage = async (ev) => {
                 let msg;
                 try { msg = JSON.parse(String(ev.data || '')); } catch { return; }
-                if (msg.type === BRIDGE_MSG.HOST_HELLO) {
-                    peerAutoSync = msg.autoSync !== false;
-                    state.bridgeStatus = { ...state.bridgeStatus, peerAutoSync };
-                    autoSaveConnectedBridge(msg.hostName || '');
-                    logBridge(`Linked with ${msg.hostName || 'VS Code Den'}`);
-                    if (state.settings.bridgeSettings?.autoSync !== false && peerAutoSync) {
-                        triggerFullSync({ replyExpected: true, manual: false }).catch(() => {});
-                    }
-                    notifyOnly();
-                } else if (
-                    msg.type === BRIDGE_MSG.SYNC_MANIFEST ||
-                    msg.type === BRIDGE_MSG.SYNC_REQUEST ||
-                    msg.type === BRIDGE_MSG.SYNC_DELTA ||
-                    msg.type === BRIDGE_MSG.SYNC_PUSH ||
-                    msg.type === BRIDGE_MSG.SYNC_MEDIA_GET ||
-                    msg.type === BRIDGE_MSG.SYNC_MEDIA_DATA
-                ) {
-                    handleSyncMessage(msg).catch((err) => logBridge(`Sync error: ${err.message}`));
-                } else if (msg.type === BRIDGE_MSG.RPC_ABORT) {
-                    if (abortCtrl) abortCtrl.abort();
-                    sdk?.chat?.cancel?.().catch?.(() => {});
-                    state.isStreaming = false;
-                    state.streamingText = '';
-                    emit();
-                    logBridge(`Aborted request (${msg.requestId || '?'})`);
-                } else if (msg.type === BRIDGE_MSG.RPC_IMAGE_GEN && bs.exposeGpu !== false) {
-                    const requestId = msg.requestId || msg.id || '';
-                    logBridge(`IMAGE_GEN RPC: ${String(msg.prompt || '').slice(0, 48)}...`);
-                    try {
-                        const dataUrl = await generateImage(msg.prompt, msg.negativePrompt || '', {
-                            modelId: msg.modelId && msg.modelId !== 'auto' ? msg.modelId : undefined,
-                            referenceImageUrl: Array.isArray(msg.referenceImages) ? msg.referenceImages[0] : undefined,
-                            onProgress: (status, step, totalSteps) => {
-                                if (ws.readyState === 1) {
-                                    ws.send(JSON.stringify({
-                                        type: BRIDGE_MSG.RPC_IMAGE_PROGRESS,
-                                        requestId,
-                                        status: String(status || 'Rendering...'),
-                                        step: Number(step) || 0,
-                                        totalSteps: Number(totalSteps) || 0,
-                                    }));
-                                }
-                            },
-                        });
-                        ws.send(JSON.stringify({
-                            type: BRIDGE_MSG.RPC_IMAGE_RESULT,
-                            requestId,
-                            ok: true,
-                            image: dataUrl,
-                            modelId: String(msg.modelId || ''),
-                        }));
-                        logBridge(`IMAGE_GEN done (${requestId})`);
-                    } catch (err) {
-                        ws.send(JSON.stringify({
-                            type: BRIDGE_MSG.RPC_IMAGE_RESULT,
-                            requestId,
-                            ok: false,
-                            error: err.message,
-                        }));
-                        logBridge(`IMAGE_GEN error: ${err.message}`);
-                    }
-                } else if (msg.type === BRIDGE_MSG.RPC_CHAT_STREAM && bs.exposeLlm !== false) {
-                    const requestId = msg.requestId || msg.id || '';
-                    const requestedEngine = String(msg.engine || '').trim();
-                    logBridge(`LLM RPC (${requestId}${requestedEngine ? ` · ${requestedEngine}` : ''})`);
-                    try {
-                        if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default') {
-                            try {
-                                const client = await ensureSdk();
-                                if (client?.chat?.setInferenceEngine) {
-                                    const r = await client.chat.setInferenceEngine(requestedEngine);
-                                    if (r && r.success === false) {
-                                        logBridge(`Engine "${requestedEngine}" unavailable — using active engine.`);
-                                    }
-                                }
-                            } catch (engErr) {
-                                logBridge(`Engine switch failed (${requestedEngine}): ${engErr.message}`);
-                            }
-                        }
-                        const rawText = await callLlm(msg.messages || [], {
-                            maxTokens: msg.sampler?.maxTokens || msg.maxTokens || 512,
-                            temperature: msg.sampler?.temperature ?? msg.temperature ?? 0.85,
-                            onDelta: (delta) => {
-                                if (ws.readyState === 1) {
-                                    ws.send(JSON.stringify({ type: BRIDGE_MSG.RPC_CHAT_DELTA, requestId, delta }));
-                                }
-                            },
-                        });
-                        ws.send(JSON.stringify({
-                            type: BRIDGE_MSG.RPC_CHAT_DONE,
-                            requestId,
-                            rawText,
-                            model: requestedEngine || state.settings.selectedLlmEngine || 'layla-default',
-                        }));
-                    } catch (err) {
-                        ws.send(JSON.stringify({
-                            type: BRIDGE_MSG.RPC_CHAT_ERROR,
-                            requestId,
-                            error: err.message,
-                        }));
-                    }
-                }
+                handleBridgeWireMessage(msg).catch((err) => logBridge(`Bridge msg error: ${err.message}`));
             };
             ws.onclose = () => {
                 if (bridgeWs !== ws) return;
                 bridgeWs = null;
                 state.bridgeStatus = { ...state.bridgeStatus, connected: false, syncing: false };
                 if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
-                if (wasOpen || !silent) logBridge('Disconnected from VS Code Den.');
+                if (wasOpen || !silent) logBridge('Disconnected from Bridge Hub.');
                 else notifyOnly();
                 scheduleBridgeReconnect();
             };
@@ -3326,12 +3587,20 @@ export function createLaylaHost() {
             } else if (action === 'disconnect') {
                 manualDisconnect = true;
                 clearReconnectTimer();
+                if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
                 bridgeWs?.close();
                 bridgeWs = null;
+                bridgeMqtt?.disconnect();
+                bridgeMqtt = null;
                 state.bridgeStatus = { ...state.bridgeStatus, connected: false, syncing: false };
                 emit();
             } else if (action === 'syncNow') {
-                triggerFullSync({ replyExpected: true, manual: true }).catch((err) => addToast(`Sync failed: ${err.message}`));
+                const bs = state.settings.bridgeSettings || {};
+                if (state.bridgeStatus.hubKind === 'gachaswipe-web' || isMqttTargetSettings(bs)) {
+                    triggerSoulBundleSync({ replyExpected: true });
+                } else {
+                    triggerFullSync({ replyExpected: true, manual: true }).catch((err) => addToast(`Sync failed: ${err.message}`));
+                }
             }
         },
         async cloudSyncAction(action) {
@@ -3438,13 +3707,15 @@ export function createLaylaHost() {
             const parsed = typeof rawOrObj === 'string' ? parseSmartPairingUri(rawOrObj) : rawOrObj;
             if (!parsed) return false;
             const next = upsertBridgeConnection(state.settings.bridgeConnections || [], parsed);
+            const routeType = parsed.routes?.[0]?.type || parsed.routeType || (parsed.mqttChannel ? 'mqtt_wss' : '');
             state.settings = mergeSettings(state.settings, {
                 bridgeConnections: next,
                 bridgeSettings: {
                     ...(state.settings.bridgeSettings || {}),
-                    host: parsed.host || parsed.routes?.[0]?.host || state.settings.bridgeSettings?.host || '',
-                    port: parsed.port || parsed.routes?.[0]?.port || state.settings.bridgeSettings?.port || 8794,
+                    host: parsed.host || parsed.routes?.[0]?.host || (routeType === 'mqtt_wss' ? 'mqtt-bridge' : state.settings.bridgeSettings?.host || ''),
+                    port: parsed.port || parsed.routes?.[0]?.port || (routeType === 'mqtt_wss' ? 8084 : state.settings.bridgeSettings?.port || 8794),
                     pairingCode: parsed.pairingCode || state.settings.bridgeSettings?.pairingCode || '',
+                    routeType,
                 },
             });
             persistSettingsNow();

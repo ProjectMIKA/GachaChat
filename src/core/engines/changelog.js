@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.2';
-export const GC_TUTORIAL_VERSION = 4;
+export const GACHACHAT_VERSION = '1.6.3';
+export const GC_TUTORIAL_VERSION = 5;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -43,11 +43,19 @@ export const GC_GUIDE_STEPS = Object.freeze([
         color: '#FF107A',
         title: 'SMART_BRIDGE_&_4-WAY_SYNC',
         subtitle: 'MULTI-CONNECTION QR · BIDIRECTIONAL OFFLOAD · SOULSYNC V2',
-        body: "Four apps, one ecosystem:\n• Gamified SMS vibes? GachaSwipe & GachaSwipe-Web.\n• Pure hangout vibes? GachaChat & MIKA's Den.\n\nWith > COMPUTE_OFFLOAD & Smart QR Pairing in SYNC & BRIDGE:\n• One QR packs ALL active routes (Tailscale HTTPS, Tailscale IP, Home LAN, Localhost, MQTT-WSS) and auto-picks the best lane.\n• Save, edit, delete, or reorder multiple connections — auto-connect rolls through live routes until something purrs back.\n• Offload works BOTH ways: Mobile → Layla PC / Den, OR Den / Web → Powerful Mobile GPU. SMART AUTO even keeps Chat LLM and Image Diffusion on separate devices to guard KV-cache!\n• SoulSync v2 keeps characters, memories, journals, lorebooks, and threads synced across all 4 apps without losing GachaSwipe's gamification extensions.\n\n> MIKA // deck briefed — go make some chaos. 🐾",
+        body: "Four apps, one ecosystem:\n• Gamified SMS vibes? GachaSwipe & GachaSwipe-Web.\n• Pure hangout vibes? GachaChat & MIKA's Den.\n\nWith > COMPUTE_OFFLOAD & Smart QR Pairing in SYNC & BRIDGE:\n• Scan the QR code in VS Code Den OR GachaSwipe.com to link your phone for live sync & mobile compute offload.\n• One QR packs ALL active routes (Tailscale HTTPS, Tailscale IP, Home LAN, Localhost, encrypted MQTT-WSS) and auto-picks the best lane.\n• Save, edit, delete, or reorder multiple connections — auto-connect rolls through live routes until something purrs back.\n• Offload works BOTH ways: Mobile → Layla PC / Den, OR Den / GachaSwipe.com → Powerful Mobile GPU. SMART AUTO even keeps Chat LLM and Image Diffusion on separate devices to guard KV-cache!\n• SoulSync v2 keeps characters, memories, journals, lorebooks, and threads synced across all 4 apps without losing GachaSwipe's gamification extensions.\n\n> MIKA // deck briefed — go make some chaos. 🐾",
     },
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.3',
+        date: '2026-12-31',
+        icon: '📡',
+        color: '#00FF9D',
+        title: 'THE_WEB_BRIDGE',
+        body: "GachaChat now pairs directly with **GachaSwipe.com** as well as **VS Code Den**! Added the shared **E2E AES-256-GCM MQTT-over-WSS** live bridge transport (`mqttBridgeTransport.js`) with 40 KB chunking so scanning GachaSwipe.com's QR code links your phone over HTTPS with zero mixed-content issues. Exposes **Chat LLM, OOB Directors, Image GPU, and TTS Voice** to GachaSwipe.com and runs live non-destructive **SoulSync v2 + Layla LTM** memory sync across the bridge. Updated QR scanner, bridge standby deck, Settings, and Getting Started copy to reference **VS Code Den or GachaSwipe.com** — synced byte-identically to MIKA's Den v0.42.3! > MIKA // one phone, two hubs. 🐾",
+    },
     {
         version: '1.6.2',
         date: '2026-12-31',
