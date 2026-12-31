@@ -27,8 +27,6 @@ GachaChat is a single self-contained WebView mini-app — a React 18 + Vite buil
 *   **📡 LAN/Tailscale Bridge Client**: QR pairing, saved hub connections with inline rename, and permission-gated `> COMPUTE_OFFLOAD` requests to your own Den hub.
 *   **💾 Local-First Persistence**: Layla private SQLite and dedicated local storage keep chats, souls, and schedules on your device. No telemetry, ever.
 
-*   **💾 Local-First Persistence**: Layla private SQLite and dedicated local storage keep chats, souls, and schedules on your device. No telemetry, ever.
-
 ## 📦 Installation
 
 1.  Grab the latest `GachaChat_V*.zip` from the [Releases page](https://github.com/ProjectMIKA/GachaChat/releases).
