@@ -41,6 +41,11 @@ export function createBlankCharacter(overrides = {}) {
         meowClosetOverride: String(overrides.meowClosetOverride || ''),
         liveLocation: overrides.liveLocation || null,
         laylaCharacterId: String(overrides.laylaCharacterId || '').trim(),
+        laylaCardName: String(overrides.laylaCardName || '').trim(),
+        laylaLinkedAt: Number(overrides.laylaLinkedAt) || 0,
+        laylaMemoriesHydratedAt: Number(overrides.laylaMemoriesHydratedAt) || 0,
+        laylaSyncIgnored: Boolean(overrides.laylaSyncIgnored),
+        laylaSyncUnlinked: Boolean(overrides.laylaSyncUnlinked),
         createdAt: Number(overrides.createdAt) || Date.now(),
         updatedAt: Number(overrides.updatedAt) || Date.now(),
     };

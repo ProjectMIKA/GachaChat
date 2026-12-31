@@ -201,6 +201,11 @@ export function buildCanonicalSoulCharacterRecord({
             meowRoutine: character.meowRoutine || null,
             meowClosetOverride: String(character.meowClosetOverride || ''),
             liveLocation: character.liveLocation || null,
+            laylaCharacterId: String(character.laylaCharacterId || '').trim(),
+            laylaCardName: String(character.laylaCardName || '').trim(),
+            laylaLinkedAt: safeTs(character.laylaLinkedAt),
+            laylaSyncIgnored: Boolean(character.laylaSyncIgnored),
+            laylaSyncUnlinked: Boolean(character.laylaSyncUnlinked),
         },
         memories: (Array.isArray(memories) ? memories : []).map((m) => {
             if (typeof m === 'string') return { id: '', text: m, fact: m, pinned: false, importance: 3, ts: Date.now() };
@@ -313,6 +318,14 @@ export function mergeCanonicalSoulCharacter(localRec, remoteRec) {
         mergedThreads = [...tMap.values()];
     }
 
+    const lLinkTs = safeTs(localRec.identity?.laylaLinkedAt);
+    const rLinkTs = safeTs(remoteRec.identity?.laylaLinkedAt);
+    const lHasLayla = Boolean(String(localRec.identity?.laylaCharacterId || '').trim());
+    const rHasLayla = Boolean(String(remoteRec.identity?.laylaCharacterId || '').trim());
+    const laylaWinner = (lLinkTs || rLinkTs)
+        ? (rLinkTs > lLinkTs ? remoteRec.identity : (lLinkTs > rLinkTs ? localRec.identity : (rHasLayla ? remoteRec.identity : localRec.identity)))
+        : (lHasLayla !== rHasLayla ? (rHasLayla ? remoteRec.identity : localRec.identity) : newer.identity);
+
     return {
         canonicalId: localRec.canonicalId || remoteRec.canonicalId,
         sourceId: localRec.sourceId || remoteRec.sourceId,
@@ -325,6 +338,11 @@ export function mergeCanonicalSoulCharacter(localRec, remoteRec) {
             liveLocation,
             meowRoutine: newer.identity?.meowRoutine || older.identity?.meowRoutine || null,
             avatarDataUrl: newer.identity?.avatarDataUrl || older.identity?.avatarDataUrl || '',
+            laylaCharacterId: String(laylaWinner?.laylaCharacterId || '').trim(),
+            laylaCardName: String(laylaWinner?.laylaCardName || '').trim(),
+            laylaLinkedAt: Math.max(lLinkTs, rLinkTs),
+            laylaSyncIgnored: Boolean(laylaWinner?.laylaSyncIgnored),
+            laylaSyncUnlinked: Boolean(laylaWinner?.laylaSyncUnlinked),
         },
         memories: mergeMemoriesNonDestructive(localRec.memories || [], remoteRec.memories || []),
         dimEchoes: mergeDimEchoesUnion(localRec.dimEchoes || [], remoteRec.dimEchoes || []),

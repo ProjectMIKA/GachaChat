@@ -8,11 +8,274 @@ import { isCanonicalMemoryFormat } from './compactorEngine.js';
 
 export function resolveLaylaCharacterId(character) {
     if (!character || typeof character !== 'object') return '';
+    if (character.laylaSyncUnlinked === true) return '';
     const explicit = String(character.laylaCharacterId || '').trim();
     if (explicit) return explicit;
     const id = String(character.id || '').trim();
     if (id.startsWith('layla_') && id.length > 6) return id.slice(6);
     return '';
+}
+
+export function stripStaleLaylaMemoryIds(memories = []) {
+    if (!Array.isArray(memories)) return [];
+    return memories.map((m) => (m && typeof m === 'object' ? { ...m, laylaId: null } : m));
+}
+
+export function mergeLaylaLinkMeta(localChar = {}, remoteChar = {}) {
+    const lTs = Number(localChar?.laylaLinkedAt) || 0;
+    const rTs = Number(remoteChar?.laylaLinkedAt) || 0;
+    const safeL = Number.isFinite(lTs) && lTs > 0 ? Math.round(lTs) : 0;
+    const safeR = Number.isFinite(rTs) && rTs > 0 ? Math.round(rTs) : 0;
+    const lHasId = Boolean(String(localChar?.laylaCharacterId || '').trim());
+    const rHasId = Boolean(String(remoteChar?.laylaCharacterId || '').trim());
+
+    let winner = null;
+    if (safeL || safeR) {
+        winner = safeR > safeL ? remoteChar : (safeL > safeR ? localChar : (rHasId ? remoteChar : localChar));
+    } else if (lHasId !== rHasId) {
+        winner = rHasId ? remoteChar : localChar;
+    } else {
+        const lUpd = Number(localChar?.updatedAt) || 0;
+        const rUpd = Number(remoteChar?.updatedAt) || 0;
+        winner = rUpd >= lUpd ? remoteChar : localChar;
+    }
+
+    const lHyd = Number(localChar?.laylaMemoriesHydratedAt) || 0;
+    const rHyd = Number(remoteChar?.laylaMemoriesHydratedAt) || 0;
+    const winnerId = String(winner?.laylaCharacterId || '').trim();
+    const sameLink = Boolean(winnerId)
+        && winnerId === String(localChar?.laylaCharacterId || '').trim()
+        && winnerId === String(remoteChar?.laylaCharacterId || '').trim();
+
+    return {
+        laylaCharacterId: winnerId,
+        laylaCardName: String(winner?.laylaCardName || '').trim(),
+        laylaLinkedAt: Math.max(safeL, safeR),
+        laylaMemoriesHydratedAt: sameLink
+            ? Math.max(Number.isFinite(lHyd) && lHyd > 0 ? Math.round(lHyd) : 0, Number.isFinite(rHyd) && rHyd > 0 ? Math.round(rHyd) : 0)
+            : (Number(winner?.laylaMemoriesHydratedAt) > 0 ? Math.round(Number(winner.laylaMemoriesHydratedAt)) : 0),
+        laylaSyncIgnored: Boolean(winner?.laylaSyncIgnored),
+        laylaSyncUnlinked: Boolean(winner?.laylaSyncUnlinked),
+    };
+}
+
+export function extractLaylaCardFields(rawCard = {}, avatarDataUrl = '') {
+    const raw = rawCard?.raw || rawCard || {};
+    const d = raw?.data?.data || raw?.data || raw || {};
+    const rawId = String(rawCard?.id ?? raw?.id ?? '').trim();
+    const bookEntries = Array.isArray(d?.character_book?.entries) ? d.character_book.entries : [];
+    const lorebook = bookEntries.map((e, i) => ({
+        id: `lore_${rawId || 'layla'}_${i}`,
+        name: String(e?.comment || e?.name || (e?.keys || [])[0] || `Lore ${i + 1}`).trim(),
+        keys: Array.isArray(e?.keys) ? e.keys.map((k) => String(k || '').trim()).filter(Boolean) : [],
+        content: String(e?.content || '').trim(),
+        enabled: e?.enabled !== false,
+        constant: Boolean(e?.constant),
+    })).filter((e) => e.content || e.name);
+
+    const extImg = typeof d?.extensions?.image === 'string' && d.extensions.image.startsWith('data:image/')
+        ? d.extensions.image
+        : '';
+
+    return {
+        id: rawId,
+        name: String(d?.name || rawCard?.name || '').trim(),
+        subtitle: d?.creator_notes ? String(d.creator_notes).trim().slice(0, 80) : '',
+        description: String(d?.description || '').trim(),
+        personality: String(d?.personality || '').trim(),
+        scenario: String(d?.scenario || '').trim(),
+        first_mes: String(d?.first_mes || '').trim(),
+        alternate_greetings: Array.isArray(d?.alternate_greetings)
+            ? d.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean)
+            : [],
+        system_prompt: String(d?.system_prompt || '').trim(),
+        post_history_instructions: String(d?.post_history_instructions || '').trim(),
+        tags: Array.isArray(d?.tags) ? d.tags.map((t) => String(t || '').trim()).filter(Boolean) : [],
+        avatarDataUrl: String(avatarDataUrl || rawCard?.avatarDataUrl || extImg || ''),
+        lorebook,
+    };
+}
+
+const NON_DESTRUCTIVE_STRING_FIELDS = [
+    'subtitle',
+    'description',
+    'personality',
+    'scenario',
+    'first_mes',
+    'system_prompt',
+    'post_history_instructions',
+];
+
+function unionStrings(localArr = [], remoteArr = []) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of [...(Array.isArray(localArr) ? localArr : []), ...(Array.isArray(remoteArr) ? remoteArr : [])]) {
+        const s = String(raw || '').trim();
+        if (!s || seen.has(s)) continue;
+        seen.add(s);
+        out.push(s);
+    }
+    return out;
+}
+
+/**
+ * Strictly non-destructive card sync helper — fills blank local string fields only,
+ * performs additive union on tags & alternate_greetings, and never overwrites existing prose.
+ */
+export function applyNonDestructiveCardSync(localChar = {}, laylaCardFields = {}, { syncCardData = false, syncAvatar = false } = {}) {
+    const patch = {};
+    const filledFields = [];
+
+    if (syncCardData) {
+        for (const key of NON_DESTRUCTIVE_STRING_FIELDS) {
+            const localVal = String(localChar?.[key] || '').trim();
+            const remoteVal = String(laylaCardFields?.[key] || '').trim();
+            if (!localVal && remoteVal) {
+                patch[key] = remoteVal;
+                filledFields.push(key);
+            }
+        }
+        const localTags = Array.isArray(localChar?.tags) ? localChar.tags.map((t) => String(t || '').trim()).filter(Boolean) : [];
+        const mergedTags = unionStrings(localTags, laylaCardFields?.tags || []);
+        if (mergedTags.length > localTags.length) {
+            patch.tags = mergedTags;
+            filledFields.push('tags');
+        }
+        const localAlts = Array.isArray(localChar?.alternate_greetings) ? localChar.alternate_greetings.map((g) => String(g || '').trim()).filter(Boolean) : [];
+        const mergedAlts = unionStrings(localAlts, laylaCardFields?.alternate_greetings || []);
+        if (mergedAlts.length > localAlts.length) {
+            patch.alternate_greetings = mergedAlts;
+            filledFields.push('alternate_greetings');
+        }
+    }
+
+    if (syncAvatar && laylaCardFields?.avatarDataUrl) {
+        patch.avatarDataUrl = laylaCardFields.avatarDataUrl;
+        filledFields.push('avatarDataUrl');
+    }
+
+    return { patch, filledFields };
+}
+
+export function getBlankFillableFields(localChar = {}, laylaCardFields = {}) {
+    const fillable = [];
+    for (const key of NON_DESTRUCTIVE_STRING_FIELDS) {
+        if (!String(localChar?.[key] || '').trim() && String(laylaCardFields?.[key] || '').trim()) {
+            fillable.push(key);
+        }
+    }
+    const localTags = new Set((Array.isArray(localChar?.tags) ? localChar.tags : []).map((t) => String(t || '').trim()).filter(Boolean));
+    if ((laylaCardFields?.tags || []).some((t) => String(t || '').trim() && !localTags.has(String(t || '').trim()))) {
+        fillable.push('tags');
+    }
+    const localAlts = new Set((Array.isArray(localChar?.alternate_greetings) ? localChar.alternate_greetings : []).map((g) => String(g || '').trim()).filter(Boolean));
+    if ((laylaCardFields?.alternate_greetings || []).some((g) => String(g || '').trim() && !localAlts.has(String(g || '').trim()))) {
+        fillable.push('alternate_greetings');
+    }
+    return fillable;
+}
+
+export function convertLaylaSessionToThread({
+    characterId = '',
+    characterName = 'Character',
+    sessionId = '',
+    messages = [],
+    nowMs = Date.now(),
+} = {}) {
+    const cleanSessionId = String(sessionId || '').trim();
+    const rawList = Array.isArray(messages) ? messages : [];
+    const chronological = [...rawList].sort((a, b) => {
+        const ta = Number(a?.timestamp ?? a?.ts ?? 0) || 0;
+        const tb = Number(b?.timestamp ?? b?.ts ?? 0) || 0;
+        if (ta !== tb) return ta - tb;
+        return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+    });
+    const convertedMsgs = chronological.map((entry, idx) => {
+        const rawRole = String(entry?.role || '').toLowerCase();
+        const isUser = rawRole === 'user' || String(entry?.character_id || '').toLowerCase() === 'user';
+        const content = String(entry?.display_message ?? entry?.content ?? entry?.message ?? '').trim();
+        if (!content) return null;
+        const ts = Number(entry?.timestamp ?? entry?.ts ?? 0) || (nowMs + idx);
+        const msgIdPart = entry?.id !== undefined && entry?.id !== null ? String(entry.id) : `${idx}_${ts}`;
+        return {
+            id: `layla_msg_${cleanSessionId || 'sess'}_${msgIdPart}`,
+            role: isUser ? 'user' : 'assistant',
+            content,
+            timestamp: Math.round(ts),
+            ...(isUser ? {} : { speakerName: characterName }),
+        };
+    }).filter(Boolean);
+
+    const lastTs = convertedMsgs.length > 0 ? convertedMsgs[convertedMsgs.length - 1].timestamp : nowMs;
+    const dateLabel = (() => {
+        try { return new Date(lastTs).toLocaleDateString(); } catch { return ''; }
+    })();
+
+    return {
+        id: `thr_layla_${cleanSessionId || nowMs.toString(36)}`,
+        characterId,
+        laylaSessionId: cleanSessionId,
+        title: `${characterName} (Layla${dateLabel ? ` · ${dateLabel}` : ''})`,
+        anchoredStart: 0,
+        summary: '',
+        messages: convertedMsgs,
+        updatedAt: lastTs,
+    };
+}
+
+export function evaluateLaylaDesync({ character, roster = [] } = {}) {
+    if (!character || typeof character !== 'object') return { status: 'ignored', linkedId: '', nameMatches: [] };
+    if (character.laylaSyncIgnored === true) return { status: 'ignored', linkedId: '', nameMatches: [] };
+
+    const list = Array.isArray(roster) ? roster : [];
+    const linkedId = resolveLaylaCharacterId(character);
+    const targetName = String(character.name || '').trim().toLowerCase();
+    const nameMatches = targetName
+        ? list.filter((item) => {
+            const rawName = item?.name ?? item?.raw?.data?.data?.name ?? item?.data?.data?.name ?? item?.data?.name ?? '';
+            return String(rawName || '').trim().toLowerCase() === targetName;
+        })
+        : [];
+
+    if (linkedId) {
+        const exists = list.some((item) => String(item?.id ?? '') === linkedId);
+        if (exists) return { status: 'synced', linkedId, nameMatches };
+        return { status: 'missing_card', linkedId, nameMatches };
+    }
+
+    if (character.laylaSyncUnlinked === true) {
+        return { status: 'ignored', linkedId: '', nameMatches: [] };
+    }
+
+    return { status: 'unlinked', linkedId: '', nameMatches };
+}
+
+export function buildLaylaCardPayloadFromCharacter(character = {}, { nowMs = Date.now() } = {}) {
+    const avatar = String(character?.avatarDataUrl || '').trim();
+    const extensions = avatar.startsWith('data:image/') ? { image: avatar } : {};
+    return {
+        id: `gc_sync_${nowMs}`,
+        data: {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: {
+                name: String(character?.name || 'Character').trim(),
+                description: String(character?.description || ''),
+                personality: String(character?.personality || ''),
+                scenario: String(character?.scenario || ''),
+                first_mes: String(character?.first_mes || ''),
+                mes_example: '',
+                creator_notes: String(character?.subtitle || ''),
+                system_prompt: String(character?.system_prompt || ''),
+                post_history_instructions: String(character?.post_history_instructions || ''),
+                alternate_greetings: Array.isArray(character?.alternate_greetings) ? character.alternate_greetings : [],
+                tags: Array.isArray(character?.tags) ? character.tags : [],
+                creator: 'GachaChat',
+                character_version: '1.0',
+                extensions,
+            },
+        },
+    };
 }
 
 function pickPreferredText(aText = '', bText = '') {

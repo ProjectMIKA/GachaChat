@@ -1,7 +1,8 @@
 // ✨ GACHACHAT CHARACTER PROFILE, CLINE LINK & MULTI-GREETING EDITOR MODAL ✨
 import React, { useEffect, useState } from 'react';
-import { CloseIcon, LocationPinIcon, LockIcon, PlusIcon, SoulGemIcon, TrashIcon } from './Icons.jsx';
+import { CloseIcon, LinkIcon, LocationPinIcon, LockIcon, PlusIcon, SoulGemIcon, TrashIcon } from './Icons.jsx';
 import { isProtectedCharacter } from '../engines/characterSafety.js';
+import { resolveLaylaCharacterId } from '../engines/laylaMemorySync.js';
 
 export default function CharacterProfileModal({
     character,
@@ -9,6 +10,7 @@ export default function CharacterProfileModal({
     host,
     onOpenSoul,
     onOpenMeow,
+    onOpenSyncCard,
     onProcessIdentity,
     onClose,
 }) {
@@ -35,6 +37,8 @@ export default function CharacterProfileModal({
 
     const hasClineLink = Boolean(host?.capabilities?.hasMikaSoulMount);
     const isClineLinked = isProtectedCharacter(character, settings, { hasClineLink });
+    const hasLaylaRuntime = Boolean(host?.capabilities?.hasLaylaRuntime);
+    const linkedLaylaId = hasLaylaRuntime ? resolveLaylaCharacterId(character) : '';
 
     const handleAvatarFile = (e) => {
         const file = e.target.files?.[0];
@@ -98,6 +102,47 @@ export default function CharacterProfileModal({
                                 {isClineLinked
                                     ? 'Synced with MIKA Companion, Cline Mika & ~/Documents/MIKA_Soul. Protected from deletion.'
                                     : 'Link this character to make them the primary Den soul synced with MIKA Companion & Cline.'}
+                            </div>
+                        </div>
+                    )}
+
+                    {hasLaylaRuntime && (
+                        <div className="gc-card" style={{ margin: 0, borderColor: linkedLaylaId ? 'var(--gc-primary)' : 'rgba(var(--gc-secondary-rgb), 0.35)', background: linkedLaylaId ? 'rgba(var(--gc-primary-rgb), 0.07)' : 'rgba(0,0,0,0.28)' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                                <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: linkedLaylaId ? 'var(--gc-primary)' : 'var(--gc-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                                    <LinkIcon size={11} />
+                                    {linkedLaylaId
+                                        ? `LAYLA LINKED: ${character.laylaCardName || linkedLaylaId.slice(0, 14)}`
+                                        : (character.laylaSyncIgnored ? 'LAYLA SYNC IGNORED' : 'LAYLA CARD SYNC')}
+                                </div>
+                                <div style={{ display: 'flex', gap: 5 }}>
+                                    <button
+                                        type="button"
+                                        className="gc-btn"
+                                        style={{ fontSize: 9.2, padding: '3px 8px' }}
+                                        onClick={() => {
+                                            onClose?.();
+                                            onOpenSyncCard?.(character);
+                                        }}
+                                    >
+                                        {linkedLaylaId ? '[ CHANGE CARD ]' : '[ SYNC CARD ]'}
+                                    </button>
+                                    {linkedLaylaId && (
+                                        <button
+                                            type="button"
+                                            className="gc-btn gc-btn-ghost"
+                                            style={{ fontSize: 9.2, padding: '3px 8px' }}
+                                            onClick={() => host.unlinkLaylaCard?.(character.id)}
+                                        >
+                                            [ UNLINK ]
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', marginTop: 4, lineHeight: 1.4 }}>
+                                {linkedLaylaId
+                                    ? 'Continuously braided with Layla LTM (non-destructive 2-way sync). Switch cards anytime without losing threads.'
+                                    : 'Link this soul to a Layla character card to merge memories (zero duplicates) and keep them synced.'}
                             </div>
                         </div>
                     )}

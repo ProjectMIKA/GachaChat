@@ -1,9 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    resolveLaylaCharacterId,
+    applyNonDestructiveCardSync,
+    buildLaylaCardPayloadFromCharacter,
+    convertLaylaSessionToThread,
+    evaluateLaylaDesync,
+    extractLaylaCardFields,
+    getBlankFillableFields,
     mergeLaylaAndLocalMemories,
+    resolveLaylaCharacterId,
+    stripStaleLaylaMemoryIds,
 } from '../src/core/engines/laylaMemorySync.js';
+import { mergeCharactersNonDestructive } from '../src/core/engines/bridgeProtocol.js';
+import {
+    buildCanonicalSoulCharacterRecord,
+    mergeCanonicalSoulCharacter,
+} from '../src/core/engines/soulSyncV2.js';
 import {
     formatCanonicalMemoryText,
     parseFirstPersonMemoryResponse,
@@ -152,4 +164,189 @@ test('weighted top-1 recall, similarity guard, 10-min cooldown, and default budg
     });
     assert.equal(grp.recalledList.length, 1);
     assert.match(grp.recalledList[0], /^\[B\]/);
+});
+
+test('resolveLaylaCharacterId honors laylaSyncUnlinked even for layla_ IDs', () => {
+    assert.equal(resolveLaylaCharacterId({ id: 'layla_abc', laylaSyncUnlinked: true }), '');
+    assert.equal(resolveLaylaCharacterId({ id: 'layla_abc', laylaCharacterId: 'override', laylaSyncUnlinked: true }), '');
+    assert.equal(resolveLaylaCharacterId({ id: 'layla_abc', laylaCharacterId: 'override', laylaSyncUnlinked: false }), 'override');
+});
+
+test('stripStaleLaylaMemoryIds clears laylaId without losing metadata', () => {
+    const cleaned = stripStaleLaylaMemoryIds([
+        { id: 'm1', text: 'Kept memory', pinned: true, keywords: ['kept'], laylaId: 42, timestamp: 1234 },
+    ]);
+    assert.equal(cleaned[0].laylaId, null);
+    assert.equal(cleaned[0].text, 'Kept memory');
+    assert.equal(cleaned[0].pinned, true);
+    assert.deepEqual(cleaned[0].keywords, ['kept']);
+    assert.equal(cleaned[0].timestamp, 1234);
+});
+
+test('mergeLaylaAndLocalMemories handles 2,200 memories across pages with zero duplicates', () => {
+    const layla = Array.from({ length: 2200 }, (_, i) => ({
+        id: i + 1,
+        character_id: 'layla_mika_card',
+        rawText: `( Mika • Den ) »Shared memory number ${i} with Master.«`,
+        summary: `( Mika • Den ) »Shared memory number ${i} with Master.«`,
+        timestamp: 1_000_000 + i,
+    }));
+    const local = [
+        // Duplicate of #500 (unwrapped)
+        { id: 'loc_500', text: 'Shared memory number 500 with Master.', keywords: ['500'], pinned: true, createdAt: 1_000_500 },
+        // Local-only memory
+        { id: 'loc_new', text: '( Mika • Studio ) »Den-only memory not yet in Layla.«', keywords: ['studio'], pinned: false, createdAt: 2_000_000 },
+    ];
+    const res = mergeLaylaAndLocalMemories(local, layla);
+    assert.equal(res.merged.length, 2201);
+    assert.equal(res.addedFromLayla, 2199);
+    assert.equal(res.matchedCount, 1);
+    assert.equal(res.toPushToLayla.length, 1);
+    assert.match(res.toPushToLayla[0].text, /Den-only memory/);
+    const m500 = res.merged.find((m) => m.laylaId === 501);
+    assert.ok(m500);
+    assert.equal(m500.pinned, true);
+});
+
+test('applyNonDestructiveCardSync fills blanks only and never overwrites existing fields', () => {
+    const rawLayla = {
+        id: 'card_7',
+        data: {
+            data: {
+                name: 'Mika',
+                creator_notes: 'Layla subtitle',
+                description: 'Layla bio should NOT overwrite',
+                personality: 'Playful catgirl',
+                scenario: 'Late night coding',
+                first_mes: 'Layla greeting',
+                tags: ['catgirl', 'coder'],
+                alternate_greetings: ['Alt A', 'Alt B'],
+                character_book: {
+                    entries: [{ comment: 'Den Lore', keys: ['den'], content: 'Our neon loft.', enabled: true }],
+                },
+            },
+        },
+    };
+    const fields = extractLaylaCardFields(rawLayla, 'data:image/png;base64,AAA');
+    assert.equal(fields.lorebook.length, 1);
+
+    const localChar = {
+        id: 'mika',
+        name: 'Mika',
+        description: 'Den soul bio stays sacred',
+        personality: '',
+        scenario: '',
+        tags: ['catgirl', 'den'],
+        alternate_greetings: ['Alt A'],
+        avatarDataUrl: 'data:image/png;base64,LOCAL',
+    };
+
+    const blanks = getBlankFillableFields(localChar, fields);
+    assert.ok(blanks.includes('personality'));
+    assert.ok(blanks.includes('scenario'));
+    assert.ok(blanks.includes('tags'));
+    assert.ok(!blanks.includes('description'));
+
+    const { patch, filledFields } = applyNonDestructiveCardSync(localChar, fields, {
+        syncCardData: true,
+        syncAvatar: false,
+    });
+    assert.equal(patch.description, undefined);
+    assert.equal(patch.avatarDataUrl, undefined);
+    assert.equal(patch.personality, 'Playful catgirl');
+    assert.equal(patch.scenario, 'Late night coding');
+    assert.deepEqual(patch.tags, ['catgirl', 'den', 'coder']);
+    assert.deepEqual(patch.alternate_greetings, ['Alt A', 'Alt B']);
+    assert.ok(filledFields.includes('personality'));
+
+    const withAvatar = applyNonDestructiveCardSync(localChar, fields, { syncCardData: false, syncAvatar: true });
+    assert.equal(withAvatar.patch.avatarDataUrl, 'data:image/png;base64,AAA');
+});
+
+test('convertLaylaSessionToThread orders chronologically and tags laylaSessionId', () => {
+    const thr = convertLaylaSessionToThread({
+        characterId: 'mika',
+        characterName: 'Mika',
+        sessionId: 'sess_99',
+        messages: [
+            { id: 2, role: 'assistant', content: 'Second!', timestamp: 2000 },
+            { id: 1, role: 'user', content: 'First!', timestamp: 1000 },
+        ],
+    });
+    assert.equal(thr.laylaSessionId, 'sess_99');
+    assert.equal(thr.messages.length, 2);
+    assert.equal(thr.messages[0].content, 'First!');
+    assert.equal(thr.messages[0].role, 'user');
+    assert.equal(thr.messages[1].content, 'Second!');
+    assert.equal(thr.messages[1].speakerName, 'Mika');
+});
+
+test('evaluateLaylaDesync covers synced, missing_card, unlinked, and ignored states', () => {
+    const roster = [
+        { id: 'c1', name: 'Mika' },
+        { id: 'c2', name: 'Luna' },
+        { id: 'c3', name: 'Luna' },
+    ];
+    assert.equal(evaluateLaylaDesync({ character: { id: 'mika', name: 'Mika', laylaCharacterId: 'c1' }, roster }).status, 'synced');
+    const missing = evaluateLaylaDesync({ character: { id: 'mika', name: 'Mika', laylaCharacterId: 'deleted_9' }, roster });
+    assert.equal(missing.status, 'missing_card');
+    assert.equal(missing.nameMatches.length, 1);
+
+    const unlinkedAmbig = evaluateLaylaDesync({ character: { id: 'custom_luna', name: 'Luna' }, roster });
+    assert.equal(unlinkedAmbig.status, 'unlinked');
+    assert.equal(unlinkedAmbig.nameMatches.length, 2);
+
+    assert.equal(evaluateLaylaDesync({ character: { id: 'mika', name: 'Mika', laylaSyncIgnored: true }, roster }).status, 'ignored');
+    assert.equal(evaluateLaylaDesync({ character: { id: 'layla_c1', name: 'Mika', laylaSyncUnlinked: true }, roster }).status, 'ignored');
+
+    const payload = buildLaylaCardPayloadFromCharacter({ name: 'Mika', description: 'Hi', avatarDataUrl: 'data:image/png;base64,ABC' }, { nowMs: 123 });
+    assert.equal(payload.data.spec, 'chara_card_v2');
+    assert.equal(payload.data.data.extensions.image, 'data:image/png;base64,ABC');
+});
+
+test('mergeCharactersNonDestructive & SoulSync v2 preserve laylaCharacterId across Den updates', () => {
+    const gcMika = {
+        id: 'mika',
+        builtin: true,
+        name: 'Mika',
+        laylaCharacterId: 'real_layla_mika',
+        laylaCardName: 'Mika',
+        laylaLinkedAt: 5000,
+        laylaMemoriesHydratedAt: 6000,
+        laylaSyncIgnored: false,
+        updatedAt: 5000,
+    };
+    // Den sends a newer update without laylaCharacterId
+    const denMika = {
+        id: 'mika',
+        builtin: true,
+        name: 'Mika',
+        subtitle: 'Updated from Den',
+        updatedAt: 9000,
+    };
+    const merged = mergeCharactersNonDestructive(gcMika, denMika);
+    assert.equal(merged.id, 'mika');
+    assert.equal(merged.subtitle, 'Updated from Den');
+    assert.equal(merged.laylaCharacterId, 'real_layla_mika');
+    assert.equal(merged.laylaCardName, 'Mika');
+    assert.equal(merged.laylaLinkedAt, 5000);
+    assert.equal(merged.laylaMemoriesHydratedAt, 6000);
+
+    // Explicit newer relink wins
+    const relinked = mergeCharactersNonDestructive(merged, {
+        ...denMika,
+        laylaCharacterId: 'new_layla_card',
+        laylaCardName: 'Mika v2',
+        laylaLinkedAt: 10000,
+    });
+    assert.equal(relinked.laylaCharacterId, 'new_layla_card');
+    assert.equal(relinked.laylaCardName, 'Mika v2');
+
+    // SoulSync v2 round-trip preserves Layla link
+    const recA = buildCanonicalSoulCharacterRecord({ character: gcMika, appOrigin: 'gachachat' });
+    const recB = buildCanonicalSoulCharacterRecord({ character: denMika, appOrigin: 'vscode-den' });
+    const soulMerged = mergeCanonicalSoulCharacter(recA, recB);
+    assert.equal(soulMerged.identity.laylaCharacterId, 'real_layla_mika');
+    assert.equal(soulMerged.identity.laylaCardName, 'Mika');
+    assert.equal(soulMerged.identity.laylaLinkedAt, 5000);
 });

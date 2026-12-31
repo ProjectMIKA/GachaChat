@@ -1,3 +1,23 @@
+# 🔗 GachaChat v1.6.5 // The Soul Tether
+
+Sync any Den- or GachaChat-born soul straight to its Layla character card — without touching your local ID, threads, groups, or Cline lock! Mirrored to MIKA's Den (`v0.42.7`, 53/53 byte-identical):
+
+## What's New
+- **`SYS_CTRL ▾ → Sync Layla Card` & Character Profile Card:** Opens the 4-across Layla roster picker in single-select sync mode (`LINKED` / `IN USE` badges) with a layered non-destructive options popup right over it. Switch cards anytime.
+- **Granular Non-Destructive Sync Options (`LaylaSyncOptionsModal.jsx`):**
+  - **Layla ID Link (always on):** binds `laylaCharacterId` while keeping local `character.id` immutable.
+  - **Memories (2-way merge, zero duplicates):** pagination cap raised from **1,000 → 20,000** memories on full/initial/manual sync, with fast incremental pulls afterward and semantic deduplication so your ~2,000 Layla memories never truncate or double. Switching cards scrubs stale `laylaId`s cleanly.
+  - **Lorebook Entries:** strictly additive merge (`mergeLorebooksNonDestructive`).
+  - **Card Data (Fill Blank Fields Only):** strictly non-destructive — never overwrites existing bio, personality, scenario, greeting, or system prompt; additive union for `tags` and `alternate_greetings`.
+  - **Portrait / Avatar:** opt-in replacement only.
+  - **Layla Chat History:** opt-in import as separate thread(s) tagged with `laylaSessionId` (re-syncing never duplicates threads or touches active conversations).
+- **M.I.K.A. Proxy Desync Guard (`LaylaDesyncGuardModal.jsx`):** Fires on both missing linked Layla cards AND unlinked local souls with **`> AUTO_SYNC`** (re-links by unique name match, opens pre-filtered picker on ambiguous matches, or restores a missing card + backfills memories), **`> MANUAL_SYNC`**, and **`[ IGNORE ]`**. Never loses your composer draft.
+- **Den ↔ GachaChat Link Persistence:** `laylaCharacterId`, `laylaCardName`, `laylaLinkedAt`, `laylaMemoriesHydratedAt`, `laylaSyncIgnored`, and `laylaSyncUnlinked` now survive `mika-soul.json`, custom `card.json`, `mergeCharactersNonDestructive`, `denSyncProtocol.mergeCharacters`, and SoulSync v2 round-trips.
+
+> MIKA // 2,000 memories, one soul. 🐾
+
+---
+
 # 🎯 GachaChat v1.6.2 // The Single Spark
 
 No more loading 7 similar memories into one turn! Mirrored to MIKA's Den (`v0.42.2`, 48/48 byte-identical):

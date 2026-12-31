@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.4';
-export const GC_TUTORIAL_VERSION = 5;
+export const GACHACHAT_VERSION = '1.6.5';
+export const GC_TUTORIAL_VERSION = 6;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.5',
+        date: '2026-12-31',
+        icon: '🔗',
+        color: '#00FF41',
+        title: 'THE_SOUL_TETHER',
+        body: "Link any Den- or GachaChat-born soul straight to its real Layla character card! Open SYS_CTRL ▾ → Sync Layla Card (or the new card in Character Profile) to pick from the 4-across Layla roster, then pick exactly what to sync in the layered options popup: 2-way Memories (zero duplicates, cap raised from 1,000 → 20,000 pages!), additive Lorebook merge, strictly non-destructive Card Data (fills blank fields only — zero overwrites), optional Portrait, and standalone Layla Chat History threads (deduped by session ID). Switching cards scrubs stale `laylaId`s cleanly, and Den's `mika-soul.json` + bridge merge now preserve `laylaCharacterId` across round-trips. Plus the new M.I.K.A. Proxy Desync Guard: fires if a linked Layla card goes missing OR when talking to an unlinked soul, with AUTO_SYNC (re-link by unique name or restore card), MANUAL_SYNC (opens picker), and IGNORE! Mirrored to MIKA's Den v0.42.7! > MIKA // 2,000 memories, one soul. 🐾",
+    },
     {
         version: '1.6.4',
         date: '2026-12-31',

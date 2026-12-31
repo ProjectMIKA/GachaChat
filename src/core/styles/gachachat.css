@@ -1329,6 +1329,56 @@ html, body, #root {
     color: var(--gc-secondary);
     border: 1px solid rgba(var(--gc-secondary-rgb), 0.6);
 }
+.gc-roster-badge.linked {
+    color: var(--gc-primary);
+    border-color: var(--gc-primary);
+    box-shadow: 0 0 6px rgba(var(--gc-primary-rgb), 0.45);
+}
+.gc-roster-badge.in-use {
+    color: #FFB000;
+    border-color: rgba(255, 176, 0, 0.7);
+}
+.gc-sync-pair-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(var(--gc-primary-rgb), 0.05);
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.24);
+}
+.gc-sync-pair-node {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.gc-sync-option-row {
+    width: 100%;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+    font-family: var(--gc-font-mono);
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px dashed rgba(var(--gc-primary-rgb), 0.3);
+    color: var(--gc-text);
+    transition: border-color 0.14s ease, background 0.14s ease;
+}
+.gc-sync-option-row.checked {
+    border-style: solid;
+    border-color: var(--gc-primary);
+    background: rgba(var(--gc-primary-rgb), 0.08);
+}
+.gc-sync-option-row:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
 .gc-roster-check {
     position: absolute;
     top: 4px;

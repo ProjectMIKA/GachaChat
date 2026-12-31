@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getMoodMeta } from '../engines/moodEngine.js';
 import { expandCharacterMacros } from '../engines/characterSafety.js';
+import { resolveLaylaCharacterId } from '../engines/laylaMemorySync.js';
 import { computeMeowDiagnostic } from '../engines/meowEngine.js';
 import {
     BackIcon,
@@ -9,6 +10,7 @@ import {
     EditIcon,
     HamburgerIcon,
     ImageIcon,
+    LinkIcon,
     LocationPinIcon,
     MemoryIcon,
     OobSignalIcon,
@@ -119,6 +121,8 @@ export default function ChatCanvas({
     onOpenThreads,
     onOpenProfile,
     onOpenArchive,
+    onOpenSyncCard,
+    onBeforeSendMessage,
     onOpenOobTrace,
     onOpenLightbox,
     onShowPopup,
@@ -189,6 +193,10 @@ export default function ChatCanvas({
     const handleSend = async (overrideText = null) => {
         const text = String(overrideText ?? input).trim();
         if (!text || isStreaming) return;
+        if (!isGroup && character && host?.capabilities?.hasLaylaRuntime && typeof onBeforeSendMessage === 'function') {
+            const proceed = await onBeforeSendMessage(character, text, () => setInput(''));
+            if (proceed === false) return;
+        }
         setInput('');
         if (isGroup) {
             await host.sendGroupMessage?.(group.id, text);
@@ -334,6 +342,11 @@ export default function ChatCanvas({
                                             <ThreadsIcon size={11} /> Threads &amp; Branches ({charThreadCount})
                                         </button>
                                         <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenArchive?.(); }}>ChatCtrl Archives</button>
+                                        {host?.capabilities?.hasLaylaRuntime && (
+                                            <button type="button" className="gc-dropdown-item" onClick={() => { setSysMenuOpen(false); onOpenSyncCard?.(character); }}>
+                                                <LinkIcon size={11} /> Sync Layla Card{resolveLaylaCharacterId(character) ? ' · Linked' : ''}
+                                            </button>
+                                        )}
                                     </>
                                 )}
                                 {isGroup && (

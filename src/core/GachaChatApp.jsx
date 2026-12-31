@@ -17,6 +17,7 @@ import ThreadsModal from './components/ThreadsModal.jsx';
 import CharacterProfileModal from './components/CharacterProfileModal.jsx';
 import GroupCreatorModal from './components/GroupCreatorModal.jsx';
 import LaylaRosterModal from './components/LaylaRosterModal.jsx';
+import LaylaDesyncGuardModal from './components/LaylaDesyncGuardModal.jsx';
 import IdentityProcessModal from './components/IdentityProcessModal.jsx';
 import OobTraceModal from './components/OobTraceModal.jsx';
 import ArchiveModal from './components/ArchiveModal.jsx';
@@ -66,6 +67,8 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
     const [soulCharId, setSoulCharId] = useState('');
     const [showGroupCreator, setShowGroupCreator] = useState(false);
     const [showLaylaRoster, setShowLaylaRoster] = useState(false);
+    const [syncCardModal, setSyncCardModal] = useState(null); // { characterId, initialQuery }
+    const [desyncGuard, setDesyncGuard] = useState(null); // { characterId, status, linkedId, nameMatches, pendingMessage, clearComposer }
     const [identityQueue, setIdentityQueue] = useState([]);
     const [identityTotal, setIdentityTotal] = useState(0);
     const [showArchive, setShowArchive] = useState(false);
@@ -243,6 +246,72 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         setScreen('soul');
     };
 
+    // Auto-check Layla card link when opening a 1-on-1 character chat inside Layla
+    useEffect(() => {
+        if (!state.loaded || !bootDone || !caps.hasLaylaRuntime) return undefined;
+        if (activeGroup || !activeCharacter) return undefined;
+        if (screen !== 'chat' && !useSplit) return undefined;
+        if (activeCharacter.laylaSyncIgnored || activeCharacter.laylaSyncUnlinked) return undefined;
+        const targetId = activeCharacter.id;
+        let alive = true;
+        Promise.resolve(host.checkLaylaCardSync?.(targetId))
+            .then((res) => {
+                if (!alive || !res) return;
+                if (res.status === 'missing_card' || res.status === 'unlinked') {
+                    setDesyncGuard((cur) => (cur?.characterId === targetId ? cur : {
+                        characterId: targetId,
+                        status: res.status,
+                        linkedId: res.linkedId || '',
+                        nameMatches: Array.isArray(res.nameMatches) ? res.nameMatches : [],
+                        pendingMessage: null,
+                        clearComposer: null,
+                    }));
+                }
+            })
+            .catch(() => {});
+        return () => { alive = false; };
+    }, [state.loaded, bootDone, caps.hasLaylaRuntime, activeGroup, activeCharacter, screen, useSplit, host]);
+
+    const handleBeforeSendMessage = async (char, text, clearComposer) => {
+        if (!caps.hasLaylaRuntime || !char || char.laylaSyncIgnored || char.laylaSyncUnlinked) return true;
+        try {
+            const res = await host.checkLaylaCardSync?.(char.id);
+            if (res && (res.status === 'missing_card' || res.status === 'unlinked')) {
+                setDesyncGuard({
+                    characterId: char.id,
+                    status: res.status,
+                    linkedId: res.linkedId || '',
+                    nameMatches: Array.isArray(res.nameMatches) ? res.nameMatches : [],
+                    pendingMessage: { characterId: char.id, threadId: activeThread?.id, text },
+                    clearComposer: typeof clearComposer === 'function' ? clearComposer : null,
+                });
+                return false;
+            }
+        } catch { /* non-blocking if Layla roster probe fails */ }
+        return true;
+    };
+
+    const handleOpenSyncCard = (char, initialQuery = '') => {
+        if (!char?.id) return;
+        setSyncCardModal({ characterId: char.id, initialQuery: String(initialQuery || '') });
+    };
+
+    const flushPendingGuardMessage = (guard) => {
+        if (guard?.pendingMessage) {
+            try { guard.clearComposer?.(); } catch { /* ignore */ }
+            host.sendMessage?.(guard.pendingMessage);
+        }
+    };
+
+    const syncTargetChar = useMemo(
+        () => (syncCardModal?.characterId ? (state.characters.find((c) => c.id === syncCardModal.characterId) || null) : null),
+        [syncCardModal, state.characters],
+    );
+    const desyncTargetChar = useMemo(
+        () => (desyncGuard?.characterId ? (state.characters.find((c) => c.id === desyncGuard.characterId) || null) : null),
+        [desyncGuard, state.characters],
+    );
+
     const visualVars = useMemo(() => ({
         ...vars,
         ...(state.settings.dialogueTextColor ? { '--gc-dialogue-color': state.settings.dialogueTextColor } : {}),
@@ -402,6 +471,8 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                             onOpenThreads={() => setShowThreadsModal(true)}
                             onOpenProfile={(c) => setProfileChar(c)}
                             onOpenArchive={() => setShowArchive(true)}
+                            onOpenSyncCard={(c) => handleOpenSyncCard(c)}
+                            onBeforeSendMessage={handleBeforeSendMessage}
                             onOpenOobTrace={(trace) => setOobTrace(trace)}
                             onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
                             onShowPopup={(title, body) => setPopup({ title, body })}
@@ -452,6 +523,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     host={host}
                     onOpenSoul={handleOpenSoul}
                     onOpenMeow={(c) => setMeowChar(c)}
+                    onOpenSyncCard={(c) => handleOpenSyncCard(c)}
                     onProcessIdentity={(c) => {
                         setProfileChar(null);
                         enqueueIdentityProcess(c);
@@ -495,10 +567,49 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
 
             {showLaylaRoster && (
                 <LaylaRosterModal
+                    mode="import"
                     existingIds={state.characters.map((c) => c.id)}
                     host={host}
                     onImportComplete={handleImportComplete}
                     onClose={() => setShowLaylaRoster(false)}
+                />
+            )}
+
+            {syncTargetChar && (
+                <LaylaRosterModal
+                    mode="sync"
+                    targetCharacter={syncTargetChar}
+                    characters={state.characters}
+                    initialQuery={syncCardModal?.initialQuery || ''}
+                    host={host}
+                    onSyncComplete={() => {
+                        setDesyncGuard((cur) => (cur?.characterId === syncTargetChar.id ? null : cur));
+                    }}
+                    onClose={() => setSyncCardModal(null)}
+                />
+            )}
+
+            {desyncTargetChar && desyncGuard && (
+                <LaylaDesyncGuardModal
+                    character={desyncTargetChar}
+                    status={desyncGuard.status}
+                    nameMatches={desyncGuard.nameMatches}
+                    host={host}
+                    onManualSync={(char, query = '') => {
+                        setDesyncGuard(null);
+                        handleOpenSyncCard(char, query);
+                    }}
+                    onResolved={() => {
+                        const prev = desyncGuard;
+                        setDesyncGuard(null);
+                        flushPendingGuardMessage(prev);
+                    }}
+                    onIgnore={() => {
+                        const prev = desyncGuard;
+                        setDesyncGuard(null);
+                        flushPendingGuardMessage(prev);
+                    }}
+                    onClose={() => setDesyncGuard(null)}
                 />
             )}
 
@@ -551,7 +662,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                 <GuideModal
                     initialTab={guideModal}
                     appTitle={host?.platform === 'vscode-den' ? "MIKA'S DEN" : (runtimePlatform.isLaylaPc ? 'GACHACHAT PC' : 'GACHACHAT')}
-                    version={host?.platform === 'vscode-den' ? '0.41.0' : GACHACHAT_VERSION}
+                    version={host?.platform === 'vscode-den' ? '0.42.7' : GACHACHAT_VERSION}
                     onClose={() => {
                         setGuideModal(null);
                         host.updateSettings?.({

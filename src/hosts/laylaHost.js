@@ -44,8 +44,14 @@ import {
     resolveAnchoredStartIndex,
 } from '../core/engines/compactorEngine.js';
 import {
+    applyNonDestructiveCardSync,
+    buildLaylaCardPayloadFromCharacter,
+    convertLaylaSessionToThread,
+    evaluateLaylaDesync,
+    extractLaylaCardFields,
     mergeLaylaAndLocalMemories,
     resolveLaylaCharacterId,
+    stripStaleLaylaMemoryIds,
 } from '../core/engines/laylaMemorySync.js';
 import {
     DEFAULT_MEMORY_COOLDOWN_MS,
@@ -53,6 +59,7 @@ import {
     createMemoryCooldownTracker,
     deduplicateMemories,
     matchLorebook,
+    normalizeMemoryCompareKey,
     parseSillyTavernCardBytes,
     recallMemories,
 } from '../core/engines/soulEngine.js';
@@ -282,6 +289,7 @@ export function createLaylaHost() {
     let laylaLtmProbed = false;
     let laylaLtmProbePromise = null;
     const lastCharMemSyncAt = new Map();
+    const verifiedLaylaIds = new Set();
     const memoryCooldown = createMemoryCooldownTracker(DEFAULT_MEMORY_COOLDOWN_MS);
     const mediaPullQueue = [];
     const mediaPullQueuedSet = new Set();
@@ -402,7 +410,7 @@ export function createLaylaHost() {
         return laylaLtmProbePromise;
     };
 
-    const syncCharacterMemoriesInternal = async (charId, { force = false, pushLocal = true } = {}) => {
+    const syncCharacterMemoriesInternal = async (charId, { force = false, pushLocal = true, fullScan = false, onProgress = null } = {}) => {
         const char = state.characters.find((c) => c.id === charId);
         if (!char) return { ok: false, skipped: true };
         const laylaCharId = resolveLaylaCharacterId(char);
@@ -411,33 +419,40 @@ export function createLaylaHost() {
         if (!await probeLaylaLtm(client)) return { ok: false, skipped: true };
 
         const now = Date.now();
-        if (!force && (now - (lastCharMemSyncAt.get(charId) || 0)) < 60_000) {
+        if (!force && !fullScan && (now - (lastCharMemSyncAt.get(charId) || 0)) < 60_000) {
             return { ok: true, throttled: true };
         }
         lastCharMemSyncAt.set(charId, now);
 
+        const needFullScan = Boolean(fullScan || force || !char.laylaMemoriesHydratedAt);
+        const pageSize = 200;
+        const maxPages = needFullScan ? 100 : 2; // Up to 20,000 memories on full scan; fast top-400 check when hydrated
         const laylaItems = [];
         try {
             let offset = 0;
-            const pageSize = 200;
-            for (let page = 0; page < 5; page += 1) {
+            for (let page = 0; page < maxPages; page += 1) {
                 const chunk = await client.memories.list(laylaCharId, offset, pageSize);
                 const list = Array.isArray(chunk) ? chunk : [];
+                if (list.length === 0) break;
                 laylaItems.push(...list);
+                onProgress?.({ phase: 'pulling', count: laylaItems.length, page: page + 1 });
                 if (list.length < pageSize) break;
                 offset += pageSize;
             }
         } catch {
+            verifiedLaylaIds.delete(laylaCharId);
             return { ok: false, error: 'layla_list_failed' };
         }
 
         const localBefore = state.memoriesByChar[charId] || [];
-        const { merged, toPushToLayla, addedFromLayla } = mergeLaylaAndLocalMemories(localBefore, laylaItems, { nowMs: now });
+        const { merged, toPushToLayla, addedFromLayla, matchedCount } = mergeLaylaAndLocalMemories(localBefore, laylaItems, { nowMs: now });
 
+        let pushedCount = 0;
         if (pushLocal && toPushToLayla.length > 0 && typeof client.memories.createOrUpdate === 'function') {
             const CHUNK = 25;
             for (let i = 0; i < toPushToLayla.length; i += CHUNK) {
                 const batch = toPushToLayla.slice(i, i + CHUNK);
+                onProgress?.({ phase: 'pushing', done: i, total: toPushToLayla.length });
                 try {
                     const saved = await client.memories.createOrUpdate(batch.map((m) => ({
                         id: 0,
@@ -453,25 +468,40 @@ export function createLaylaHost() {
                         const s = savedList[j];
                         if (s && Number(s.id) > 0) batch[j].laylaId = Number(s.id);
                     }
+                    pushedCount += batch.length;
                 } catch {
                     break;
                 }
             }
+            onProgress?.({ phase: 'pushing', done: pushedCount, total: toPushToLayla.length });
         }
 
         state.memoriesByChar[charId] = merged;
+        if (needFullScan) {
+            state.characters = state.characters.map((c) => (
+                c.id === charId ? { ...c, laylaMemoriesHydratedAt: now } : c
+            ));
+        }
         emit(); // eslint-disable-line no-use-before-define -- const hoisting-safe: only invoked post-init
         if (addedFromLayla > 0) {
             pushLiveSync({ memoryCharIds: [charId] });
         }
-        return { ok: true, total: merged.length, addedFromLayla, pushed: toPushToLayla.length };
+        return { ok: true, total: merged.length, addedFromLayla, matchedCount, pushed: pushedCount };
     };
 
     const writeMemoryToLaylaAsync = async (charId, entry, sessionId = '') => {
         try {
+            if (!entry || entry.laylaId) return;
             const char = state.characters.find((c) => c.id === charId);
             const laylaCharId = resolveLaylaCharacterId(char);
             if (!laylaCharId) return;
+            const entryKey = normalizeMemoryCompareKey(entry.text || entry.fact || '');
+            if (entryKey) {
+                const alreadyLinked = (state.memoriesByChar[charId] || []).some(
+                    (m) => m && m.id !== entry.id && m.laylaId && normalizeMemoryCompareKey(m.text || m.fact || '') === entryKey,
+                );
+                if (alreadyLinked) return;
+            }
             const client = await ensureSdk();
             if (!await probeLaylaLtm(client) || typeof client.memories.createOrUpdate !== 'function') return;
             const saved = await client.memories.createOrUpdate([{
@@ -1651,6 +1681,11 @@ export function createLaylaHost() {
                 avatarDataUrl: merged.identity.avatarDataUrl || existing?.avatarDataUrl || '',
                 favorite: Boolean(merged.identity.favorite),
                 mood: merged.identity.mood || existing?.mood || 'CALM',
+                laylaCharacterId: merged.identity.laylaCharacterId || existing?.laylaCharacterId || '',
+                laylaCardName: merged.identity.laylaCardName || existing?.laylaCardName || '',
+                laylaLinkedAt: merged.identity.laylaLinkedAt || existing?.laylaLinkedAt || 0,
+                laylaSyncIgnored: Boolean(merged.identity.laylaSyncIgnored),
+                laylaSyncUnlinked: Boolean(merged.identity.laylaSyncUnlinked),
                 updatedAt: merged.updatedAt,
             };
             byId.set(charId, nextChar);
@@ -2644,9 +2679,10 @@ export function createLaylaHost() {
                 probeLaylaLtm(client).then((online) => {
                     if (!online) return;
                     const idsToSync = [...new Set([
+                        state.characters.some((c) => c.id === 'mika') ? 'mika' : '',
                         state.activeCharacterId,
                         ...state.characters.filter((c) => Boolean(resolveLaylaCharacterId(c))).map((c) => c.id),
-                    ].filter(Boolean))].slice(0, 12);
+                    ].filter(Boolean))].slice(0, 50);
                     (async () => {
                         for (const cid of idsToSync) {
                             await syncCharacterMemoriesInternal(cid, { force: true, pushLocal: true }).catch(() => {});
@@ -2806,6 +2842,10 @@ export function createLaylaHost() {
             state.activeCharacterId = charId;
             ensureThread(charId);
             emit();
+            const ch = state.characters.find((c) => c.id === charId);
+            if (laylaLtmAvailable && ch && resolveLaylaCharacterId(ch)) {
+                syncCharacterMemoriesInternal(charId, { force: false, pushLocal: true }).catch(() => {});
+            }
         },
         async createCharacter(overrides = {}) {
             const c = createBlankCharacter(overrides);
@@ -2914,6 +2954,269 @@ export function createLaylaHost() {
         async importFromLaylaRoster() {
             const list = await host.listLaylaRoster();
             await host.importLaylaCharacters(list);
+        },
+        async checkLaylaCardSync(charId, { force = false } = {}) {
+            if (!isInsideLaylaWebView()) return { status: 'unavailable' };
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return { status: 'unavailable' };
+            if (char.laylaSyncIgnored || char.laylaSyncUnlinked) {
+                return { status: 'ignored', characterId: charId, linkedId: '', nameMatches: [] };
+            }
+            const linkedId = resolveLaylaCharacterId(char);
+            if (!force && linkedId && verifiedLaylaIds.has(linkedId)) {
+                return { status: 'synced', characterId: charId, linkedId, nameMatches: [] };
+            }
+            try {
+                const roster = await host.listLaylaRoster();
+                const evalRes = evaluateLaylaDesync({ character: char, roster });
+                if (evalRes.status === 'synced' && evalRes.linkedId) {
+                    verifiedLaylaIds.add(evalRes.linkedId);
+                }
+                return { ...evalRes, characterId: charId };
+            } catch {
+                return { status: 'unavailable', characterId: charId };
+            }
+        },
+        async syncCharacterWithLaylaCard(charId, laylaItem, options = {}, { onProgress = null } = {}) {
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return { ok: false, error: 'Character not found.' };
+            const nextLaylaId = String(laylaItem?.id ?? '').trim();
+            if (!nextLaylaId) return { ok: false, error: 'Invalid Layla card ID.' };
+
+            const {
+                syncMemories = true,
+                syncLorebook = true,
+                syncCardData = false,
+                syncAvatar = false,
+                syncChatHistory = false,
+            } = options || {};
+
+            onProgress?.({ phase: 'linking', label: 'BINDING LAYLA CARD ID...' });
+            const prevLaylaId = resolveLaylaCharacterId(char);
+            if (prevLaylaId && prevLaylaId !== nextLaylaId) {
+                state.memoriesByChar[charId] = stripStaleLaylaMemoryIds(state.memoriesByChar[charId] || []);
+                verifiedLaylaIds.delete(prevLaylaId);
+            }
+
+            let avatarUrl = String(laylaItem?.avatarDataUrl || '');
+            if (syncAvatar && !avatarUrl) {
+                try {
+                    avatarUrl = await host.getLaylaCharacterImage(nextLaylaId);
+                } catch { /* ignore missing portrait */ }
+            }
+
+            const fields = extractLaylaCardFields(laylaItem?.raw || laylaItem, avatarUrl);
+            const { patch, filledFields } = applyNonDestructiveCardSync(char, fields, { syncCardData, syncAvatar });
+            const now = Date.now();
+            const updatedChar = {
+                ...char,
+                ...patch,
+                laylaCharacterId: nextLaylaId,
+                laylaCardName: fields.name || String(laylaItem?.name || char.name || '').trim(),
+                laylaLinkedAt: now,
+                laylaMemoriesHydratedAt: 0,
+                laylaSyncIgnored: false,
+                laylaSyncUnlinked: false,
+                updatedAt: now,
+            };
+            state.characters = state.characters.map((c) => (c.id === charId ? updatedChar : c));
+            verifiedLaylaIds.add(nextLaylaId);
+
+            let loreAdded = 0;
+            if (syncLorebook && fields.lorebook.length > 0) {
+                const beforeLen = (state.lorebookByChar[charId] || []).length;
+                const mergedLore = mergeLorebooksNonDestructive(state.lorebookByChar[charId] || [], fields.lorebook);
+                state.lorebookByChar[charId] = mergedLore;
+                loreAdded = Math.max(0, mergedLore.length - beforeLen);
+            }
+
+            let memResult = null;
+            if (syncMemories) {
+                memResult = await syncCharacterMemoriesInternal(charId, {
+                    force: true,
+                    fullScan: true,
+                    pushLocal: true,
+                    onProgress,
+                });
+            }
+
+            let threadsImported = 0;
+            const importedThreads = [];
+            if (syncChatHistory) {
+                onProgress?.({ phase: 'history', label: 'IMPORTING LAYLA CHAT HISTORY...' });
+                try {
+                    const client = await ensureSdk();
+                    if (client?.chat?.getChatSessions && client?.chat?.getChatHistory) {
+                        const existingSessionIds = new Set(
+                            state.threads
+                                .filter((t) => t.characterId === charId && t.laylaSessionId)
+                                .map((t) => String(t.laylaSessionId)),
+                        );
+                        const sessRes = await client.chat.getChatSessions(nextLaylaId, 0, 20);
+                        const sessions = Array.isArray(sessRes?.sessions) ? sessRes.sessions : [];
+                        const newThreads = [];
+                        for (const s of sessions) {
+                            const sid = String(s?.session_id || '').trim();
+                            if (!sid || existingSessionIds.has(sid)) continue;
+                            const allMsgs = [];
+                            let offset = 0;
+                            const pageSize = 100;
+                            for (let p = 0; p < 5; p += 1) {
+                                const pageMsgs = await client.chat.getChatHistory(sid, offset, pageSize);
+                                const list = Array.isArray(pageMsgs) ? pageMsgs : [];
+                                if (list.length === 0) break;
+                                allMsgs.push(...list);
+                                if (list.length < pageSize) break;
+                                offset += pageSize;
+                            }
+                            if (allMsgs.length === 0) continue;
+                            const thr = convertLaylaSessionToThread({
+                                characterId: charId,
+                                characterName: updatedChar.name,
+                                sessionId: sid,
+                                messages: allMsgs,
+                                nowMs: now,
+                            });
+                            newThreads.push(thr);
+                            importedThreads.push(thr);
+                        }
+                        if (newThreads.length > 0) {
+                            state.threads = [...state.threads, ...newThreads];
+                            threadsImported = newThreads.length;
+                        }
+                    }
+                } catch { /* keep non-fatal */ }
+            }
+
+            const finalChar = state.characters.find((c) => c.id === charId) || updatedChar;
+            emit();
+            onProgress?.({ phase: 'syncing_bridge', label: 'SYNCING LINK TO DEN...' });
+            pushLiveSync({
+                characters: [finalChar],
+                ...(syncMemories ? { memoryCharIds: [charId] } : {}),
+                ...(syncLorebook && loreAdded > 0 ? { loreCharIds: [charId] } : {}),
+                ...(importedThreads.length > 0 ? { threads: importedThreads } : {}),
+            });
+
+            const parts = [`Linked ${finalChar.name} ↔ ${finalChar.laylaCardName}`];
+            if (memResult?.ok) {
+                parts.push(`+${memResult.addedFromLayla} mem (${memResult.matchedCount || 0} deduped)`);
+            }
+            if (loreAdded > 0) parts.push(`+${loreAdded} lore`);
+            if (filledFields.length > 0) parts.push(`+${filledFields.length} field(s)`);
+            if (threadsImported > 0) parts.push(`+${threadsImported} thread(s)`);
+            addToast(parts.join(' · '));
+
+            return {
+                ok: true,
+                laylaCharacterId: nextLaylaId,
+                laylaCardName: finalChar.laylaCardName,
+                memResult,
+                loreAdded,
+                filledFields,
+                threadsImported,
+            };
+        },
+        async autoSyncLaylaCard(charId, { onProgress = null } = {}) {
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return { ok: false, error: 'Character not found.' };
+            const roster = await host.listLaylaRoster();
+            const evalRes = evaluateLaylaDesync({ character: char, roster });
+
+            if (evalRes.status === 'synced') {
+                verifiedLaylaIds.add(evalRes.linkedId);
+                const memResult = await syncCharacterMemoriesInternal(charId, {
+                    force: true,
+                    fullScan: true,
+                    pushLocal: true,
+                    onProgress,
+                });
+                return { ok: true, mode: 'already_synced', laylaCharacterId: evalRes.linkedId, memResult };
+            }
+
+            if (evalRes.nameMatches.length === 1) {
+                const res = await host.syncCharacterWithLaylaCard(
+                    charId,
+                    evalRes.nameMatches[0],
+                    { syncMemories: true, syncLorebook: false, syncCardData: false, syncAvatar: false, syncChatHistory: false },
+                    { onProgress },
+                );
+                return { ...res, mode: 'relinked_by_name' };
+            }
+
+            if (evalRes.nameMatches.length > 1) {
+                return { ok: false, mode: 'ambiguous', query: char.name, matchCount: evalRes.nameMatches.length };
+            }
+
+            // Zero matches in Layla roster — restore/create the card in Layla
+            const client = await ensureSdk();
+            if (!client?.characters?.update) {
+                return { ok: false, error: 'Layla character restore API unavailable.' };
+            }
+            onProgress?.({ phase: 'restoring', label: `RESTORING ${char.name.toUpperCase()} IN LAYLA...` });
+            const payload = buildLaylaCardPayloadFromCharacter(char);
+            const updatedIdRes = await client.characters.update(payload);
+            const realId = typeof updatedIdRes === 'object' ? String(updatedIdRes?.id || '') : String(updatedIdRes || payload.id);
+            if (!realId) return { ok: false, error: 'Failed to obtain restored Layla card ID.' };
+
+            verifiedLaylaIds.add(realId);
+            const now = Date.now();
+            const prevLaylaId = resolveLaylaCharacterId(char);
+            if (prevLaylaId && prevLaylaId !== realId) {
+                state.memoriesByChar[charId] = stripStaleLaylaMemoryIds(state.memoriesByChar[charId] || []);
+            }
+            const updatedChar = {
+                ...char,
+                laylaCharacterId: realId,
+                laylaCardName: char.name,
+                laylaLinkedAt: now,
+                laylaMemoriesHydratedAt: 0,
+                laylaSyncIgnored: false,
+                laylaSyncUnlinked: false,
+                updatedAt: now,
+            };
+            state.characters = state.characters.map((c) => (c.id === charId ? updatedChar : c));
+            const memResult = await syncCharacterMemoriesInternal(charId, {
+                force: true,
+                fullScan: true,
+                pushLocal: true,
+                onProgress,
+            });
+            const finalChar = state.characters.find((c) => c.id === charId) || updatedChar;
+            emit();
+            pushLiveSync({ characters: [finalChar], memoryCharIds: [charId] });
+            addToast(`Restored ${char.name}'s Layla card & synced memories!`);
+            return { ok: true, mode: 'restored_card', laylaCharacterId: realId, memResult };
+        },
+        ignoreLaylaCardSync(charId) {
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return;
+            const updatedChar = { ...char, laylaSyncIgnored: true, updatedAt: Date.now() };
+            state.characters = state.characters.map((c) => (c.id === charId ? updatedChar : c));
+            emit();
+            pushLiveSync({ characters: [updatedChar] });
+            addToast(`Layla sync ignored for ${char.name} (re-enable in SYS_CTRL).`);
+        },
+        unlinkLaylaCard(charId) {
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return;
+            const prevLaylaId = resolveLaylaCharacterId(char);
+            if (prevLaylaId) verifiedLaylaIds.delete(prevLaylaId);
+            state.memoriesByChar[charId] = stripStaleLaylaMemoryIds(state.memoriesByChar[charId] || []);
+            const updatedChar = {
+                ...char,
+                laylaCharacterId: '',
+                laylaCardName: '',
+                laylaLinkedAt: Date.now(),
+                laylaMemoriesHydratedAt: 0,
+                laylaSyncUnlinked: true,
+                laylaSyncIgnored: true,
+                updatedAt: Date.now(),
+            };
+            state.characters = state.characters.map((c) => (c.id === charId ? updatedChar : c));
+            emit();
+            pushLiveSync({ characters: [updatedChar] });
+            addToast(`Unlinked ${char.name} from Layla card.`);
         },
         updateCharacter(charId, patch) {
             state.characters = state.characters.map((c) => (c.id === charId ? { ...c, ...patch, updatedAt: Date.now() } : c));
@@ -3701,6 +4004,11 @@ export function createLaylaHost() {
                             avatarDataUrl: merged.identity.avatarDataUrl || existing?.avatarDataUrl || '',
                             favorite: Boolean(merged.identity.favorite),
                             mood: merged.identity.mood || existing?.mood || 'CALM',
+                            laylaCharacterId: merged.identity.laylaCharacterId || existing?.laylaCharacterId || '',
+                            laylaCardName: merged.identity.laylaCardName || existing?.laylaCardName || '',
+                            laylaLinkedAt: merged.identity.laylaLinkedAt || existing?.laylaLinkedAt || 0,
+                            laylaSyncIgnored: Boolean(merged.identity.laylaSyncIgnored),
+                            laylaSyncUnlinked: Boolean(merged.identity.laylaSyncUnlinked),
                             updatedAt: merged.updatedAt,
                         };
                         byId.set(charId, nextChar);

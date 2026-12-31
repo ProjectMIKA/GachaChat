@@ -706,6 +706,17 @@ export function mergeCharactersNonDestructive(localChar, remoteChar) {
     const lLocTs = safeTs(localChar.liveLocation?.updatedAt ?? localChar.liveLocation?.timestamp);
     const rLocTs = safeTs(remoteChar.liveLocation?.updatedAt ?? remoteChar.liveLocation?.timestamp);
     const liveLocation = (rLocTs > lLocTs ? remoteChar.liveLocation : localChar.liveLocation) || newer.liveLocation || older.liveLocation || null;
+    const lLinkTs = safeTs(localChar.laylaLinkedAt);
+    const rLinkTs = safeTs(remoteChar.laylaLinkedAt);
+    const lHasLayla = Boolean(String(localChar.laylaCharacterId || '').trim());
+    const rHasLayla = Boolean(String(remoteChar.laylaCharacterId || '').trim());
+    const laylaWinner = (lLinkTs || rLinkTs)
+        ? (rLinkTs > lLinkTs ? remoteChar : (lLinkTs > rLinkTs ? localChar : (rHasLayla ? remoteChar : localChar)))
+        : (lHasLayla !== rHasLayla ? (rHasLayla ? remoteChar : localChar) : newer);
+    const winnerLaylaId = String(laylaWinner.laylaCharacterId || '').trim();
+    const sameLaylaLink = Boolean(winnerLaylaId)
+        && winnerLaylaId === String(localChar.laylaCharacterId || '').trim()
+        && winnerLaylaId === String(remoteChar.laylaCharacterId || '').trim();
     return {
         ...older,
         ...newer,
@@ -728,6 +739,14 @@ export function mergeCharactersNonDestructive(localChar, remoteChar) {
         meowRoutine: newer.meowRoutine || older.meowRoutine || null,
         meowClosetOverride: newer.meowClosetOverride || older.meowClosetOverride || '',
         liveLocation,
+        laylaCharacterId: winnerLaylaId,
+        laylaCardName: String(laylaWinner.laylaCardName || '').trim(),
+        laylaLinkedAt: Math.max(lLinkTs, rLinkTs),
+        laylaMemoriesHydratedAt: sameLaylaLink
+            ? Math.max(safeTs(localChar.laylaMemoriesHydratedAt), safeTs(remoteChar.laylaMemoriesHydratedAt))
+            : safeTs(laylaWinner.laylaMemoriesHydratedAt),
+        laylaSyncIgnored: Boolean(laylaWinner.laylaSyncIgnored),
+        laylaSyncUnlinked: Boolean(laylaWinner.laylaSyncUnlinked),
         updatedAt: Math.max(safeTs(localChar.updatedAt), safeTs(remoteChar.updatedAt)),
     };
 }
