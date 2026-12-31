@@ -1,0 +1,55 @@
+# 💬 GACHAChat CI — PR gate: test · lint · build · WebView dist contracts
+# Local-only by design: `npm run check:den-sync` (the 45-file shared-core
+# SHA-256 gate) needs the sibling MIKA-Engine checkout, which CI cannot
+# see. Run it locally after every core edit — see CONTRIBUTING.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests (zero-dependency node:test suite)
+        run: npm test
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build (hook-import guard → vite build → release packaging)
+        run: npm run build
+
+      # ⚠️ LAYLA WEBVIEW CONTRACTS — a `type="module"` script tag in the
+      # single-file bundle leaves the boot veil hung forever on-device;
+      # a missing DOMContentLoaded listener means the boot probe never ran.
+      - name: Verify single-file boot contracts in dist/index.html
+        run: |
+          if grep -q 'type="module"' dist/index.html; then
+            echo "::error::dist/index.html contains a module script tag — Layla WebView boot veil law violation."
+            exit 1
+          fi
+          if ! grep -q 'DOMContentLoaded' dist/index.html; then
+            echo "::error::dist/index.html is missing DOMContentLoaded — boot probe never fires."
+            exit 1
+          fi
+          echo "Dist contracts OK: no module scripts, DOMContentLoaded present."

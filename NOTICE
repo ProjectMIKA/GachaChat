@@ -1,0 +1,59 @@
+GachaChat // Obsidian-Glass Chat Sanctuary
+Copyright (c) 2026 ProjectMIKA (Project M.I.K.A.)
+https://github.com/ProjectMIKA/GachaChat
+
+BRAND & ATTRIBUTION NOTICE
+(read alongside AGPL-3.0-or-later in LICENSE — these terms are NOT a grant
+under the license; they describe what the license does not cover)
+
+1. ATTRIBUTION
+   Any use, redistribution, fork, modification, or derivative work of this
+   software must preserve ProjectMIKA (Project M.I.K.A.) as the original
+   author in the source notices, documentation, and public distribution
+   pages of the derived work, as required by AGPLv3 §7 and this NOTICE.
+
+2. THE GACHACHAT BRAND
+   The name "GachaChat", the obsidian-glass identity and theme system
+   (the `--gc-*` token presets: Terminal Green, GachaSwipe Neon,
+   Phosphor Amber, Cyber Violet, Ice Blue), the M.I.K.A. persona and
+   voice, and the bundled artwork (icon.png, bg.png) are brand material
+   of ProjectMIKA — they are NOT licensed under AGPLv3. The shared UI /
+   engine core under `src/core/**` (byte-identical across GachaChat and
+   ProjectMIKA's MIKA's Den VS Code extension under
+   `ProjectMIKA/MIKA-Engine`) is licensed under AGPL-3.0-or-later as
+   part of this repository; MIKA's Den itself is a separate ProjectMIKA
+   product governed by its own repository terms.
+
+   * You MAY rename, rebrand, or repackage the application, its launcher
+     icon, and its store/listing presence under any name you choose.
+   * You MUST retain ProjectMIKA attribution for the original work as
+     required by AGPLv3 §7 and §1 above.
+   * You MUST NOT present GachaChat as an original creation of any party
+     other than ProjectMIKA (Project M.I.K.A.), or sell or market a copy
+     or derivative under the GachaChat / ProjectMIKA branding without
+     separate written permission.
+
+3. NOTICE PRESERVATION
+   This NOTICE file, including the attribution and naming conditions
+   above, must be preserved and included in all copies or substantial
+   portions of the Software and in any derived distribution.
+
+4. THIRD-PARTY COMPONENTS
+   - Layla Network host, the Layla brand, and `@layla-network/sdk`
+     (the runtime this mini-app integrates with): separate third-party
+     components owned by their respective owners; not part of this
+     repository and not licensed under AGPLv3. Their own terms govern.
+   - React / ReactDOM (facebook/react): MIT License
+   - jsQR (cozmo/jsQR): Apache License 2.0
+   - qrcode-generator (kazuhikoarase/qrcode-generator): MIT License
+   - Build tooling (dev-only, not shipped in the app bundle): Vite,
+     @vitejs/plugin-react, ESLint, vite-plugin-singlefile, archiver —
+     each under its own upstream license.
+
+5. CHARACTER CARD FORMATS (INTEROPERABILITY)
+   GachaChat reads SillyTavern PNG/JSON character cards and Layla
+   roster characters so users can bring their own characters. The
+   card formats are implemented from public specifications; no
+   third-party card source code is included. Character cards
+   themselves are user content and remain governed by their own
+   authors' terms — importing a card does not transfer any rights.
