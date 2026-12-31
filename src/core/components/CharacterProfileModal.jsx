@@ -8,6 +8,7 @@ export default function CharacterProfileModal({
     host,
     onOpenSoul,
     onOpenMeow,
+    onProcessIdentity,
     onClose,
 }) {
     const buildForm = (c) => ({
@@ -59,7 +60,19 @@ export default function CharacterProfileModal({
                     <div className="gc-mono" style={{ color: 'var(--gc-primary)', fontWeight: 800, fontSize: 13, letterSpacing: '0.1em' }}>
                         &gt; CHARACTER_PROFILE
                     </div>
-                    <button type="button" className="gc-circle-btn close" onClick={onClose}><CloseIcon size={13} /></button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        <button
+                            type="button"
+                            className="gc-circle-btn"
+                            title="Process Core Appearance (one LLM call: image lock · Soul Gem · M.E.O.W. · wardrobe)"
+                            aria-label="Process Core Appearance"
+                            onClick={() => onProcessIdentity?.(character)}
+                            style={{ borderColor: 'var(--gc-primary)', color: 'var(--gc-primary)' }}
+                        >
+                            <SoulGemIcon size={13} color="var(--gc-primary)" accent={character.soulAccent || 'var(--gc-secondary)'} />
+                        </button>
+                        <button type="button" className="gc-circle-btn close" onClick={onClose}><CloseIcon size={13} /></button>
+                    </div>
                 </div>
 
                 <div className="gc-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>

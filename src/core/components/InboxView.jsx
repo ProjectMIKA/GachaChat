@@ -36,6 +36,7 @@ export default function InboxView({
     onOpenGroupCreator,
     onOpenLaylaRoster,
     onOpenLightbox,
+    onImportComplete,
     onToast,
 }) {
     const [tab, setTab] = useState('characters');
@@ -111,9 +112,10 @@ export default function InboxView({
         const file = e.target.files?.[0];
         if (!file) return;
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await host.importCharacterCard?.({ bytes, fileName: file.name });
+        const imported = await host.importCharacterCard?.({ bytes, fileName: file.name });
         e.target.value = '';
         setShowAddMenu(false);
+        if (imported) onImportComplete?.(imported);
     };
 
     const handleQuickCreate = async () => {

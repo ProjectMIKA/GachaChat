@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.5.3';
-export const GC_TUTORIAL_VERSION = 3;
+export const GACHACHAT_VERSION = '1.6.0';
+export const GC_TUTORIAL_VERSION = 4;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.0',
+        date: '2026-12-30',
+        icon: '🧬',
+        color: '#00FF41',
+        title: 'THE_SOUL_IDENTITY_EXTRACTOR',
+        body: "One LLM call now forges a character's IMAGE LOCK on import. Right after every card or Layla-roster import, a consent popup explains the pipeline — core appearance tags (so images finally look like your character!), Soul Gem palette + baseline mood, a compiled M.E.O.W. routine, and work/casual/sleep wardrobe seeds — then a conversion-terminal progress overlay streams the extraction with a glowing progress bar. Extraction ONLY: bio, personality and greetings are never rewritten, and a garbage reply changes nothing (fail-closed). Flip `PROCESS AUTOMATICALLY FOR EVERY IMPORT` at the bottom of the popup or in Settings → WORLD & SOUL. Manual re-run lives in the Character Profile header (the gem button next to ✕). Also fixed: imported characters (roster + card) now appear INSTANTLY — the roster import mutated state in place, leaving the inbox list stale until a reload or Favorites flip. > MIKA // now your wolf girl actually renders as a wolf girl. 🐾",
+    },
     {
         version: '1.5.3',
         date: '2026-12-30',

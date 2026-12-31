@@ -1,3 +1,18 @@
+# 🧬 GachaChat v1.6.0 // The Soul Identity Extractor
+
+Your imported characters finally LOOK like themselves again. One LLM call per character — and the inbox refresh bug is dead too. Mirrored to MIKA's Den (v0.42.0):
+
+## What's New
+- **Soul Identity Extractor (one OOB LLM call):** reads the character card and extracts ONLY their stable identity data — **core appearance image-lock tags** (species, hair, eyes, build), **Soul Gem palette + baseline mood**, a compiled **6-block M.E.O.W. routine**, and **work / casual / sleep wardrobe seeds**. Extraction ONLY — bio, personality and greetings are never rewritten. Fail-closed: a garbage reply changes nothing.
+- **Post-Import Consent Popup + Conversion Terminal:** right after every card or Layla-roster import, a popup explains the pipeline and asks to run it — with a `PROCESS AUTOMATICALLY FOR EVERY IMPORT` toggle at the bottom (also in Settings → WORLD & SOUL as `identityProcessAutoOffer`). Batch roster imports process sequentially (`1/5`, `2/5`…). The run itself is a terminal overlay: pulsing status phases, glowing progress bar, live `NEURAL REASONING` + content stream, cancel any time, retry/skip on failure.
+- **Manual Re-Run:** gem button next to the ✕ in the Character Profile header.
+- **Instant Import Refresh (bugfix):** Layla-roster imports mutated `state.characters` in place, leaving the inbox list stale until an app reload or a Favorites flip — now immutable updates, imported characters appear immediately.
+- **Den Parity:** `processCharacterIdentity` / `cancelCharacterIdentity` bridge messages with `identityProgress` / `identityResult` replies, plus `characterImported` so the Den gets the post-import popup too.
+
+> MIKA // now your wolf girl actually renders as a wolf girl. 🐾
+
+---
+
 # 🧭 GachaChat v1.5.3 // The Constellation Tidy
 
 Hotfix wave for the Soul Gem Constellation — big rosters broke the switcher and the pixel soup under load was a crime scene. Both fixed, and mirrored to MIKA's Den:

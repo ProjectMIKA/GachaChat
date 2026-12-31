@@ -14,6 +14,11 @@ import {
 } from '../core/engines/meowEngine.js';
 import { extractMoodFromReply } from '../core/engines/moodEngine.js';
 import {
+    buildCoreIdentityPrompt,
+    parseCoreIdentityResponse,
+    summarizeIdentityReport,
+} from '../core/engines/identityEngine.js';
+import {
     PHOTO_CONTRACT_OOB,
     assembleImagePrompt,
     buildOobPhotoTagsPrompt,
@@ -2394,6 +2399,7 @@ export function createLaylaHost() {
         },
         async importLaylaCharacters(items = []) {
             let count = 0;
+            const imported = [];
             for (const entry of Array.isArray(items) ? items : []) {
                 const raw = entry?.raw || entry;
                 const rawId = entry?.id ?? raw?.id;
@@ -2415,10 +2421,12 @@ export function createLaylaHost() {
                     tags: Array.isArray(d?.tags) ? d.tags.map(String) : [],
                     avatarDataUrl: entry?.avatarDataUrl || '',
                 });
+                // IMMUTABLE UPDATE LAW: the UI's InboxView memos key off the characters array
+                // identity — in-place push/index-write leaves the inbox list stale until reload.
                 if (existingIdx >= 0) {
-                    state.characters[existingIdx] = { ...state.characters[existingIdx], ...charObj };
+                    state.characters = state.characters.map((c, i) => (i === existingIdx ? { ...c, ...charObj } : c));
                 } else {
-                    state.characters.push(charObj);
+                    state.characters = [...state.characters, charObj];
                 }
                 const bookEntries = Array.isArray(d?.character_book?.entries) ? d.character_book.entries : [];
                 if (bookEntries.length > 0) {
@@ -2432,10 +2440,13 @@ export function createLaylaHost() {
                     }));
                 }
                 ensureThread(id);
+                const latest = state.characters.find((c) => c.id === id) || charObj;
+                imported.push(latest);
                 count += 1;
             }
             emit();
             addToast(`Imported ${count} character(s) from Layla`);
+            return imported;
         },
         async importFromLaylaRoster() {
             const list = await host.listLaylaRoster();
@@ -2898,6 +2909,53 @@ export function createLaylaHost() {
                 state.meowCompiling = false;
                 notifyOnly();
             }
+        },
+        async processCharacterIdentity(charId, { signal = null, onProgress = null, onDelta = null } = {}) {
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return { ok: false, patch: null, report: null, error: 'Character not found.' };
+            const phase = (id) => { try { onProgress?.(id); } catch { /* ignore */ } };
+            phase('reading');
+            const prompt = buildCoreIdentityPrompt(char);
+            phase('extracting');
+            let parsed = null;
+            let lastError = 'invalid_format';
+            for (let attempt = 0; attempt <= 1; attempt += 1) {
+                if (signal?.aborted) return { ok: false, patch: null, report: null, error: 'aborted' };
+                const content = attempt === 0
+                    ? prompt
+                    : `${prompt}\n\n[RETRY: your previous reply did not parse. Output ONLY the single JSON object, nothing else.]`;
+                let streamed = false;
+                try {
+                    const raw = await callLlm(
+                        [{ role: 'user', content }],
+                        {
+                            maxTokens: 2048,
+                            temperature: 0.35,
+                            isOob: true,
+                            signal,
+                            onDelta: attempt === 0
+                                ? (tok) => { streamed = true; try { onDelta?.(tok); } catch { /* ignore */ } }
+                                : null,
+                        },
+                    );
+                    if (signal?.aborted) return { ok: false, patch: null, report: null, error: 'aborted' };
+                    if (!streamed && raw) { try { onDelta?.(raw); } catch { /* ignore */ } }
+                    parsed = parseCoreIdentityResponse(raw);
+                    if (parsed.ok) break;
+                    lastError = parsed.error || 'invalid_format';
+                } catch (err) {
+                    lastError = String(err?.message || err || 'oob_error');
+                }
+            }
+            if (!parsed?.ok) return { ok: false, patch: null, report: null, error: lastError };
+            const patch = parsed.patch;
+            if (patch.soulColor || patch.soulAccent) phase('soulgem');
+            if (patch.meowRoutine) phase('meow');
+            if (Array.isArray(patch.defaultOutfits) && patch.defaultOutfits.length) phase('wardrobe');
+            phase('injecting');
+            host.updateCharacter(charId, patch);
+            addToast(summarizeIdentityReport(parsed.report || {}, char.name));
+            return { ok: true, patch, report: parsed.report, error: '' };
         },
         meowSetLiveLocation(charId, liveLocation) {
             host.updateCharacter(charId, { liveLocation });

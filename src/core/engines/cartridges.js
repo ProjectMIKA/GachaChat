@@ -279,6 +279,7 @@ export function createDefaultSettings(overrides = {}) {
         enableMeowEngine: true,
         meowGeofenceJudge: true,
         meowWardrobeScrubber: true,
+        identityProcessAutoOffer: true,
         autoMemoryEnabled: true,
         memoryRecallBudget: 6,
         lorebookEnabled: true,

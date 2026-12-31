@@ -202,6 +202,7 @@ export default function SoulGemView({
     soulFilesByChar = {},
     host,
     onSelectCharacter,
+    onImportComplete,
     onClose,
 }) {
     const character = useMemo(
@@ -500,8 +501,9 @@ export default function SoulGemView({
         const file = e.target.files?.[0];
         if (!file) return;
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await host.importCharacterCard?.({ bytes, fileName: file.name });
+        const imported = await host.importCharacterCard?.({ bytes, fileName: file.name });
         e.target.value = '';
+        if (imported) onImportComplete?.(imported);
     };
 
     const handleAddMemory = async () => {

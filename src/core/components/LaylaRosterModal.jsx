@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CloseIcon, GroupIcon } from './Icons.jsx';
 
-export default function LaylaRosterModal({ existingIds = [], host, onClose }) {
+export default function LaylaRosterModal({ existingIds = [], host, onImportComplete, onClose }) {
     const [roster, setRoster] = useState([]);
     const [portraits, setPortraits] = useState({});
     const [selectedIds, setSelectedIds] = useState([]);
@@ -81,8 +81,9 @@ export default function LaylaRosterModal({ existingIds = [], host, onClose }) {
             const chosen = roster
                 .filter((item) => selectedIds.includes(item.id))
                 .map((item) => ({ ...item, avatarDataUrl: portraits[item.id] || '' }));
-            await host.importLaylaCharacters?.(chosen);
+            const imported = await host.importLaylaCharacters?.(chosen);
             onClose?.();
+            if (Array.isArray(imported) && imported.length) onImportComplete?.(imported);
         } finally {
             setImporting(false);
         }

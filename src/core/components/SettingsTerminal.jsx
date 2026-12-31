@@ -1287,6 +1287,7 @@ export default function SettingsTerminal({
                             <>
                                 <div className="gc-settings-section-title">&gt; ROM-03 // SOUL_SANCTUARY_OS</div>
                                 <div className="gc-card">
+                                    <ToggleRow label="Auto-Process Identity on Import" desc="After every import, offer the one-call identity extraction (core appearance, Soul Gem, M.E.O.W., wardrobe)." checked={settings.identityProcessAutoOffer !== false} onChange={(v) => setPatch({ identityProcessAutoOffer: v })} />
                                     <ToggleRow label="First-Person Auto-Memories" checked={settings.autoMemoryEnabled !== false} onChange={(v) => setPatch({ autoMemoryEnabled: v })} />
                                     <label className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 9.5, color: 'var(--gc-text-dim)', padding: '6px 0' }}>
                                         <span>MEMORY RECALL MAX ENTRIES ({Math.min(6, Math.max(0, Number(settings.memoryRecallBudget ?? 3)))})</span>

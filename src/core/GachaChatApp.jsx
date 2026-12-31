@@ -17,6 +17,7 @@ import ThreadsModal from './components/ThreadsModal.jsx';
 import CharacterProfileModal from './components/CharacterProfileModal.jsx';
 import GroupCreatorModal from './components/GroupCreatorModal.jsx';
 import LaylaRosterModal from './components/LaylaRosterModal.jsx';
+import IdentityProcessModal from './components/IdentityProcessModal.jsx';
 import OobTraceModal from './components/OobTraceModal.jsx';
 import ArchiveModal from './components/ArchiveModal.jsx';
 import GuideModal from './components/GuideModal.jsx';
@@ -65,6 +66,8 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
     const [soulCharId, setSoulCharId] = useState('');
     const [showGroupCreator, setShowGroupCreator] = useState(false);
     const [showLaylaRoster, setShowLaylaRoster] = useState(false);
+    const [identityQueue, setIdentityQueue] = useState([]);
+    const [identityTotal, setIdentityTotal] = useState(0);
     const [showArchive, setShowArchive] = useState(false);
     const [guideModal, setGuideModal] = useState(null); // null | 'guide' | 'changelog'
     const [oobTrace, setOobTrace] = useState(null);
@@ -199,6 +202,24 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         : (layoutPref === 'compact' ? false : (isWide || runtimePlatform.isLaylaPc) && state.settings.theaterSplitView !== false);
     const useSplit = wantsSplit && screen !== 'settings' && screen !== 'soul' && screen !== 'bridge';
 
+    const enqueueIdentityProcess = (chars) => {
+        const list = (Array.isArray(chars) ? chars : [chars]).filter((c) => c && c.id);
+        if (!list.length) return;
+        const ids = [...new Set(list.map((c) => c.id))];
+        setIdentityQueue(ids);
+        setIdentityTotal(ids.length);
+    };
+
+    const handleImportComplete = (imported) => {
+        if (state.settings.identityProcessAutoOffer === false) return;
+        enqueueIdentityProcess(imported);
+    };
+
+    const identityChar = useMemo(
+        () => (identityQueue.length ? (state.characters.find((c) => c.id === identityQueue[0]) || null) : null),
+        [identityQueue, state.characters],
+    );
+
     const handleSelectChat = (id, isGroup) => {
         if (isGroup) {
             setActiveGroupId(id);
@@ -310,6 +331,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     soulFilesByChar={state.soulFilesByChar}
                     host={host}
                     onSelectCharacter={(id) => setSoulCharId(id)}
+                    onImportComplete={handleImportComplete}
                     onClose={() => setScreen(activeCharacter || activeGroup ? 'chat' : 'inbox')}
                 />
             )}
@@ -334,6 +356,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                             onOpenGroupCreator={() => setShowGroupCreator(true)}
                             onOpenLaylaRoster={() => setShowLaylaRoster(true)}
                             onOpenLightbox={(url, prompt) => setLightbox({ url, prompt })}
+                            onImportComplete={handleImportComplete}
                             onToast={showToast}
                         />
                     </div>
@@ -428,7 +451,27 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     host={host}
                     onOpenSoul={handleOpenSoul}
                     onOpenMeow={(c) => setMeowChar(c)}
+                    onProcessIdentity={(c) => {
+                        setProfileChar(null);
+                        enqueueIdentityProcess(c);
+                    }}
                     onClose={() => setProfileChar(null)}
+                />
+            )}
+
+            {identityChar && (
+                <IdentityProcessModal
+                    key={identityChar.id}
+                    character={identityChar}
+                    queueInfo={{ index: identityTotal - identityQueue.length + 1, total: identityTotal }}
+                    autoEnabled={state.settings.identityProcessAutoOffer !== false}
+                    host={host}
+                    onAutoToggle={(v) => host.updateSettings?.({ identityProcessAutoOffer: v })}
+                    onFinished={() => setIdentityQueue((q) => q.slice(1))}
+                    onCancel={() => {
+                        setIdentityQueue([]);
+                        setIdentityTotal(0);
+                    }}
                 />
             )}
 
@@ -453,6 +496,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                 <LaylaRosterModal
                     existingIds={state.characters.map((c) => c.id)}
                     host={host}
+                    onImportComplete={handleImportComplete}
                     onClose={() => setShowLaylaRoster(false)}
                 />
             )}
