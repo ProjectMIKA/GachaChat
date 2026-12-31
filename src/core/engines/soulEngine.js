@@ -40,6 +40,7 @@ export function createBlankCharacter(overrides = {}) {
         meowRoutine: overrides.meowRoutine || null,
         meowClosetOverride: String(overrides.meowClosetOverride || ''),
         liveLocation: overrides.liveLocation || null,
+        laylaCharacterId: String(overrides.laylaCharacterId || '').trim(),
         createdAt: Number(overrides.createdAt) || Date.now(),
         updatedAt: Number(overrides.updatedAt) || Date.now(),
     };
@@ -450,17 +451,33 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
 }
 
 export function deduplicateMemories(memories = []) {
-    const seen = new Set();
+    const byKey = new Map();
     const kept = [];
     let removed = 0;
     for (const m of Array.isArray(memories) ? memories : []) {
-        const key = String(m?.fact || m?.text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const rawText = String(m?.fact || m?.text || '').trim();
+        const key = normalizeMemoryCompareKey(rawText) || rawText.toLowerCase().replace(/[^a-z0-9]/g, '');
         if (!key) { kept.push(m); continue; }
-        if (seen.has(key)) {
+        const existingIdx = byKey.get(key);
+        if (existingIdx !== undefined) {
+            const prev = kept[existingIdx];
+            const prevText = String(prev?.fact || prev?.text || '').trim();
+            const prevCanon = /^\([^)]+\)\s*»[\s\S]+«$/.test(prevText);
+            const curCanon = /^\([^)]+\)\s*»[\s\S]+«$/.test(rawText);
+            const bestText = (!prevCanon && curCanon) ? rawText : (rawText.length > prevText.length && prevCanon === curCanon ? rawText : prevText);
+            const mergedKw = [...new Set([...(Array.isArray(prev?.keywords) ? prev.keywords : []), ...(Array.isArray(m?.keywords) ? m.keywords : [])])];
+            kept[existingIdx] = {
+                ...prev,
+                text: bestText,
+                fact: bestText,
+                keywords: mergedKw,
+                pinned: Boolean(prev?.pinned || m?.pinned),
+                laylaId: prev?.laylaId || m?.laylaId || null,
+            };
             removed += 1;
             continue;
         }
-        seen.add(key);
+        byKey.set(key, kept.length);
         kept.push(m);
     }
     return { kept, removed };

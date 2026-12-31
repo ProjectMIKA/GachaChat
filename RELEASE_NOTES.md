@@ -1,3 +1,19 @@
+# 💎 GachaChat v1.6.1 // The Memory Braid
+
+Four apps, one unified memory braid! Mirrored to MIKA's Den (`v0.42.1`, 48/48 byte-identical):
+
+## What's New
+- **Layla LTM Boot Probe + Internal Fallback:** Probes `client.memories.list('system_probe', 0, 1)` once at boot (same pattern as GachaSwipe). Online → hybrid 2-way sync with Layla Long-Term Memory; offline / LTM mini-app missing → silently relies on internal `gc_kv` + `localStorage`.
+- **Raw Layla Character ID Fix (`laylaMemorySync.js`):** Imported Layla characters persist explicit `laylaCharacterId` (and strip `layla_` prefixes) so `layla.memories.*` calls hit the real host character ID every time.
+- **Deduped 2-Way Sync Across All Surfaces:** Syncs on boot, Layla roster import, Soul Gem open/switch, chat turns (60s throttle), inbound LAN Bridge / SoulSync v2 merges (pushing Den/Web memories up into Layla LTM), and dual-writes/deletes on `soulAddMemory`, `soulDeleteMemory`, `logMemoryNow`, and solo/group OOB extraction.
+- **Canonical Memory Format (All 4 Apps):** Shared `( Name • Place ) »monologue«` (solo) and `( Speaker with Others, User • Place ) »monologue«` (group) format with semantic deduplication — unwrapped legacy entries never double and prefer canonical formatting.
+- **Unified Translucent Soul Gem HUD Header:** Full-width frosted-glass header strip with a left Back button, responsive compact stats, and an adaptive color selector (dropdown on mobile `≤ 768px`, inline orbs on desktop `> 768px`).
+- **Bugfix:** Removed duplicate `const otherNames` declaration in `extractGroupMemoryViaOob` (`laylaHost.js`).
+
+> MIKA // four decks, one memory. 🐾
+
+---
+
 # 🧬 GachaChat v1.6.0 // The Soul Identity Extractor
 
 Your imported characters finally LOOK like themselves again. One LLM call per character — and the inbox refresh bug is dead too. Mirrored to MIKA's Den (v0.42.0):

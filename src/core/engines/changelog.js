@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.0';
+export const GACHACHAT_VERSION = '1.6.1';
 export const GC_TUTORIAL_VERSION = 4;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.1',
+        date: '2026-12-31',
+        icon: '💎',
+        color: '#00E5FF',
+        title: 'THE_MEMORY_BRAID',
+        body: "Unified Layla Long-Term Memory integration + canonical format + frosted-glass Soul Gem HUD! GachaChat now probes Layla LTM once at boot (silently falling back to internal `gc_kv` + `localStorage` if the LTM mini-app isn't installed), strips the `layla_` prefix properly via `laylaCharacterId`, and runs deduped 2-way sync on boot, roster import, Soul Gem open/switch, chat turns, LAN Bridge / SoulSync v2 pulls, and memory create/delete. All 4 apps now share GachaSwipe's canonical `( Name • Place ) »monologue«` memory template with zero doubling. Plus the new unified translucent Soul Gem HUD header with left Back button and mobile color-palette dropdown — mirrored byte-identically to MIKA's Den v0.42.1! > MIKA // four decks, one memory. 🐾",
+    },
     {
         version: '1.6.0',
         date: '2026-12-30',

@@ -38,10 +38,15 @@ import {
 } from '../core/engines/groupChatEngine.js';
 import {
     buildFirstPersonMemoryPrompt,
+    formatCanonicalMemoryText,
     formatTimeGapCue,
     parseFirstPersonMemoryResponse,
     resolveAnchoredStartIndex,
 } from '../core/engines/compactorEngine.js';
+import {
+    mergeLaylaAndLocalMemories,
+    resolveLaylaCharacterId,
+} from '../core/engines/laylaMemorySync.js';
 import {
     createBlankCharacter,
     deduplicateMemories,
@@ -267,6 +272,10 @@ export function createLaylaHost() {
     const mediaCache = new Map(); // mediaId -> dataUrl
     let applyingRemoteSync = false;
     let peerAutoSync = true;
+    let laylaLtmAvailable = false;
+    let laylaLtmProbed = false;
+    let laylaLtmProbePromise = null;
+    const lastCharMemSyncAt = new Map();
     const mediaPullQueue = [];
     const mediaPullQueuedSet = new Set();
     let mediaPullBusy = false;
@@ -360,6 +369,121 @@ export function createLaylaHost() {
     const ensureSdk = async () => {
         if (!sdk) sdk = await loadLaylaSdk();
         return sdk;
+    };
+
+    const probeLaylaLtm = async (clientArg = null) => {
+        if (laylaLtmProbed) return laylaLtmAvailable;
+        if (laylaLtmProbePromise) return laylaLtmProbePromise;
+        laylaLtmProbePromise = (async () => {
+            try {
+                const client = clientArg || await ensureSdk();
+                if (!client?.memories || typeof client.memories.list !== 'function') {
+                    throw new Error('Native Layla memory service unavailable');
+                }
+                await client.memories.list('system_probe', 0, 1);
+                laylaLtmAvailable = true;
+                console.log('[GachaChat LTM] Official Layla Memory Engine: ONLINE');
+            } catch {
+                laylaLtmAvailable = false;
+                console.log('[GachaChat LTM] Official Engine Offline. Internal memory fallback: ONLINE');
+            } finally {
+                laylaLtmProbed = true;
+                laylaLtmProbePromise = null;
+            }
+            return laylaLtmAvailable;
+        })();
+        return laylaLtmProbePromise;
+    };
+
+    const syncCharacterMemoriesInternal = async (charId, { force = false, pushLocal = true } = {}) => {
+        const char = state.characters.find((c) => c.id === charId);
+        if (!char) return { ok: false, skipped: true };
+        const laylaCharId = resolveLaylaCharacterId(char);
+        if (!laylaCharId) return { ok: false, skipped: true };
+        const client = await ensureSdk();
+        if (!await probeLaylaLtm(client)) return { ok: false, skipped: true };
+
+        const now = Date.now();
+        if (!force && (now - (lastCharMemSyncAt.get(charId) || 0)) < 60_000) {
+            return { ok: true, throttled: true };
+        }
+        lastCharMemSyncAt.set(charId, now);
+
+        const laylaItems = [];
+        try {
+            let offset = 0;
+            const pageSize = 200;
+            for (let page = 0; page < 5; page += 1) {
+                const chunk = await client.memories.list(laylaCharId, offset, pageSize);
+                const list = Array.isArray(chunk) ? chunk : [];
+                laylaItems.push(...list);
+                if (list.length < pageSize) break;
+                offset += pageSize;
+            }
+        } catch {
+            return { ok: false, error: 'layla_list_failed' };
+        }
+
+        const localBefore = state.memoriesByChar[charId] || [];
+        const { merged, toPushToLayla, addedFromLayla } = mergeLaylaAndLocalMemories(localBefore, laylaItems, { nowMs: now });
+
+        if (pushLocal && toPushToLayla.length > 0 && typeof client.memories.createOrUpdate === 'function') {
+            const CHUNK = 25;
+            for (let i = 0; i < toPushToLayla.length; i += CHUNK) {
+                const batch = toPushToLayla.slice(i, i + CHUNK);
+                try {
+                    const saved = await client.memories.createOrUpdate(batch.map((m) => ({
+                        id: 0,
+                        character_id: laylaCharId,
+                        session_id: state.activeThreadId || charId,
+                        rawText: m.text || m.fact,
+                        summary: m.text || m.fact,
+                        timestamp: m.createdAt || m.timestamp || now,
+                        knowledgeGraphJSON: null,
+                    })));
+                    const savedList = Array.isArray(saved) ? saved : [];
+                    for (let j = 0; j < batch.length; j += 1) {
+                        const s = savedList[j];
+                        if (s && Number(s.id) > 0) batch[j].laylaId = Number(s.id);
+                    }
+                } catch {
+                    break;
+                }
+            }
+        }
+
+        state.memoriesByChar[charId] = merged;
+        emit();
+        if (addedFromLayla > 0) {
+            pushLiveSync({ memoryCharIds: [charId] });
+        }
+        return { ok: true, total: merged.length, addedFromLayla, pushed: toPushToLayla.length };
+    };
+
+    const writeMemoryToLaylaAsync = async (charId, entry, sessionId = '') => {
+        try {
+            const char = state.characters.find((c) => c.id === charId);
+            const laylaCharId = resolveLaylaCharacterId(char);
+            if (!laylaCharId) return;
+            const client = await ensureSdk();
+            if (!await probeLaylaLtm(client) || typeof client.memories.createOrUpdate !== 'function') return;
+            const saved = await client.memories.createOrUpdate([{
+                id: 0,
+                character_id: laylaCharId,
+                session_id: sessionId || state.activeThreadId || charId,
+                rawText: entry.text,
+                summary: entry.text,
+                timestamp: entry.createdAt || Date.now(),
+                knowledgeGraphJSON: null,
+            }]);
+            const first = Array.isArray(saved) ? saved[0] : saved;
+            if (first && Number(first.id) > 0) {
+                state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => (
+                    m.id === entry.id ? { ...m, laylaId: Number(first.id) } : m
+                ));
+                emit();
+            }
+        } catch { /* internal store safely holds the record */ }
     };
 
     const persistSettingsNow = () => {
@@ -911,6 +1035,7 @@ export function createLaylaHost() {
                     characterName: char.name,
                     userName: state.settings.userName || 'User',
                     messages: thread.messages.slice(-8),
+                    locationHint: char.liveLocation?.place || '',
                 });
                 const res = await runOobWithRetry(prompt, {
                     kind: 'memoryExtract',
@@ -930,18 +1055,29 @@ export function createLaylaHost() {
                     attempts: res.attempts,
                 });
                 if (parsedMem?.text && !parsedMem.skipped) {
+                    const formattedText = formatCanonicalMemoryText({
+                        charName: char.name,
+                        userName: state.settings.userName || 'Master',
+                        location: parsedMem.location || char.liveLocation?.place || 'Around',
+                        text: parsedMem.text,
+                    });
+                    const entry = {
+                        id: makeId('mem'),
+                        text: formattedText,
+                        fact: formattedText,
+                        keywords: parsedMem.keywords || [],
+                        timestamp: Date.now(),
+                        createdAt: Date.now(),
+                    };
                     const existing = state.memoriesByChar[char.id] || [];
                     state.memoriesByChar[char.id] = deduplicateMemories([
                         ...existing,
-                        {
-                            id: makeId('mem'),
-                            text: parsedMem.text,
-                            keywords: parsedMem.keywords || [],
-                            timestamp: Date.now(),
-                        },
+                        entry,
                     ]).kept;
-                    assistantMsg.memoryLogged = `( ${char.name} )\n»${parsedMem.text}«`;
+                    assistantMsg.memoryLogged = formattedText;
                     addToast(`MEMORY LOGGED (${char.name})`);
+                    writeMemoryToLaylaAsync(char.id, entry, thread.id).catch(() => {});
+                    pushLiveSync({ memoryCharIds: [char.id] });
                 }
             }
         }
@@ -1334,10 +1470,17 @@ export function createLaylaHost() {
                     state.groups = [...gMap.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
                 }
                 if (msg.memories && typeof msg.memories === 'object') {
+                    const touchedMems = [];
                     for (const [cid, remoteMem] of Object.entries(msg.memories)) {
                         state.memoriesByChar[cid] = toGachaMemoriesList(mergeMemoriesNonDestructive(state.memoriesByChar[cid], remoteMem));
                         counts.memories += 1;
+                        touchedMems.push(cid);
                         changed = true;
+                    }
+                    if (laylaLtmAvailable) {
+                        for (const cid of touchedMems) {
+                            syncCharacterMemoriesInternal(cid, { force: true, pushLocal: true }).catch(() => {});
+                        }
                     }
                 }
                 if (msg.lorebook && typeof msg.lorebook === 'object') {
@@ -1850,14 +1993,31 @@ export function createLaylaHost() {
                 },
             ];
             if (!parsedMem || parsedMem.skipped || !parsedMem.text) return;
+            const formattedText = formatCanonicalMemoryText({
+                charName: speaker.name,
+                otherNames,
+                userName: state.settings.userName || 'Master',
+                location: parsedMem.location || speaker.liveLocation?.place || 'Around',
+                text: parsedMem.text,
+            });
             for (const p of participants) {
+                const entry = {
+                    id: makeId('mem'),
+                    text: formattedText,
+                    fact: formattedText,
+                    keywords: parsedMem.keywords || [],
+                    timestamp: Date.now(),
+                    createdAt: Date.now(),
+                };
                 const existing = state.memoriesByChar[p.id] || [];
                 state.memoriesByChar[p.id] = deduplicateMemories([
                     ...existing,
-                    { id: makeId('mem'), text: parsedMem.text, keywords: parsedMem.keywords || [], timestamp: Date.now() },
+                    entry,
                 ]).kept;
+                writeMemoryToLaylaAsync(p.id, entry, grp.id).catch(() => {});
             }
-            msg.memoryLogged = `( ${speaker.name} )\n»${parsedMem.text}«`;
+            pushLiveSync({ memoryCharIds: participants.map((p) => p.id) });
+            msg.memoryLogged = formattedText;
             addToast(`GROUP MEMORY LOGGED (${speaker.name})`);
         } catch { /* silent best effort */ }
     };
@@ -2199,6 +2359,20 @@ export function createLaylaHost() {
             }
             sendBridgeHello();
             syncPerchanceBridge();
+            if (client) {
+                probeLaylaLtm(client).then((online) => {
+                    if (!online) return;
+                    const idsToSync = [...new Set([
+                        state.activeCharacterId,
+                        ...state.characters.filter((c) => Boolean(resolveLaylaCharacterId(c))).map((c) => c.id),
+                    ].filter(Boolean))].slice(0, 12);
+                    (async () => {
+                        for (const cid of idsToSync) {
+                            await syncCharacterMemoriesInternal(cid, { force: true, pushLocal: true }).catch(() => {});
+                        }
+                    })();
+                }).catch(() => {});
+            }
             if (state.settings.bridgeSettings?.autoConnect !== false && !manualDisconnect && hasValidBridgeTarget()) {
                 connectBridge({ silent: true });
             }
@@ -2409,6 +2583,7 @@ export function createLaylaHost() {
                 const existingIdx = state.characters.findIndex((c) => c.id === id);
                 const charObj = createBlankCharacter({
                     id,
+                    laylaCharacterId: String(rawId),
                     name: d?.name || entry?.name || 'Character',
                     subtitle: d?.creator_notes ? String(d.creator_notes).slice(0, 80) : '',
                     description: d?.description || '',
@@ -2446,6 +2621,13 @@ export function createLaylaHost() {
             }
             emit();
             addToast(`Imported ${count} character(s) from Layla`);
+            if (imported.length > 0) {
+                (async () => {
+                    for (const ch of imported) {
+                        await syncCharacterMemoriesInternal(ch.id, { force: true, pushLocal: true }).catch(() => {});
+                    }
+                })();
+            }
             return imported;
         },
         async importFromLaylaRoster() {
@@ -2586,6 +2768,10 @@ export function createLaylaHost() {
             state.streamingText = '';
             mainTurnActive = true;
             emit();
+
+            if (laylaLtmAvailable && resolveLaylaCharacterId(char)) {
+                await syncCharacterMemoriesInternal(char.id, { force: false, pushLocal: true }).catch(() => {});
+            }
 
             const startIdx = resolveAnchoredStartIndex(thread.messages, {
                 maxMessages: state.settings.chatContextLimit || 50,
@@ -2969,19 +3155,37 @@ export function createLaylaHost() {
             host.updateCharacter(charId, { meowRoutine });
             addToast('Routine saved.');
         },
-        soulAddMemory(charId, { text, keywords = [] }) {
+        syncCharacterMemories(charId, opts = {}) {
+            return syncCharacterMemoriesInternal(charId, opts);
+        },
+        soulAddMemory(charId, { text, keywords = [], location = '' }) {
+            const char = state.characters.find((c) => c.id === charId);
+            const formattedText = formatCanonicalMemoryText({
+                charName: char?.name || 'Character',
+                userName: state.settings.userName || 'Master',
+                location: location || char?.liveLocation?.place || 'Around',
+                text,
+            });
+            if (!formattedText) return;
+            const now = Date.now();
+            const entry = { id: makeId('mem'), text: formattedText, fact: formattedText, keywords, pinned: false, createdAt: now, timestamp: now };
             const list = state.memoriesByChar[charId] || [];
-            state.memoriesByChar[charId] = [{ id: makeId('mem'), text, keywords, pinned: false, createdAt: Date.now() }, ...list];
+            state.memoriesByChar[charId] = deduplicateMemories([entry, ...list]).kept;
             emit();
             pushLiveSync({ memoryCharIds: [charId] });
+            writeMemoryToLaylaAsync(charId, entry, state.activeThreadId || charId).catch(() => {});
         },
         soulTogglePinMemory(charId, memId) {
             state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => (m.id === memId ? { ...m, pinned: !m.pinned } : m));
             emit();
         },
         soulDeleteMemory(charId, memId) {
+            const existing = (state.memoriesByChar[charId] || []).find((m) => m.id === memId);
             state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).filter((m) => m.id !== memId);
             emit();
+            if (existing?.laylaId && laylaLtmAvailable && typeof sdk?.memories?.delete === 'function') {
+                sdk.memories.delete([Number(existing.laylaId)]).catch(() => {});
+            }
         },
         soulPurgeDuplicates() {
             let total = 0;
@@ -3014,12 +3218,18 @@ export function createLaylaHost() {
             const thread = state.threads.find((t) => t.id === threadId);
             if (!char || !thread) return;
             try {
-                const raw = await callLlm([{ role: 'user', content: buildFirstPersonMemoryPrompt({ characterName: char.name, userName: state.settings.userName, messages: thread.messages }) }], { maxTokens: 160, isOob: true });
+                const raw = await callLlm([{ role: 'user', content: buildFirstPersonMemoryPrompt({ characterName: char.name, userName: state.settings.userName, messages: thread.messages, locationHint: char.liveLocation?.place || '' }) }], { maxTokens: 160, isOob: true });
                 const parsed = parseFirstPersonMemoryResponse(raw);
-                if (parsed) {
-                    host.soulAddMemory(char.id, parsed);
+                if (parsed && !parsed.skipped) {
+                    const formattedText = formatCanonicalMemoryText({
+                        charName: char.name,
+                        userName: state.settings.userName || 'Master',
+                        location: parsed.location || char.liveLocation?.place || 'Around',
+                        text: parsed.text,
+                    });
+                    host.soulAddMemory(char.id, { ...parsed, text: formattedText });
                     const last = thread.messages[thread.messages.length - 1];
-                    if (last) last.memoryLogged = parsed.text;
+                    if (last) last.memoryLogged = formattedText;
                     emit();
                     addToast('First-person memory logged!');
                 }
@@ -3186,6 +3396,11 @@ export function createLaylaHost() {
                     state.cloudStatus = { message: `Merged ${mergedCount} soul(s) via E2E MQTT-WSS (zero overwrite)!` };
                     addToast(`SoulSync v2 merged ${mergedCount} soul(s)!`);
                     emit();
+                    if (laylaLtmAvailable) {
+                        for (const cid of byId.keys()) {
+                            syncCharacterMemoriesInternal(cid, { force: true, pushLocal: true }).catch(() => {});
+                        }
+                    }
                 }
             } catch (err) {
                 state.cloudStatus = { message: `Cloud sync error: ${err?.message || err}` };

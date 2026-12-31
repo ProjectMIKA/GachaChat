@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildSoulGraph, SOUL_GEM_PALETTES } from '../engines/soulEngine.js';
 import {
+    BackIcon,
     CloseIcon,
     PlusIcon,
     RefreshIcon,
@@ -215,8 +216,10 @@ export default function SoulGemView({
     const [openedId, setOpenedId] = useState('');
     const [switcherOpen, setSwitcherOpen] = useState(false);
     const [switcherQuery, setSwitcherQuery] = useState('');
+    const [paletteOpen, setPaletteOpen] = useState(false);
     const switcherRef = useRef(null);
     const switcherInputRef = useRef(null);
+    const paletteRef = useRef(null);
     const stageRef = useRef(null);
     const [stageSize, setStageSize] = useState(() => ({
         w: typeof window !== 'undefined' ? (window.innerWidth || 1000) : 1000,
@@ -320,14 +323,33 @@ export default function SoulGemView({
     useEffect(() => {
         const onKey = (e) => {
             if (e.key === 'Escape') {
-                if (switcherOpen) setSwitcherOpen(false);
+                if (paletteOpen) setPaletteOpen(false);
+                else if (switcherOpen) setSwitcherOpen(false);
                 else if (openedId) setOpenedId('');
                 else onClose?.();
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [openedId, onClose, switcherOpen]);
+    }, [openedId, onClose, switcherOpen, paletteOpen]);
+
+    // Sync official Layla LTM memories into local Soul Gem state when opening or switching character
+    useEffect(() => {
+        if (!character?.id) return;
+        host?.syncCharacterMemories?.(character.id, { force: true, pushLocal: true })?.catch?.(() => {});
+    }, [character?.id, host]);
+
+    // Palette dropdown: outside-click close.
+    useEffect(() => {
+        if (!paletteOpen) return undefined;
+        const onDocPointerDown = (e) => {
+            if (paletteRef.current && !paletteRef.current.contains(e.target)) {
+                setPaletteOpen(false);
+            }
+        };
+        document.addEventListener('pointerdown', onDocPointerDown, true);
+        return () => document.removeEventListener('pointerdown', onDocPointerDown, true);
+    }, [paletteOpen]);
 
     // Character-switcher dropdown: outside-click close + autofocus the filter input.
     useEffect(() => {
@@ -566,9 +588,21 @@ export default function SoulGemView({
                 </div>
             )}
 
-            {/* Top floating sanctuary bar */}
-            <div className="sg-topbar">
-                <div ref={switcherRef} className="sg-switcher">
+            {/* Unified translucent HUD header bar */}
+            <header className="sg-topbar">
+                <div className="sg-hud-left">
+                    {onClose && (
+                        <button
+                            type="button"
+                            className="sg-back-btn"
+                            onClick={onClose}
+                            title="Back"
+                            aria-label="Back"
+                        >
+                            <BackIcon size={15} />
+                        </button>
+                    )}
+                    <div ref={switcherRef} className="sg-switcher">
                     {(() => {
                         const chars = Array.isArray(characters) ? characters : [];
                         const activeChar = chars.find((c) => c.id === character?.id) || chars[0] || character || null;
@@ -578,7 +612,7 @@ export default function SoulGemView({
                             : chars;
                         return (
                             <>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0 }}>
                                     <button
                                         type="button"
                                         className={`sg-pill ${chars.length > 1 ? 'active' : ''}`}
@@ -586,18 +620,19 @@ export default function SoulGemView({
                                         aria-expanded={chars.length > 1 ? switcherOpen : undefined}
                                         onClick={() => {
                                             if (chars.length <= 1) return;
+                                            setPaletteOpen(false);
                                             setSwitcherOpen((open) => {
                                                 if (!open) setSwitcherQuery('');
                                                 return !open;
                                             });
                                         }}
                                     >
-                                        <span style={{ width: 7, height: 7, borderRadius: '50%', background: activeChar?.soulColor || graph.soulColor || 'var(--gc-primary)', boxShadow: `0 0 8px ${activeChar?.soulColor || graph.soulColor || 'var(--gc-primary)'}` }} />
+                                        <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: activeChar?.soulColor || graph.soulColor || 'var(--gc-primary)', boxShadow: `0 0 8px ${activeChar?.soulColor || graph.soulColor || 'var(--gc-primary)'}` }} />
                                         <span className="sg-pill-name">{activeChar?.name || graph.name}</span>
                                         {chars.length > 1 && <span aria-hidden="true">{switcherOpen ? '▴' : '▾'}</span>}
                                     </button>
-                                    <button type="button" className="sg-pill" onClick={() => fileInputRef.current?.click()}>
-                                        <UploadIcon size={11} /> IMPORT CARD
+                                    <button type="button" className="sg-pill sg-import-pill" title="Import Card" onClick={() => fileInputRef.current?.click()}>
+                                        <UploadIcon size={11} /> <span className="sg-import-label">IMPORT CARD</span>
                                     </button>
                                 </div>
                                 <input ref={fileInputRef} type="file" accept=".png,.json" style={{ display: 'none' }} onChange={handleImportCardFile} />
@@ -649,39 +684,79 @@ export default function SoulGemView({
                             </>
                         );
                     })()}
+                    </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)' }}>
+                <div className="sg-hud-right">
+                    <span className="gc-mono sg-stats-full">
                         {graph.counts.memories} MEM · {graph.counts.journal} JRNL · {graph.counts.lore} LORE · {(graph.nodes || []).length} SHARDS
                     </span>
-                    <div style={{ display: 'flex', gap: 5 }}>
+                    <span className="gc-mono sg-stats-compact">
+                        {graph.counts.memories}M · {graph.counts.journal}J · {graph.counts.lore}L
+                    </span>
+                    <div className="sg-palette-inline">
                         {SOUL_GEM_PALETTES.map((pal) => (
                             <button
                                 key={pal.id}
                                 type="button"
                                 title={pal.label}
+                                aria-label={pal.label}
                                 onClick={() => character && host.updateCharacter?.(character.id, { soulColor: pal.color, soulAccent: pal.accent })}
+                                className={`sg-swatch ${character?.soulColor === pal.color ? 'active' : ''}`}
                                 style={{
-                                    width: 13,
-                                    height: 13,
-                                    borderRadius: '50%',
-                                    border: character?.soulColor === pal.color ? '2px solid #fff' : '1px solid rgba(255,255,255,0.25)',
                                     background: pal.color,
                                     boxShadow: `0 0 8px ${pal.color}`,
-                                    cursor: 'pointer',
-                                    padding: 0,
                                 }}
                             />
                         ))}
                     </div>
-                    {onClose && (
-                        <button type="button" className="gc-circle-btn close" onClick={onClose} title="Close Soul Gem">
-                            <CloseIcon size={13} />
+                    <div ref={paletteRef} className="sg-palette-dropdown">
+                        <button
+                            type="button"
+                            className="sg-palette-trigger"
+                            title="Soul Gem Color"
+                            aria-label="Soul Gem Color"
+                            aria-expanded={paletteOpen}
+                            onClick={() => {
+                                setSwitcherOpen(false);
+                                setPaletteOpen((open) => !open);
+                            }}
+                        >
+                            <span
+                                className="sg-swatch-dot"
+                                style={{
+                                    background: graph.soulColor || 'var(--gc-primary)',
+                                    boxShadow: `0 0 8px ${graph.soulColor || 'var(--gc-primary)'}`,
+                                }}
+                            />
+                            <span aria-hidden="true" style={{ fontSize: 9 }}>{paletteOpen ? '▴' : '▾'}</span>
                         </button>
-                    )}
+                        {paletteOpen && (
+                            <div className="sg-palette-menu" role="menu" aria-label="Soul Gem palettes">
+                                {SOUL_GEM_PALETTES.map((pal) => (
+                                    <button
+                                        key={pal.id}
+                                        type="button"
+                                        role="menuitemradio"
+                                        aria-checked={character?.soulColor === pal.color}
+                                        className={`sg-palette-row ${character?.soulColor === pal.color ? 'active' : ''}`}
+                                        onClick={() => {
+                                            if (character) host.updateCharacter?.(character.id, { soulColor: pal.color, soulAccent: pal.accent });
+                                            setPaletteOpen(false);
+                                        }}
+                                    >
+                                        <span
+                                            className="sg-swatch-dot"
+                                            style={{ background: pal.color, boxShadow: `0 0 8px ${pal.color}` }}
+                                        />
+                                        <span>{pal.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                 </div>
-            </div>
+            </header>
 
             {/* Interactive Pan/Pinch-Zoom Constellation SVG */}
             <div

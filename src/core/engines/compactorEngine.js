@@ -95,11 +95,56 @@ export function trimToCleanBoundary(raw, maxLen = MAX_MEMORY_FACT_CHARS) {
     return `${cut.replace(/[,;:\s]+$/, '').trimEnd()}…`;
 }
 
-export function buildFirstPersonMemoryPrompt({ characterName = 'Character', userName = 'Master', messages = [], otherNames = [] } = {}) {
+export function isCanonicalMemoryFormat(text) {
+    return /^\([^)]+\)\s*»[\s\S]+«$/.test(String(text || '').trim());
+}
+
+/**
+ * Canonical GachaSwipe memory format shared across all 4 apps:
+ *  - Solo:  `( Name • Physical Place ) »monologue«`
+ *  - Group: `( Speaker with Other1, Other2, User • Physical Place ) »monologue«`
+ */
+export function formatCanonicalMemoryText({
+    charName = 'Character',
+    otherNames = [],
+    userName = 'Master',
+    location = '',
+    text = '',
+} = {}) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return '';
+    if (isCanonicalMemoryFormat(raw)) return raw;
+
+    const cleanBody = raw
+        .replace(/^["'“”»]+|["'“”«]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleanBody) return '';
+
+    const cleanChar = String(charName || 'Character').trim() || 'Character';
+    const rawLoc = String(location || '').replace(/\s+/g, ' ').trim();
+    const locValid = rawLoc && rawLoc.toUpperCase() !== 'NONE' && rawLoc.split(/\s+/).length <= 5;
+    const cleanLoc = locValid
+        ? rawLoc.replace(/[.,;:!?]+$/, '').slice(0, 48).trim() || 'Around'
+        : 'Around';
+
+    const others = (Array.isArray(otherNames) ? otherNames : [])
+        .map((n) => String(n || '').trim())
+        .filter((n) => n && n.toLowerCase() !== cleanChar.toLowerCase());
+    const cleanUser = String(userName || 'Master').trim() || 'Master';
+
+    const header = others.length > 0
+        ? `${cleanChar} with ${others.join(', ')}, ${cleanUser} • ${cleanLoc}`
+        : `${cleanChar} • ${cleanLoc}`;
+    return `( ${header} ) »${cleanBody}«`;
+}
+
+export function buildFirstPersonMemoryPrompt({ characterName = 'Character', userName = 'Master', messages = [], otherNames = [], locationHint = '' } = {}) {
     const others = (Array.isArray(otherNames) ? otherNames : []).map((n) => String(n || '').trim()).filter(Boolean);
     const groupLine = others.length > 0
         ? `This is a GROUP chat with ${others.join(', ')} and ${userName}. Mention the others naturally where they matter.`
         : '';
+    const locLine = locationHint ? `The scene is likely near: "${String(locationHint).slice(0, 64)}".` : '';
     const transcript = (Array.isArray(messages) ? messages : [])
         .slice(-10)
         .map((m) => `${m.role === 'user' ? userName : (m.speakerName || characterName)}: ${String(m.content || '').slice(0, 320)}`)
@@ -107,8 +152,9 @@ export function buildFirstPersonMemoryPrompt({ characterName = 'Character', user
     return [
         `Write ONE durable first-person diary/memory note AS ${characterName} (using "I", "me", "my") about something meaningful worth remembering from this exchange.`,
         groupLine,
+        locLine,
         'If the exchange is purely mundane filler, small talk, or greetings with NOTHING meaningful worth remembering long-term, reply with ONLY: {"skip": true}',
-        'Otherwise return ONLY JSON: {"text": "first-person memory (1-3 complete sentences)", "keywords": ["specific_kw1", "specific_kw2", "specific_kw3"]}',
+        'Otherwise return ONLY JSON: {"text": "first-person memory (1-3 complete sentences)", "location": "1-3 word concrete PHYSICAL place or NONE", "keywords": ["specific_kw1", "specific_kw2", "specific_kw3"]}',
         '',
         transcript,
     ].filter(Boolean).join('\n');
@@ -124,10 +170,14 @@ export function parseFirstPersonMemoryResponse(raw = '') {
         if (rawText.toUpperCase() === 'NONE') return { skipped: true };
         const text = trimToCleanBoundary(rawText, MAX_MEMORY_FACT_CHARS);
         if (!text) return null;
+        const rawLoc = String(parsed?.location ?? '').replace(/\s+/g, ' ').trim();
+        const location = (rawLoc && rawLoc.toUpperCase() !== 'NONE' && rawLoc.split(/\s+/).length <= 5)
+            ? rawLoc.replace(/[.,;:!?]+$/, '').slice(0, 48).trim()
+            : '';
         const keywords = Array.isArray(parsed.keywords)
             ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
             : [];
-        return { text, keywords };
+        return { text, location, keywords };
     } catch {
         return null;
     }
