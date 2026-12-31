@@ -1290,16 +1290,16 @@ export default function SettingsTerminal({
                                     <ToggleRow label="Auto-Process Identity on Import" desc="After every import, offer the one-call identity extraction (core appearance, Soul Gem, M.E.O.W., wardrobe)." checked={settings.identityProcessAutoOffer !== false} onChange={(v) => setPatch({ identityProcessAutoOffer: v })} />
                                     <ToggleRow label="First-Person Auto-Memories" checked={settings.autoMemoryEnabled !== false} onChange={(v) => setPatch({ autoMemoryEnabled: v })} />
                                     <label className="gc-mono" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 9.5, color: 'var(--gc-text-dim)', padding: '6px 0' }}>
-                                        <span>MEMORY RECALL MAX ENTRIES ({Math.min(6, Math.max(0, Number(settings.memoryRecallBudget ?? 3)))})</span>
+                                        <span>MEMORY RECALL MAX ENTRIES ({Math.min(3, Math.max(0, Number(settings.memoryRecallBudget ?? 1)))})</span>
                                         <input
                                             type="range"
                                             min="0"
-                                            max="6"
+                                            max="3"
                                             step="1"
-                                            value={Math.min(6, Math.max(0, Number(settings.memoryRecallBudget ?? 3)))}
-                                            onChange={(e) => setPatch({ memoryRecallBudget: Number(e.target.value) })}
+                                            value={Math.min(3, Math.max(0, Number(settings.memoryRecallBudget ?? 1)))}
+                                            onChange={(e) => setPatch({ memoryRecallBudget: Number(e.target.value), recallModelVersion: 2 })}
                                         />
-                                        <span style={{ fontSize: 8.8 }}>Only pulls memories/journals that match the current conversation context (0 = off).</span>
+                                        <span style={{ fontSize: 8.8 }}>Weighted top-match recall with 10-min cooldown &amp; similarity filter (1 = best single memory; 0 = off).</span>
                                     </label>
                                     <ToggleRow label="Lorebook Keyword Injection" checked={settings.lorebookEnabled !== false} onChange={(v) => setPatch({ lorebookEnabled: v })} />
                                     <ToggleRow label="Passive MOOD Badge" desc="Display-only mood indicator replacing SYNC. Never alters prompts." checked={settings.moodBadgeEnabled !== false} onChange={(v) => setPatch({ moodBadgeEnabled: v })} />

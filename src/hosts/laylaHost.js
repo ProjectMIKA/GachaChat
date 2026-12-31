@@ -48,7 +48,9 @@ import {
     resolveLaylaCharacterId,
 } from '../core/engines/laylaMemorySync.js';
 import {
+    DEFAULT_MEMORY_COOLDOWN_MS,
     createBlankCharacter,
+    createMemoryCooldownTracker,
     deduplicateMemories,
     matchLorebook,
     parseSillyTavernCardBytes,
@@ -276,6 +278,7 @@ export function createLaylaHost() {
     let laylaLtmProbed = false;
     let laylaLtmProbePromise = null;
     const lastCharMemSyncAt = new Map();
+    const memoryCooldown = createMemoryCooldownTracker(DEFAULT_MEMORY_COOLDOWN_MS);
     const mediaPullQueue = [];
     const mediaPullQueuedSet = new Set();
     let mediaPullBusy = false;
@@ -2180,19 +2183,24 @@ export function createLaylaHost() {
             .filter(Boolean);
         const lastUserText = userText || ([...grp.messages].reverse().find((m) => m.role === 'user')?.content || '');
         const lastBotText = [...grp.messages].reverse().find((m) => m.role === 'assistant')?.content || '';
-        const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 3)));
+        const recallBudget = Math.max(0, Math.min(3, Number(state.settings.memoryRecallBudget ?? 1)));
+        const groupCooldownKey = `grp:${groupId}`;
         const memRecall = state.settings.autoMemoryEnabled && recallBudget > 0
             ? recallGroupMemories({
                 participants,
                 recentTexts: [lastUserText, lastBotText].filter(Boolean).map((s) => String(s).slice(0, 400)),
                 memoriesByChar: state.memoriesByChar,
                 excludeTexts,
+                cooldownKeys: memoryCooldown.getActiveKeys(groupCooldownKey),
                 contextMemories: activeGrpMemories,
                 activeContextText: activeGrpContextText,
                 activeWindowStartTs: activeGrpWindowStartTs,
-                maxTotal: Math.min(3, recallBudget),
+                maxTotal: recallBudget,
             })
             : { formatted: '', recalledList: [] };
+        for (const rText of memRecall.recalledList || []) {
+            memoryCooldown.recordInjection(groupCooldownKey, String(rText).replace(/^\[[^\]]+\]\s*/, '').trim());
+        }
         const pendingAsHistory = isUserInteraction
             ? []
             : (groupQueues.get(groupId) || []).map((q) => ({ role: 'assistant', speakerName: q.speakerName, content: q.content }));
@@ -2795,22 +2803,38 @@ export function createLaylaHost() {
             const focusedQuery = [prevMsg?.content ? String(prevMsg.content).slice(0, 400) : '', String(text || '').slice(0, 400)]
                 .filter(Boolean)
                 .join(' ');
-            const recallBudget = Math.max(0, Math.min(6, Number(state.settings.memoryRecallBudget ?? 6)));
+            const recallBudget = Math.max(0, Math.min(3, Number(state.settings.memoryRecallBudget ?? 1)));
             const soulSlotted = state.settings.slottedCartridges?.soul_os !== false;
-            const memories = (soulSlotted && state.settings.autoMemoryEnabled && recallBudget > 0)
+            const cooldownKeys = memoryCooldown.getActiveKeys(char.id);
+            const memHitsScored = (soulSlotted && state.settings.autoMemoryEnabled && recallBudget > 0)
                 ? recallMemories(state.memoriesByChar[char.id] || [], focusedQuery, recallBudget, {
                     excludeTexts,
+                    cooldownKeys,
                     contextMemories: activeContextMemories,
                     activeContextText,
                     activeWindowStartTs,
+                    includeScores: true,
                 })
                 : [];
             const journalEntries = Array.isArray(state.journalByChar[char.id]) ? state.journalByChar[char.id] : [];
-            const journalRecall = (soulSlotted && journalEntries.length > 0 && recallBudget > 0)
-                ? recallMemories(journalEntries.map((j) => ({ ...j, text: j.text || j.content || '' })), focusedQuery, Math.min(2, recallBudget), {
+            const journalHitsScored = (soulSlotted && journalEntries.length > 0 && recallBudget > 0)
+                ? recallMemories(journalEntries.map((j) => ({ ...j, text: j.text || j.content || '' })), focusedQuery, recallBudget, {
+                    excludeTexts,
+                    cooldownKeys,
+                    contextMemories: activeContextMemories,
                     activeContextText,
+                    includeScores: true,
                 })
                 : [];
+            // Combined top-K budget across episodic memories + journal entries (default 1 = single best hit!).
+            const combinedRecalls = [
+                ...memHitsScored.map((h) => ({ kind: 'memory', ...h })),
+                ...journalHitsScored.map((h) => ({ kind: 'journal', ...h })),
+            ].sort((a, b) => b.score - a.score).slice(0, recallBudget);
+            const memories = combinedRecalls.filter((r) => r.kind === 'memory').map((r) => r.item);
+            const journalRecall = combinedRecalls.filter((r) => r.kind === 'journal').map((r) => r.item);
+            for (const m of memories) memoryCooldown.recordInjection(char.id, m.text || m.fact || '');
+            for (const j of journalRecall) memoryCooldown.recordInjection(char.id, j.text || j.content || '');
             const loreScanDepth = Math.max(2, Math.min(20, Number(state.settings.lorebookScanDepth ?? 6)));
             const loreHits = (soulSlotted && state.settings.lorebookEnabled)
                 ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-loreScanDepth).map((m) => m.content).join('\n'))
@@ -2951,7 +2975,10 @@ export function createLaylaHost() {
                 content: finalScrubbed.clean || moodInfo.cleanText,
                 reasoning,
                 mood: moodInfo.mood,
-                injectedMemories: memories.map((m) => m.text),
+                injectedMemories: [
+                    ...memories.map((m) => m.text),
+                    ...journalRecall.map((j) => j.text),
+                ],
                 timestamp: Date.now(),
                 photoStatus: decision.send ? (consentMode === 'ask' ? 'pending' : 'generating') : undefined,
                 photoHint: decision.send ? env.hint : undefined,

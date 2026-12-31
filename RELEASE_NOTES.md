@@ -1,3 +1,17 @@
+# 🎯 GachaChat v1.6.2 // The Single Spark
+
+No more loading 7 similar memories into one turn! Mirrored to MIKA's Den (`v0.42.2`, 48/48 byte-identical):
+
+## What's New
+- **Weighted Top-1 Recall (Default `1`, Slider `0–3`):** Combined episodic + journal recall now competes in a single pool and injects only the **single best** matching memory by default — with automatic one-time migration for old saved `memoryRecallBudget: 6` values (`0` preserved if disabled).
+- **Similarity Diversity Filter:** Greedy Jaccard similarity guard (`0.45`) prevents near-duplicate memories from stacking in the same turn even when budget is raised to `2` or `3`.
+- **10-Minute Cooldown Tracker (`createMemoryCooldownTracker`):** Matches GachaSwipe's `MemoryRouter` 10-minute unconditional cooldown per character/group using `normalizeMemoryCompareKey` — no more repeating the same memory on consecutive turns.
+- **Ranked Group Recall:** `recallGroupMemories` now sorts candidates across all participants by real weighted relevance score (instead of participant order) and applies the similarity guard.
+
+> MIKA // quality over memory avalanche. 🐾
+
+---
+
 # 💎 GachaChat v1.6.1 // The Memory Braid
 
 Four apps, one unified memory braid! Mirrored to MIKA's Den (`v0.42.1`, 48/48 byte-identical):

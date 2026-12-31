@@ -3,7 +3,7 @@
 // while powering GachaSwipe-style pooled `<reply>` batches, living cadence & strict recall.
 
 import { extractPhotoEnvelope, scrubAssistantReply } from './imageDirector.js';
-import { recallMemories } from './soulEngine.js';
+import { normalizeMemoryCompareKey, recallMemories } from './soulEngine.js';
 
 export const GROUP_STYLE_MODES = Object.freeze(['dynamic_sms', 'long_sms', 'dynamic_rp', 'long_rp']);
 export const GROUP_FLOW_MODES = Object.freeze(['hyper', 'chill', 'relaxed', 'dynamic']);
@@ -635,15 +635,29 @@ export function calculateGroupTurnCadence(replies = [], participants = [], {
     });
 }
 
+function groupTokenSet(text) {
+    return new Set(String(text || '').toLowerCase().match(/[a-z0-9_-]{4,}/g) || []);
+}
+
+function groupJaccard(a, b) {
+    if (!a.size || !b.size) return 0;
+    let inter = 0;
+    for (const tok of a) if (b.has(tok)) inter += 1;
+    const union = a.size + b.size - inter;
+    return union > 0 ? inter / union : 0;
+}
+
 export function recallGroupMemories({
     participants = [],
     recentTexts = [],
     memoriesByChar = {},
     excludeTexts = [],
+    cooldownKeys = null,
     contextMemories = [],
     activeContextText = '',
     activeWindowStartTs = 0,
-    maxTotal = 3,
+    similarityThreshold = 0.45,
+    maxTotal = 1,
 } = {}) {
     const cap = Math.max(0, Math.floor(Number(maxTotal) || 0));
     if (cap === 0 || !Array.isArray(participants) || participants.length === 0) {
@@ -655,21 +669,39 @@ export function recallGroupMemories({
     for (const p of participants) {
         if (!p?.id) continue;
         const list = Array.isArray(memoriesByChar?.[p.id]) ? memoriesByChar[p.id] : [];
-        const hits = recallMemories(list, query, Math.min(2, cap), {
+        const hits = recallMemories(list, query, cap, {
             excludeTexts,
+            cooldownKeys,
             contextMemories,
             activeContextText,
             activeWindowStartTs,
+            similarityThreshold,
+            includeScores: true,
         });
-        for (const m of hits) {
+        for (const { item: m, score } of hits) {
             const text = String(m?.text || m?.fact || '').trim();
-            const key = text.toLowerCase().replace(/\s+/g, ' ');
+            const key = normalizeMemoryCompareKey(text) || text.toLowerCase().replace(/\s+/g, ' ');
             if (!text || seen.has(key)) continue;
             seen.add(key);
-            candidates.push({ charName: p.name || p.id, text, pinned: Boolean(m.pinned) });
+            candidates.push({
+                charName: p.name || p.id,
+                text,
+                tokens: groupTokenSet(normalizeMemoryCompareKey(text) || text),
+                score: Number(score) || 0,
+                pinned: Boolean(m.pinned),
+            });
         }
     }
-    const picked = candidates.slice(0, cap);
+    candidates.sort((a, b) => b.score - a.score);
+    const picked = [];
+    for (const cand of candidates) {
+        if (picked.length >= cap) break;
+        const tooSimilar = picked.some((p) => (
+            cand.tokens.size >= 2 && p.tokens.size >= 2 && groupJaccard(cand.tokens, p.tokens) >= similarityThreshold
+        ));
+        if (tooSimilar) continue;
+        picked.push(cand);
+    }
     if (picked.length === 0) return { formatted: '', recalledList: [] };
     return {
         formatted: `[GROUP_RECALLED_MEMORIES]\n${picked.map((x) => `- [${x.charName}] ${x.text}`).join('\n')}`,

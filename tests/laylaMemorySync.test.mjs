@@ -8,7 +8,14 @@ import {
     formatCanonicalMemoryText,
     parseFirstPersonMemoryResponse,
 } from '../src/core/engines/compactorEngine.js';
-import { deduplicateMemories } from '../src/core/engines/soulEngine.js';
+import {
+    DEFAULT_MEMORY_COOLDOWN_MS,
+    createMemoryCooldownTracker,
+    deduplicateMemories,
+    recallMemories,
+} from '../src/core/engines/soulEngine.js';
+import { recallGroupMemories } from '../src/core/engines/groupChatEngine.js';
+import { createDefaultSettings } from '../src/core/engines/cartridges.js';
 
 test('resolveLaylaCharacterId supports explicit laylaCharacterId and layla_ prefix stripping', () => {
     assert.equal(resolveLaylaCharacterId({ id: 'layla_abc-123' }), 'abc-123');
@@ -95,4 +102,54 @@ test('deduplicateMemories merges unwrapped and canonical memories and preserves 
     assert.equal(kept[0].pinned, true);
     assert.equal(kept[0].laylaId, 88);
     assert.deepEqual(kept[0].keywords.sort(), ['coffee', 'park']);
+});
+
+test('weighted top-1 recall, similarity guard, 10-min cooldown, and default budget migration', () => {
+    // 1. Default memoryRecallBudget is 1; legacy saved 6 migrates to 1; explicit 0 preserved
+    assert.equal(createDefaultSettings().memoryRecallBudget, 1);
+    assert.equal(createDefaultSettings({ memoryRecallBudget: 6 }).memoryRecallBudget, 1);
+    assert.equal(createDefaultSettings({ memoryRecallBudget: 0 }).memoryRecallBudget, 0);
+    assert.equal(createDefaultSettings({ memoryRecallBudget: 3, recallModelVersion: 2 }).memoryRecallBudget, 3);
+
+    // 2. Seven very similar ramen memories -> default budget picks ONLY 1 (highest weighted)
+    const sevenSimilar = Array.from({ length: 7 }, (_, i) => ({
+        id: `ramen_${i}`,
+        text: `( Mika • Ramen Shop ) »We ate spicy tonkotsu ramen bowl #${i} together at midnight.«`,
+        keywords: i === 4 ? ['ramen', 'tonkotsu', 'midnight', 'bowl'] : ['ramen', 'tonkotsu'],
+        timestamp: 1000 + i * 100,
+    }));
+    const top1 = recallMemories(sevenSimilar, 'craving midnight spicy tonkotsu ramen bowl');
+    assert.equal(top1.length, 1);
+    assert.equal(top1[0].id, 'ramen_4');
+
+    // 3. Even with budget=3, Jaccard similarity guard blocks near-duplicates from stacking
+    const dedupedStack = recallMemories(sevenSimilar, 'craving midnight spicy tonkotsu ramen bowl', 3);
+    assert.equal(dedupedStack.length, 1);
+
+    // 4. Unconditional 10-minute cooldown blocks re-injection even on strong multi-keyword hit, then expires
+    const tracker = createMemoryCooldownTracker(DEFAULT_MEMORY_COOLDOWN_MS);
+    const t0 = 1_700_000_000_000;
+    tracker.recordInjection('mika', top1[0].text, t0);
+    const cooled = recallMemories(sevenSimilar, 'craving midnight spicy tonkotsu ramen bowl', 1, {
+        cooldownKeys: tracker.getActiveKeys('mika', t0 + 5 * 60 * 1000),
+        nowMs: t0 + 5 * 60 * 1000,
+    });
+    assert.equal(cooled.length, 0);
+    const expired = recallMemories(sevenSimilar, 'craving midnight spicy tonkotsu ramen bowl', 1, {
+        cooldownKeys: tracker.getActiveKeys('mika', t0 + DEFAULT_MEMORY_COOLDOWN_MS + 1),
+        nowMs: t0 + DEFAULT_MEMORY_COOLDOWN_MS + 1,
+    });
+    assert.equal(expired.length, 1);
+
+    // 5. Group recall defaults to top-1 ranked by weighted score across participants
+    const grp = recallGroupMemories({
+        participants: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }],
+        recentTexts: ['midnight tonkotsu ramen bowl'],
+        memoriesByChar: {
+            a: [{ id: 'a1', text: '( A • Shop ) »Talked about ramen once.«', keywords: ['ramen'], timestamp: 1000 }],
+            b: [{ id: 'b1', text: '( B • Shop ) »Shared midnight tonkotsu ramen bowl.«', keywords: ['ramen', 'tonkotsu', 'midnight', 'bowl'], timestamp: 1000 }],
+        },
+    });
+    assert.equal(grp.recalledList.length, 1);
+    assert.match(grp.recalledList[0], /^\[B\]/);
 });

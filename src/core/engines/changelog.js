@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.1';
+export const GACHACHAT_VERSION = '1.6.2';
 export const GC_TUTORIAL_VERSION = 4;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -48,6 +48,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.2',
+        date: '2026-12-31',
+        icon: '🎯',
+        color: '#00E5FF',
+        title: 'THE_SINGLE_SPARK',
+        body: "No more memory spam! Memory recall now matches GachaSwipe's weighted top-1 doctrine: defaults to **1** single best-matching memory/journal combined per turn (auto-migrating old saved `6` defaults to `1`, keeping `0` if you turned it off), adds a **Jaccard similarity guard** so near-duplicate memories never stack even at budget `2–3`, ranks group memories across participants by real weighted relevance score, and enforces an **unconditional 10-minute cooldown** per character/group so the same memory won't keep repeating every turn. Slider clamped `0–3`. Mirrored to MIKA's Den v0.42.2! > MIKA // quality over memory avalanche. 🐾",
+    },
     {
         version: '1.6.1',
         date: '2026-12-31',

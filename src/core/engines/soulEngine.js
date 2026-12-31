@@ -352,12 +352,73 @@ export function normalizeMemoryCompareKey(text) {
         .trim();
 }
 
-export function recallMemories(memories = [], queryText = '', budget = 6, {
+export const DEFAULT_MEMORY_COOLDOWN_MS = 10 * 60 * 1000;
+export const DEFAULT_MEMORY_SIMILARITY_THRESHOLD = 0.45;
+
+export function createMemoryCooldownTracker(defaultCooldownMs = DEFAULT_MEMORY_COOLDOWN_MS) {
+    const store = new Map(); // targetKey -> Map<normKey, timestamp>
+
+    const pruneBucket = (bucket, nowMs, cooldownMs) => {
+        for (const [key, ts] of bucket.entries()) {
+            if ((nowMs - ts) >= cooldownMs) bucket.delete(key);
+        }
+    };
+
+    return {
+        isTimedOut(targetKey, text, nowMs = Date.now(), cooldownMs = defaultCooldownMs) {
+            if (!targetKey || !text) return false;
+            const bucket = store.get(targetKey);
+            if (!bucket) return false;
+            const normKey = normalizeMemoryCompareKey(text);
+            if (!normKey) return false;
+            const last = bucket.get(normKey);
+            if (!last) return false;
+            if ((nowMs - last) < cooldownMs) return true;
+            bucket.delete(normKey);
+            return false;
+        },
+        recordInjection(targetKey, text, nowMs = Date.now()) {
+            if (!targetKey || !text) return;
+            const normKey = normalizeMemoryCompareKey(text);
+            if (!normKey) return;
+            if (!store.has(targetKey)) store.set(targetKey, new Map());
+            store.get(targetKey).set(normKey, nowMs);
+        },
+        getActiveKeys(targetKey, nowMs = Date.now(), cooldownMs = defaultCooldownMs) {
+            const out = new Set();
+            if (!targetKey) return out;
+            const bucket = store.get(targetKey);
+            if (!bucket) return out;
+            pruneBucket(bucket, nowMs, cooldownMs);
+            for (const key of bucket.keys()) out.add(key);
+            return out;
+        },
+        clear(targetKey) {
+            if (targetKey) store.delete(targetKey);
+            else store.clear();
+        },
+    };
+}
+
+function tokenJaccard(setA, setB) {
+    if (!setA?.size || !setB?.size) return 0;
+    let inter = 0;
+    for (const tok of setA) {
+        if (setB.has(tok)) inter += 1;
+    }
+    const union = setA.size + setB.size - inter;
+    return union > 0 ? inter / union : 0;
+}
+
+export function recallMemories(memories = [], queryText = '', budget = 1, {
     excludeTexts = [],
+    cooldownKeys = null,
     contextMemories = [],
     activeContextText = '',
     activeWindowStartTs = 0,
     minRelevance = 3.0,
+    similarityThreshold = DEFAULT_MEMORY_SIMILARITY_THRESHOLD,
+    includeScores = false,
     nowMs = Date.now(),
 } = {}) {
     const cap = Math.max(0, Math.floor(Number(budget) || 0));
@@ -367,11 +428,35 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
     const queryTokens = tokenizeMemoryText(queryText);
     if (queryTokens.size === 0) return [];
 
-    const excludedSet = new Set(
+    const excludedExact = new Set(
         (Array.isArray(excludeTexts) ? excludeTexts : [])
             .map((t) => String(typeof t === 'string' ? t : (t?.text || t?.fact || '')).replace(/\s+/g, ' ').trim().toLowerCase())
             .filter(Boolean),
     );
+    const excludedKeys = new Set(
+        (Array.isArray(excludeTexts) ? excludeTexts : [])
+            .map((t) => normalizeMemoryCompareKey(typeof t === 'string' ? t : (t?.text || t?.fact || '')))
+            .filter(Boolean),
+    );
+    const cooldownKeyList = cooldownKeys
+        ? [...cooldownKeys].map((k) => normalizeMemoryCompareKey(k) || String(k || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+    const cooldownTokenSets = cooldownKeyList.map((ck) => tokenizeMemoryText(ck)).filter((s) => s.size >= 2);
+    const isInCooldown = (rawText, factTokens = null) => {
+        if (cooldownKeyList.length === 0) return false;
+        const key = normalizeMemoryCompareKey(rawText);
+        if (!key) return false;
+        if (cooldownKeyList.some((ck) => {
+            if (ck === key) return true;
+            if (ck.length > 12 && key.length > 12) return ck.includes(key) || key.includes(ck);
+            return false;
+        })) return true;
+        if (factTokens && factTokens.size >= 2 && cooldownTokenSets.length > 0) {
+            return cooldownTokenSets.some((cts) => tokenJaccard(factTokens, cts) >= similarityThreshold);
+        }
+        return false;
+    };
+
     const contextMemKeys = (Array.isArray(contextMemories) ? contextMemories : [])
         .map((m) => normalizeMemoryCompareKey(typeof m === 'string' ? m : (m?.text || m?.fact || '')))
         .filter(Boolean);
@@ -417,8 +502,9 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
         const rawText = String(m.text || m.fact || '').replace(/\s+/g, ' ').trim();
         const ts = Number(m.timestamp || m.createdAt || 0);
 
-        // Unconditional active-context suppression (no relevance override!)
+        // Unconditional active-context & 10-minute cooldown suppression (no relevance override!)
         if (winStartTs > 0 && ts > 0 && ts >= winStartTs) continue;
+        if (isInCooldown(rawText, factTokens)) continue;
         if (isAlreadyInContextMemories(rawText)) continue;
         if (contextTokens.size > 0 && factTokens.size >= 4) {
             let overlap = 0;
@@ -436,18 +522,34 @@ export function recallMemories(memories = [], queryText = '', budget = 6, {
         }
         if (relevanceScore < minRelevance) continue;
         const normText = rawText.toLowerCase();
-        if (excludedSet.has(normText) && relevanceScore < 6.0) continue;
+        const normKey = normalizeMemoryCompareKey(rawText);
+        if ((excludedExact.has(normText) || (normKey && excludedKeys.has(normKey))) && relevanceScore < 6.0) continue;
 
+        // Weighted like GachaSwipe MemoryRouter: topical relevance dominates, gentle recency & pin tie-breakers.
         const ageDays = ts > 0 ? Math.max(0, (nowMs - ts) / (24 * 60 * 60 * 1000)) : 30;
-        const recencyBoost = 1 / (1 + ageDays / 14);
-        const pinBoost = m.pinned ? 1.8 : 0;
-        scored.push({ m, score: relevanceScore + pinBoost + recencyBoost });
+        const recencyBoost = ageDays < 7 ? 0.5 : (ageDays < 30 ? 0.25 : 0.15 / (1 + ageDays / 30));
+        const pinBoost = m.pinned ? 0.8 : 0;
+        scored.push({ m, factTokens, score: relevanceScore + pinBoost + recencyBoost, relevanceScore });
     }
 
-    return scored
-        .sort((a, b) => b.score - a.score)
-        .slice(0, cap)
-        .map((x) => x.m);
+    scored.sort((a, b) => b.score - a.score);
+
+    // Greedy similarity filter: prevent near-identical memories from stacking when budget > 1.
+    const picked = [];
+    for (const cand of scored) {
+        if (picked.length >= cap) break;
+        const tooSimilar = picked.some((p) => (
+            cand.factTokens.size >= 2 && p.factTokens.size >= 2
+            && tokenJaccard(cand.factTokens, p.factTokens) >= similarityThreshold
+        ));
+        if (tooSimilar) continue;
+        picked.push(cand);
+    }
+
+    if (includeScores) {
+        return picked.map((x) => ({ item: x.m, score: x.score, relevanceScore: x.relevanceScore }));
+    }
+    return picked.map((x) => x.m);
 }
 
 export function deduplicateMemories(memories = []) {

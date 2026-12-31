@@ -281,7 +281,6 @@ export function createDefaultSettings(overrides = {}) {
         meowWardrobeScrubber: true,
         identityProcessAutoOffer: true,
         autoMemoryEnabled: true,
-        memoryRecallBudget: 6,
         lorebookEnabled: true,
         lorebookScanDepth: 6,
         moodBadgeEnabled: true,
@@ -410,6 +409,15 @@ export function createDefaultSettings(overrides = {}) {
         },
 
         ...overrides,
+        recallModelVersion: 2,
+        memoryRecallBudget: (() => {
+            const raw = overrides?.memoryRecallBudget;
+            if (raw === undefined || raw === null || raw === '') return 1;
+            const n = Math.floor(Number(raw));
+            if (!Number.isFinite(n)) return 1;
+            if (Number(overrides?.recallModelVersion || 0) < 2 && n > 1) return 1;
+            return Math.max(0, Math.min(3, n));
+        })(),
     };
 }
 
