@@ -18,6 +18,7 @@ import {
     mergeMessagesNonDestructive,
     mergeThreadsNonDestructive,
     normalizeFactKey,
+    reconcileThreadWithBranchSplit,
 } from './bridgeProtocol.js';
 import { normalizeSoulSyncCode } from './cloudSoulSync.js';
 import { slimMemoriesForSync } from './laylaMemorySync.js';
@@ -311,10 +312,21 @@ export function mergeCanonicalSoulCharacter(localRec, remoteRec) {
         for (const rt of remoteRec.threads || []) {
             if (!rt?.id) continue;
             const lt = tMap.get(rt.id);
-            tMap.set(rt.id, lt ? mergeThreadsNonDestructive(lt, rt) : {
-                ...rt,
-                messages: mergeMessagesNonDestructive([], rt.messages || []),
-            });
+            if (!lt) {
+                tMap.set(rt.id, {
+                    ...rt,
+                    messages: mergeMessagesNonDestructive([], rt.messages || []),
+                });
+                continue;
+            }
+            const res = reconcileThreadWithBranchSplit(lt, rt);
+            if (res.thread) tMap.set(res.thread.id, res.thread);
+            if (res.archivedBranch) {
+                const prevBranch = tMap.get(res.archivedBranch.id);
+                tMap.set(res.archivedBranch.id, prevBranch
+                    ? mergeThreadsNonDestructive(prevBranch, res.archivedBranch)
+                    : res.archivedBranch);
+            }
         }
         mergedThreads = [...tMap.values()];
     }

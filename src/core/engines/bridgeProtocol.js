@@ -658,6 +658,214 @@ export function mergeThreadsNonDestructive(localThread, remoteThread, { resolveM
     };
 }
 
+// ─── Active Conversation Priority & Deterministic Branch-to-Thread Split ──────
+const BRANCH_TITLE_SUFFIX = ' (Branch)';
+
+function formatBranchTitle(rawTitle) {
+    const base = String(rawTitle || 'Conversation').trim() || 'Conversation';
+    if (base.endsWith(BRANCH_TITLE_SUFFIX)) return base.slice(0, 80);
+    return `${base.slice(0, 80 - BRANCH_TITLE_SUFFIX.length).trimEnd()}${BRANCH_TITLE_SUFFIX}`;
+}
+
+export function getThreadActivityTs(thread) {
+    if (!thread || typeof thread !== 'object') return 0;
+    let maxTs = safeTs(thread.updatedAt);
+    const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+    for (const m of msgs) {
+        const mts = safeTs(m?.ts ?? m?.timestamp ?? m?.createdAt);
+        if (mts > maxTs) maxTs = mts;
+    }
+    return maxTs;
+}
+
+export function isUnstartedGreetingThread(thread) {
+    if (!thread || typeof thread !== 'object') return true;
+    if (thread.explicitNew === true) return false;
+    const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+    if (msgs.length === 0) return true;
+    if (msgs.length === 1 && String(msgs[0]?.role || '').toLowerCase() !== 'user') return true;
+    return false;
+}
+
+export function compareThreadPriority(a, b) {
+    const aUnstarted = isUnstartedGreetingThread(a);
+    const bUnstarted = isUnstartedGreetingThread(b);
+    if (aUnstarted !== bUnstarted) return aUnstarted ? 1 : -1;
+    const diff = getThreadActivityTs(b) - getThreadActivityTs(a);
+    if (diff !== 0) return diff;
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+}
+
+export function pickCanonicalThreadForCharacter(threads = [], characterId = 'mika') {
+    const targetCid = characterId || 'mika';
+    const matching = (Array.isArray(threads) ? threads : [])
+        .filter((t) => t && t.id && (t.characterId || 'mika') === targetCid);
+    if (matching.length === 0) return null;
+    matching.sort(compareThreadPriority);
+    return matching[0];
+}
+
+export function makeBranchThreadId(baseId, divergentMsgIds = []) {
+    const cleanIds = (Array.isArray(divergentMsgIds) ? divergentMsgIds : [])
+        .map((id) => String(id || ''))
+        .filter(Boolean)
+        .sort();
+    return `br_${stableHashJson([String(baseId || ''), ...cleanIds]).slice(0, 14)}`;
+}
+
+export function reconcileThreadWithBranchSplit(localThread, remoteThread, { resolveMediaUrl = null } = {}) {
+    if (!localThread && !remoteThread) {
+        return { thread: null, archivedBranch: null, branched: false, winnerSide: null };
+    }
+    if (!localThread || !remoteThread) {
+        const merged = mergeThreadsNonDestructive(localThread, remoteThread, { resolveMediaUrl });
+        return {
+            thread: merged,
+            archivedBranch: null,
+            branched: false,
+            winnerSide: localThread ? 'local' : 'remote',
+        };
+    }
+
+    const localMap = new Map();
+    const localRawById = new Map();
+    for (const raw of Array.isArray(localThread.messages) ? localThread.messages : []) {
+        const norm = normalizeMessageForSync(raw);
+        if (!norm) continue;
+        if (!localMap.has(norm.id)) {
+            localMap.set(norm.id, norm);
+            localRawById.set(norm.id, raw);
+        } else {
+            localMap.set(norm.id, mergeSingleMessageNonDestructive(localMap.get(norm.id), norm));
+        }
+    }
+
+    const remoteMap = new Map();
+    for (const raw of Array.isArray(remoteThread.messages) ? remoteThread.messages : []) {
+        const norm = normalizeMessageForSync(raw);
+        if (!norm) continue;
+        if (!remoteMap.has(norm.id)) remoteMap.set(norm.id, norm);
+        else remoteMap.set(norm.id, mergeSingleMessageNonDestructive(remoteMap.get(norm.id), norm));
+    }
+
+    const onlyLocal = [];
+    const onlyRemote = [];
+    const sharedMerged = [];
+    for (const [id, lm] of localMap.entries()) {
+        if (remoteMap.has(id)) sharedMerged.push(mergeSingleMessageNonDestructive(lm, remoteMap.get(id)));
+        else onlyLocal.push(lm);
+    }
+    for (const [id, rm] of remoteMap.entries()) {
+        if (!localMap.has(id)) onlyRemote.push(rm);
+    }
+
+    // Linear / fast-forward: no divergence — merge cleanly in place
+    if (onlyLocal.length === 0 || onlyRemote.length === 0) {
+        const merged = mergeThreadsNonDestructive(localThread, remoteThread, { resolveMediaUrl });
+        return {
+            thread: merged,
+            archivedBranch: null,
+            branched: false,
+            winnerSide: getThreadActivityTs(remoteThread) >= getThreadActivityTs(localThread) ? 'remote' : 'local',
+        };
+    }
+
+    // Diverged: newer activity wins the original thread ID symmetrically/commutatively.
+    const localAct = getThreadActivityTs(localThread);
+    const remoteAct = getThreadActivityTs(remoteThread);
+    let remoteWins;
+    if (remoteAct !== localAct) {
+        remoteWins = remoteAct > localAct;
+    } else {
+        const localHash = stableHashJson(onlyLocal.map((m) => m.id).sort());
+        const remoteHash = stableHashJson(onlyRemote.map((m) => m.id).sort());
+        remoteWins = remoteHash > localHash;
+    }
+
+    const winner = remoteWins ? remoteThread : localThread;
+    const loser = remoteWins ? localThread : remoteThread;
+    const winnerOnly = remoteWins ? onlyRemote : onlyLocal;
+    const loserOnly = remoteWins ? onlyLocal : onlyRemote;
+    const winnerAct = remoteWins ? remoteAct : localAct;
+    const loserAct = remoteWins ? localAct : remoteAct;
+
+    const toGachaList = (canonList) => canonList
+        .slice()
+        .sort((x, y) => {
+            const diff = safeTs(x.ts) - safeTs(y.ts);
+            if (diff !== 0) return diff;
+            return String(x.id).localeCompare(String(y.id));
+        })
+        .map((m) => {
+            const existingLocal = localRawById.get(m.id);
+            const g = canonicalMessageToGacha(
+                m,
+                (id) => (typeof resolveMediaUrl === 'function' ? resolveMediaUrl(id) : '') || existingLocal?.imageDataUrl || '',
+            );
+            if (g && !g.imageDataUrl && existingLocal?.imageDataUrl) g.imageDataUrl = existingLocal.imageDataUrl;
+            return g;
+        })
+        .filter(Boolean);
+
+    const bmMap = new Map();
+    for (const bm of [...(localThread.bookmarks || []), ...(remoteThread.bookmarks || [])]) {
+        if (bm && bm.id) bmMap.set(bm.id, bm);
+    }
+
+    const baseId = localThread.id || remoteThread.id;
+    const createdAt = Math.min(safeTs(localThread.createdAt) || Date.now(), safeTs(remoteThread.createdAt) || Date.now());
+    const winnerTitle = (winner.title && winner.title !== 'Den Session' && winner.title !== 'Chat')
+        ? winner.title
+        : (loser.title || winner.title || 'Chat');
+    const loserBaseTitle = (loser.title && loser.title !== 'Den Session' && loser.title !== 'Chat')
+        ? loser.title
+        : winnerTitle;
+
+    const winnerThread = {
+        ...loser,
+        ...winner,
+        id: baseId,
+        characterId: localThread.characterId || remoteThread.characterId || 'mika',
+        title: winnerTitle,
+        summary: String(winner.summary || '').length >= String(loser.summary || '').length
+            ? (winner.summary || loser.summary || '')
+            : (loser.summary || ''),
+        anchoredStart: Math.max(Number(winner.anchoredStart ?? winner.sessionStartIndex) || 0, 0),
+        sessionStartIndex: Math.max(Number(winner.sessionStartIndex ?? winner.anchoredStart) || 0, 0),
+        summaryUpToIndex: Math.max(Number(winner.summaryUpToIndex) || 0, 0),
+        scenario: winner.scenario || loser.scenario || '',
+        authorsNote: winner.authorsNote || loser.authorsNote || '',
+        heat: winner.heat || loser.heat || '',
+        ...(bmMap.size > 0 ? { bookmarks: [...bmMap.values()] } : {}),
+        createdAt,
+        updatedAt: Math.max(winnerAct, createdAt),
+        messages: toGachaList([...sharedMerged, ...winnerOnly]),
+    };
+
+    const branchId = makeBranchThreadId(baseId, loserOnly.map((m) => m.id));
+    const archivedBranch = {
+        ...loser,
+        id: branchId,
+        characterId: loser.characterId || winner.characterId || 'mika',
+        title: formatBranchTitle(loserBaseTitle),
+        branchedFrom: baseId,
+        explicitNew: false,
+        createdAt,
+        updatedAt: Math.max(loserAct, createdAt),
+        anchoredStart: Math.max(Number(loser.anchoredStart ?? loser.sessionStartIndex) || 0, 0),
+        sessionStartIndex: Math.max(Number(loser.sessionStartIndex ?? loser.anchoredStart) || 0, 0),
+        summaryUpToIndex: Math.max(Number(loser.summaryUpToIndex) || 0, 0),
+        messages: toGachaList([...sharedMerged, ...loserOnly]),
+    };
+
+    return {
+        thread: winnerThread,
+        archivedBranch,
+        branched: true,
+        winnerSide: remoteWins ? 'remote' : 'local',
+    };
+}
+
 export function mergeGroupsNonDestructive(localGroup, remoteGroup, { resolveMediaUrl = null } = {}) {
     if (!localGroup && !remoteGroup) return null;
     if (!localGroup) {

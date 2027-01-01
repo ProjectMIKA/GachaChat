@@ -662,7 +662,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                 <GuideModal
                     initialTab={guideModal}
                     appTitle={host?.platform === 'vscode-den' ? "MIKA'S DEN" : (runtimePlatform.isLaylaPc ? 'GACHACHAT PC' : 'GACHACHAT')}
-                    version={host?.platform === 'vscode-den' ? '0.43.7' : GACHACHAT_VERSION}
+                    version={host?.platform === 'vscode-den' ? '0.43.8' : GACHACHAT_VERSION}
                     onClose={() => {
                         setGuideModal(null);
                         host.updateSettings?.({

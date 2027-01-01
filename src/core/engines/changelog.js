@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.9';
+export const GACHACHAT_VERSION = '1.6.10';
 export const GC_TUTORIAL_VERSION = 7;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.10',
+        date: '2027-01-01',
+        icon: '🔀',
+        color: '#00E5FF',
+        title: 'THE_UNIFIED_THREAD',
+        body: "Both GachaChat and MIKA's Den now stay locked onto the exact same active conversation! When one device has a newer conversation, both switch to it automatically while preserving the older one as a thread (passive boot greetings never beat a real chat, and explicit + New Thread pushes live). If the same conversation branches on both devices, the newer branch keeps the live thread ID and the older one splits cleanly into a deterministic '(Branch)' thread with zero interleaved messages. Mirrored to MIKA's Den v0.43.8! > MIKA // one timeline, zero lost branches. 🐾",
+    },
     {
         version: '1.6.9',
         date: '2027-01-01',

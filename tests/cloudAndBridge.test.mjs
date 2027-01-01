@@ -26,6 +26,8 @@ import {
     mergeSoulFilesNonDestructive,
     mergeThreadsNonDestructive,
     normalizePairingCode,
+    pickCanonicalThreadForCharacter,
+    reconcileThreadWithBranchSplit,
 } from '../src/core/engines/bridgeProtocol.js';
 import { buildArchivePayload, parseArchivePayload } from '../src/core/engines/archiveFormats.js';
 import { createDefaultSettings } from '../src/core/engines/cartridges.js';
@@ -275,4 +277,98 @@ test('mergeMemoriesNonDestructive honors strataUpdatedAt LWW and buildFullSyncMa
     });
     assert.equal(mA.characters.mika.hash, mB.characters.mika.hash);
     assert.notEqual(mA.memories.mika.hash, mB.memories.mika.hash);
+});
+
+test('reconcileThreadWithBranchSplit handles fast-forward, symmetric branch split, and idempotent re-sync', () => {
+    const baseMsgs = [
+        { id: 'm1', role: 'user', content: 'Hi Mika', timestamp: 1000 },
+        { id: 'm2', role: 'assistant', content: 'Hey Master!', timestamp: 2000 },
+    ];
+    // 1. Linear fast-forward: no branch
+    const ffLocal = { id: 't1', characterId: 'mika', title: 'Camp', createdAt: 1000, updatedAt: 2000, messages: baseMsgs };
+    const ffRemote = {
+        id: 't1',
+        characterId: 'mika',
+        title: 'Camp',
+        createdAt: 1000,
+        updatedAt: 3500,
+        messages: [...baseMsgs, { id: 'm3', role: 'user', content: 'Look at the stars', timestamp: 3500 }],
+    };
+    const ffRes = reconcileThreadWithBranchSplit(ffLocal, ffRemote);
+    assert.equal(ffRes.branched, false);
+    assert.equal(ffRes.archivedBranch, null);
+    assert.equal(ffRes.thread.messages.length, 3);
+
+    // 2. Diverged branch: newer wins original id, older splits deterministically with shared prefix
+    const phoneBranch = {
+        id: 't1',
+        characterId: 'mika',
+        title: 'Forest Camp',
+        createdAt: 1000,
+        updatedAt: 4000,
+        messages: [
+            ...baseMsgs,
+            { id: 'p3', role: 'user', content: 'Phone turn', timestamp: 4000 },
+        ],
+    };
+    const denBranch = {
+        id: 't1',
+        characterId: 'mika',
+        title: 'Forest Camp',
+        createdAt: 1000,
+        updatedAt: 6000,
+        messages: [
+            ...baseMsgs,
+            { id: 'd3', role: 'user', content: 'Den turn', timestamp: 6000 },
+        ],
+    };
+    const r1 = reconcileThreadWithBranchSplit(phoneBranch, denBranch);
+    const r2 = reconcileThreadWithBranchSplit(denBranch, phoneBranch);
+    assert.equal(r1.branched, true);
+    assert.equal(r1.winnerSide, 'remote');
+    assert.equal(r2.winnerSide, 'local');
+    assert.equal(r1.thread.id, 't1');
+    assert.deepEqual(r1.thread.messages.map((m) => m.id), ['m1', 'm2', 'd3']);
+    assert.match(r1.archivedBranch.id, /^br_[0-9a-f]{14}$/);
+    assert.equal(r1.archivedBranch.id, r2.archivedBranch.id);
+    assert.equal(r1.archivedBranch.branchedFrom, 't1');
+    assert.equal(r1.archivedBranch.title, 'Forest Camp (Branch)');
+    assert.deepEqual(r1.archivedBranch.messages.map((m) => m.id), ['m1', 'm2', 'p3']);
+
+    // 3. Re-sync after split is idempotent (no duplicate branch)
+    const afterResync = reconcileThreadWithBranchSplit(r1.thread, denBranch);
+    assert.equal(afterResync.branched, false);
+    assert.equal(afterResync.archivedBranch, null);
+    assert.deepEqual(afterResync.thread.messages.map((m) => m.id), ['m1', 'm2', 'd3']);
+});
+
+test('pickCanonicalThreadForCharacter prefers started conversations over passive greetings and honors explicitNew', () => {
+    const oldReal = {
+        id: 't_old',
+        characterId: 'mika',
+        updatedAt: 1000,
+        messages: [{ id: 'm1', role: 'user', content: 'Hello', timestamp: 1000 }],
+    };
+    const newerReal = {
+        id: 't_new',
+        characterId: 'mika',
+        updatedAt: 5000,
+        messages: [{ id: 'm2', role: 'user', content: 'Still here', timestamp: 5000 }],
+    };
+    const passiveGreeting = {
+        id: 't_greet',
+        characterId: 'mika',
+        updatedAt: 99999,
+        messages: [{ id: 'g1', role: 'assistant', content: 'Boot greeting', timestamp: 99999 }],
+    };
+    assert.equal(pickCanonicalThreadForCharacter([oldReal, passiveGreeting, newerReal], 'mika')?.id, 't_new');
+
+    const explicitFresh = {
+        id: 't_fresh',
+        characterId: 'mika',
+        explicitNew: true,
+        updatedAt: 100000,
+        messages: [{ id: 'g2', role: 'assistant', content: 'Fresh chat greeting', timestamp: 100000 }],
+    };
+    assert.equal(pickCanonicalThreadForCharacter([oldReal, newerReal, explicitFresh], 'mika')?.id, 't_fresh');
 });

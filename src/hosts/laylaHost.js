@@ -82,6 +82,7 @@ import {
     buildBridgeWsUrl,
     buildFullSyncManifest,
     chunkSyncDeltaPayload,
+    compareThreadPriority,
     computeMediaIdFromDataUrl,
     createBudgetedTask,
     diffFullSyncManifests,
@@ -96,6 +97,8 @@ import {
     normalizeMessageForSync,
     normalizePairingCode,
     parseDataUrlToBase64,
+    pickCanonicalThreadForCharacter,
+    reconcileThreadWithBranchSplit,
     toGachaJournalList,
     toGachaMemoriesList,
 } from '../core/engines/bridgeProtocol.js';
@@ -672,7 +675,7 @@ export function createLaylaHost() {
 
     const ensureThread = (characterId) => {
         let t = state.threads.find((x) => x.id === state.activeThreadId && x.characterId === characterId)
-            || state.threads.find((x) => x.characterId === characterId);
+            || pickCanonicalThreadForCharacter(state.threads, characterId);
         if (!t) {
             const char = state.characters.find((c) => c.id === characterId);
             const nowTs = Date.now();
@@ -1679,6 +1682,7 @@ export function createLaylaHost() {
 
         if (msg.type === BRIDGE_MSG.SYNC_DELTA || msg.type === BRIDGE_MSG.SYNC_PUSH) {
             const counts = { threads: 0, groups: 0, characters: 0, memories: 0, lorebook: 0, journals: 0, soulFiles: 0, media: 0 };
+            const branchPushBacks = [];
             let changed = false;
             applyingRemoteSync = true;
             try {
@@ -1699,16 +1703,31 @@ export function createLaylaHost() {
                     const tMap = new Map(state.threads.map((t) => [t.id, t]));
                     for (const rt of msg.threads) {
                         if (!rt?.id) continue;
-                        const merged = mergeThreadsNonDestructive(tMap.get(rt.id), rt, {
+                        const res = reconcileThreadWithBranchSplit(tMap.get(rt.id), rt, {
                             resolveMediaUrl: (mid) => mediaCache.get(mid) || '',
                         });
-                        if (!merged) continue;
-                        tMap.set(merged.id, merged);
-                        touchedThreads.push(merged);
+                        if (!res.thread) continue;
+                        tMap.set(res.thread.id, res.thread);
+                        touchedThreads.push(res.thread);
                         counts.threads += 1;
                         changed = true;
+                        if (res.archivedBranch) {
+                            const prevBranch = tMap.get(res.archivedBranch.id);
+                            const savedBranch = prevBranch
+                                ? mergeThreadsNonDestructive(prevBranch, res.archivedBranch, {
+                                    resolveMediaUrl: (mid) => mediaCache.get(mid) || '',
+                                })
+                                : res.archivedBranch;
+                            tMap.set(savedBranch.id, savedBranch);
+                            touchedThreads.push(savedBranch);
+                            counts.threads += 1;
+                            logBridge(`Branch split: ${res.thread.id} -> ${savedBranch.id}`);
+                            if (res.branched && res.winnerSide === 'local') {
+                                branchPushBacks.push(res.thread, savedBranch);
+                            }
+                        }
                     }
-                    state.threads = [...tMap.values()].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+                    state.threads = [...tMap.values()].sort(compareThreadPriority);
                 }
                 const touchedGroups = [];
                 if (Array.isArray(msg.groups) && msg.groups.length) {
@@ -1766,14 +1785,23 @@ export function createLaylaHost() {
                     state.activeCharacterId = mika ? 'mika' : state.characters[0].id;
                 }
                 if (!state.activeThreadId && state.threads.length > 0) {
-                    const preferred = state.threads.find((t) => t.characterId === state.activeCharacterId) || state.threads[0];
+                    const preferred = pickCanonicalThreadForCharacter(state.threads, state.activeCharacterId) || state.threads[0];
                     state.activeThreadId = preferred?.id || '';
+                } else if (!state.isStreaming && !mainTurnActive && touchedThreads.length > 0 && state.activeCharacterId) {
+                    const canonical = pickCanonicalThreadForCharacter(state.threads, state.activeCharacterId);
+                    if (canonical && canonical.id !== state.activeThreadId) {
+                        state.activeThreadId = canonical.id;
+                        changed = true;
+                    }
                 }
                 if (touchedThreads.length || touchedGroups.length) {
                     collectMissingMediaFromRecords(touchedThreads, touchedGroups);
                 }
             } finally {
                 applyingRemoteSync = false;
+            }
+            if (branchPushBacks.length > 0) {
+                pushLiveSync({ threads: branchPushBacks });
             }
             if (changed) {
                 const summary = buildSyncSummary(counts);
@@ -3558,21 +3586,25 @@ export function createLaylaHost() {
                 id: makeId('thr'),
                 characterId,
                 title: `${char.name} #${state.threads.filter((x) => x.characterId === characterId).length + 1}`,
+                explicitNew: true,
                 anchoredStart: 0,
                 summary: '',
                 messages: greeting ? [{ id: makeId('msg'), role: 'assistant', content: greeting, timestamp: nowTs, speakerName: char.name, mood: char.mood || 'CALM' }] : [],
                 createdAt: nowTs,
                 updatedAt: nowTs,
             };
-            state.threads = [t, ...state.threads];
+            state.threads = [t, ...state.threads].sort(compareThreadPriority);
             state.activeThreadId = t.id;
             emit();
+            pushLiveSync({ threads: [t] });
         },
         renameThread(threadId, title) {
             const clean = String(title || '').trim().slice(0, 80);
             if (!clean) return;
             state.threads = state.threads.map((t) => (t.id === threadId ? { ...t, title: clean, updatedAt: Date.now() } : t));
             emit();
+            const updated = state.threads.find((t) => t.id === threadId);
+            if (updated) pushLiveSync({ threads: [updated] });
         },
         deleteThread(threadId) {
             const target = state.threads.find((t) => t.id === threadId);
@@ -3594,6 +3626,7 @@ export function createLaylaHost() {
             msg.content = String(text ?? '');
             thread.updatedAt = Date.now();
             emit();
+            pushLiveSync({ threads: [thread] });
         },
         deleteMessage(threadId, msgId) {
             const thread = state.threads.find((t) => t.id === threadId);
