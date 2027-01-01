@@ -943,6 +943,8 @@ export function mergeCharactersNonDestructive(localChar, remoteChar) {
         favorite: Boolean(localChar.favorite || remoteChar.favorite),
         alternate_greetings: dedupeStrings([...(localChar.alternate_greetings || []), ...(remoteChar.alternate_greetings || [])]),
         tags: dedupeStrings([...(localChar.tags || []), ...(remoteChar.tags || [])]),
+        growthTraits: dedupeStrings([...(localChar.growthTraits || []), ...(remoteChar.growthTraits || [])]).slice(0, 6),
+        bond: (newer.bond && typeof newer.bond === 'object') ? { ...(older.bond || {}), ...newer.bond } : (older.bond || null),
         defaultOutfits: dedupeStrings([...(localChar.defaultOutfits || []), ...(remoteChar.defaultOutfits || [])]),
         meowRoutine: newer.meowRoutine || older.meowRoutine || null,
         meowClosetOverride: newer.meowClosetOverride || older.meowClosetOverride || '',

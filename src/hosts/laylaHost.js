@@ -66,11 +66,37 @@ import {
     stripStaleLaylaMemoryIds,
 } from '../core/engines/laylaMemorySync.js';
 import {
+    buildCastAndLocationPrompt,
+    buildEpisodeCompilePrompt,
+    matchLorebookEntries,
+    mergeCastSpark,
+    mergeRollingNpcProfile,
+    normalizeLoreEntry,
+    parseCastAndLocationResponse,
+    parseEpisodeCompileResponse,
+} from '../core/engines/lorebookEngine.js';
+import { arbitrateAutoRecall } from '../core/engines/recallArbiter.js';
+import {
+    buildFallbackSoulBirthCard,
+    buildReciprocalOriginNpcLore,
+    buildSoulBirthPrompt,
+    parseSoulBirthResponse,
+} from '../core/engines/soulBirthEngine.js';
+import {
+    buildHeartRefreshPrompt,
+    buildSoulGrowthPrompt,
+    extractJournalInkIntent,
+    formatStableSoulAnchors,
+    mergeDimEcho,
+    parseHeartRefreshResponse,
+    parseSoulGrowthResponse,
+    shouldEvaluateSoulGrowth,
+} from '../core/engines/soulGrowthEngine.js';
+import {
     DEFAULT_MEMORY_COOLDOWN_MS,
     createBlankCharacter,
     createMemoryCooldownTracker,
     deduplicateMemories,
-    matchLorebook,
     normalizeMemoryCompareKey,
     parseSillyTavernCardBytes,
     recallMemories,
@@ -198,6 +224,8 @@ function buildDataSnapshot(snapshot) {
         memoriesByChar: snapshot.memoriesByChar,
         lorebookByChar: snapshot.lorebookByChar,
         journalByChar: snapshot.journalByChar,
+        dimEchoesByChar: snapshot.dimEchoesByChar || {},
+        castSparksByChar: snapshot.castSparksByChar || {},
         soulFilesByChar: snapshot.soulFilesByChar,
     };
 }
@@ -326,6 +354,8 @@ export function createLaylaHost() {
         memoriesByChar: saved.memoriesByChar && typeof saved.memoriesByChar === 'object' ? saved.memoriesByChar : {},
         lorebookByChar: saved.lorebookByChar && typeof saved.lorebookByChar === 'object' ? saved.lorebookByChar : {},
         journalByChar: saved.journalByChar && typeof saved.journalByChar === 'object' ? saved.journalByChar : {},
+        dimEchoesByChar: saved.dimEchoesByChar && typeof saved.dimEchoesByChar === 'object' ? saved.dimEchoesByChar : {},
+        castSparksByChar: saved.castSparksByChar && typeof saved.castSparksByChar === 'object' ? saved.castSparksByChar : {},
         soulFilesByChar: saved.soulFilesByChar && typeof saved.soulFilesByChar === 'object' ? saved.soulFilesByChar : {},
         settings: createDefaultSettings(saved.settings || {}),
         bridgeStatus: { connected: false, syncing: false, lastSyncAt: 0, lastSyncSummary: '', peerAutoSync: true, logs: [] },
@@ -895,6 +925,32 @@ export function createLaylaHost() {
     const sceneCache = new Map();
     const sceneBuildInFlight = new Set();
 
+    const loreTimersByThread = new Map();
+    const lastCastPassByThread = new Map();
+
+    const getHeartPageText = (charId) => {
+        const list = Array.isArray(state.journalByChar[charId]) ? state.journalByChar[charId] : [];
+        const entry = list.find((j) => /heart\s*page/i.test(String(j?.title || j?.id || '')));
+        return entry ? String(entry.text || entry.content || '').trim() : '';
+    };
+
+    const getActiveSceneLore = (char, messages = []) => {
+        const loreEntries = state.lorebookByChar[char?.id] || [];
+        if (!Array.isArray(loreEntries) || loreEntries.length === 0) {
+            return { activeNpcs: [], activeLocations: [] };
+        }
+        const matched = matchLorebookEntries(loreEntries, messages.slice(-4), {
+            characters: state.characters,
+            maxEntries: 6,
+            maxChars: 1800,
+            enableRecursion: false,
+        });
+        return {
+            activeNpcs: matched.activeNpcs || [],
+            activeLocations: matched.activeLocations || [],
+        };
+    };
+
     const clearSceneCacheForCharacter = (charId) => {
         const prefix = `${String(charId || '').toLowerCase()}:`;
         for (const key of sceneCache.keys()) {
@@ -1201,6 +1257,10 @@ export function createLaylaHost() {
         const cachedScene = sceneCache.get(fp);
         const establishedScene = isSceneFresh(cachedScene) ? cachedScene.scene : null;
 
+        const activeScene = getActiveSceneLore(char, thread.messages);
+        const activeNpcs = activeScene.activeNpcs || [];
+        const activeLocationLore = (activeScene.activeLocations || [])[0] || null;
+
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !isMainTurnActive()) {
             const ask = buildOobPhotoTagsAsk({
                 character: char,
@@ -1211,6 +1271,8 @@ export function createLaylaHost() {
                 location,
                 wearing: diag.wearing,
                 establishedScene,
+                activeNpcs,
+                activeLocationLore,
                 selfieExpected,
                 explicitMode: effectiveExplicitMode,
                 dynamicExplicit,
@@ -1269,6 +1331,8 @@ export function createLaylaHost() {
             deepTags: parsedTags?.deep || null,
             skew: parsedTags?.skew || null,
             establishedScene,
+            activeNpcs,
+            activeLocationLore,
             fluxProse,
             selfieExpected,
             wearing: diag.wearing,
@@ -1440,6 +1504,150 @@ export function createLaylaHost() {
                 }
             }
         }
+        const soulGrowthGate = shouldEvaluateSoulGrowth(thread.messages, {
+            explicitIntent: Boolean(assistantMsg.journalIntentHint),
+        });
+        if (state.settings.autoMemoryEnabled && soulGrowthGate.shouldRun) {
+            const excerpt = thread.messages.slice(-10)
+                .map((m) => `${m.role === 'user' ? (state.settings.userName || 'Master') : char.name}: ${String(m.content || '').slice(0, 280)}`)
+                .join('\n');
+            const existingJ = (state.journalByChar[char.id] || []).slice(0, 5).map((j) => j.text || j.content || '');
+            const existingL = (state.lorebookByChar[char.id] || []).map((l) => l.name || '').filter(Boolean);
+            const { systemPrompt: gSys, prompt: gUsr } = buildSoulGrowthPrompt({
+                character: char,
+                userName: state.settings.userName || 'Master',
+                recentExcerpt: excerpt,
+                heartPage: getHeartPageText(char.id),
+                existingJournalTail: existingJ,
+                existingLoreNames: existingL,
+                bond: char.bond || null,
+                intentHint: assistantMsg.journalIntentHint || '',
+                locationHint: char.liveLocation?.place || '',
+            });
+            const sgRes = await runOobWithRetry(`${gSys}\n\n${gUsr}`, {
+                kind: 'soulGrowth',
+                scopeKey: char.id,
+                maxTokens: 900,
+                temperature: 0.35,
+                maxRetries: 0,
+                validate: (t) => Boolean(parseSoulGrowthResponse(t)),
+            });
+            const sg = sgRes.ok ? parseSoulGrowthResponse(sgRes.text) : null;
+            if (sg) {
+                if (!sg.shouldUpdate && sg.dimEcho) {
+                    const prevEchoes = state.dimEchoesByChar[char.id] || [];
+                    const merged = mergeDimEcho(prevEchoes, sg.dimEcho);
+                    state.dimEchoesByChar[char.id] = merged.echoes;
+                    if (merged.promoted) {
+                        const jEntry = { id: makeId('jrnl'), title: new Date().toLocaleDateString(), text: merged.promoted.content, content: merged.promoted.content, tags: merged.promoted.tags, source: 'personal', createdAt: Date.now() };
+                        state.journalByChar[char.id] = [jEntry, ...(state.journalByChar[char.id] || [])];
+                        assistantMsg.soulUpdate = { charName: char.name, journalContent: jEntry.content, journalTags: jEntry.tags };
+                        addToast(`JOURNAL ECHO GRADUATED (${char.name})`);
+                    }
+                } else if (sg.shouldUpdate) {
+                    const su = { charName: char.name, at: Date.now() };
+                    if (sg.journalEntry) {
+                        const jEntry = { id: makeId('jrnl'), title: new Date().toLocaleDateString(), text: sg.journalEntry.content, content: sg.journalEntry.content, tags: sg.journalEntry.tags, source: 'personal', createdAt: Date.now() };
+                        state.journalByChar[char.id] = [jEntry, ...(state.journalByChar[char.id] || [])];
+                        su.journalContent = jEntry.content;
+                        su.journalTags = jEntry.tags;
+                        pushLiveSync({ journalCharIds: [char.id] });
+                    }
+                    if (sg.loreEntry) {
+                        const existingLore = state.lorebookByChar[char.id] || [];
+                        if (!existingLore.some((l) => String(l.name || '').toLowerCase() === sg.loreEntry.name.toLowerCase())) {
+                            const norm = normalizeLoreEntry(sg.loreEntry);
+                            if (norm) {
+                                state.lorebookByChar[char.id] = [norm, ...existingLore];
+                                su.loreName = norm.name;
+                                pushLiveSync({ loreCharIds: [char.id] });
+                            }
+                        }
+                    }
+                    if (sg.growthNote || sg.bondUpdate) {
+                        const cIdx = state.characters.findIndex((c) => c.id === char.id);
+                        if (cIdx >= 0) {
+                            const curC = state.characters[cIdx];
+                            const nextTraits = sg.growthNote
+                                ? Array.from(new Set([...(Array.isArray(curC.growthTraits) ? curC.growthTraits : []), sg.growthNote.trait])).slice(-6)
+                                : curC.growthTraits;
+                            const nextBond = sg.bondUpdate
+                                ? { ...(curC.bond || {}), ...sg.bondUpdate }
+                                : curC.bond;
+                            state.characters[cIdx] = { ...curC, growthTraits: nextTraits, bond: nextBond, updatedAt: Date.now() };
+                            if (sg.growthNote) su.growthTrait = sg.growthNote.trait;
+                        }
+                    }
+                    assistantMsg.soulUpdate = su;
+                    addToast(`SOUL UPDATED (${char.name})`);
+                }
+            }
+        }
+
+        // Throttled Cast Sparks / NPC Rolling Profile / Location Auto-Capture (~every 12 turns)
+        const totalAsst = thread.messages.filter((m) => m.role === 'assistant').length;
+        const lastCastCount = lastCastPassByThread.get(thread.id) || 0;
+        if (state.settings.autoMemoryEnabled && totalAsst >= 8 && (totalAsst - lastCastCount) >= 12) {
+            lastCastPassByThread.set(thread.id, totalAsst);
+            const loreList = state.lorebookByChar[char.id] || [];
+            const excerpt = thread.messages.slice(-12)
+                .map((m) => `${m.role === 'user' ? (state.settings.userName || 'Master') : char.name}: ${String(m.content || '').slice(0, 260)}`)
+                .join('\n');
+            const { systemPrompt: cSys, prompt: cUsr } = buildCastAndLocationPrompt({
+                charName: char.name,
+                userName: state.settings.userName || 'Master',
+                recentExcerpt: excerpt,
+                existingNpcNames: loreList.filter((l) => l.category === 'npc').map((l) => l.name),
+                existingLocationNames: loreList.filter((l) => l.category === 'location').map((l) => l.name),
+            });
+            const cRes = await runOobWithRetry(`${cSys}\n\n${cUsr}`, {
+                kind: 'castExtract',
+                scopeKey: char.id,
+                maxTokens: 768,
+                temperature: 0.25,
+                maxRetries: 0,
+                validate: (t) => Boolean(parseCastAndLocationResponse(t)),
+            });
+            const castParsed = cRes.ok ? parseCastAndLocationResponse(cRes.text) : null;
+            if (castParsed) {
+                let nextLore = [...(state.lorebookByChar[char.id] || [])];
+                let loreChanged = false;
+                let sparks = [...(state.castSparksByChar[char.id] || [])];
+                for (const npcCand of castParsed.npcs) {
+                    const idx = nextLore.findIndex((l) => l.category === 'npc' && String(l.name || '').toLowerCase() === npcCand.name.toLowerCase());
+                    if (idx >= 0) {
+                        const updated = mergeRollingNpcProfile(nextLore[idx], npcCand);
+                        if (updated) { nextLore[idx] = updated; loreChanged = true; }
+                    } else {
+                        const out = mergeCastSpark(sparks, npcCand);
+                        sparks = out.sparks;
+                        if (out.promoted) {
+                            nextLore = [out.promoted, ...nextLore];
+                            loreChanged = true;
+                            addToast(`NEW NPC LORE: ${out.promoted.name}`);
+                        }
+                    }
+                }
+                for (const locCand of castParsed.locations) {
+                    if (!nextLore.some((l) => l.category === 'location' && String(l.name || '').toLowerCase() === locCand.name.toLowerCase())) {
+                        const norm = normalizeLoreEntry({
+                            category: 'location',
+                            name: locCand.name,
+                            keys: [locCand.name.toLowerCase()],
+                            content: `${locCand.visualAnchors}${locCand.atmosphere ? `. ${locCand.atmosphere}` : ''}`,
+                            locationProfile: { indoor: locCand.indoor, visualAnchors: locCand.visualAnchors, atmosphere: locCand.atmosphere, linkedMeowPlace: locCand.name },
+                        });
+                        if (norm) { nextLore = [norm, ...nextLore]; loreChanged = true; }
+                    }
+                }
+                state.castSparksByChar[char.id] = sparks;
+                if (loreChanged) {
+                    state.lorebookByChar[char.id] = nextLore;
+                    pushLiveSync({ loreCharIds: [char.id] });
+                }
+            }
+        }
+
         assistantMsg.oobTrace = oobTrace;
         emit();
     };
@@ -3876,9 +4084,40 @@ export function createLaylaHost() {
                 if (anyResurrected) pushLiveSync({ memoryCharIds: [char.id] });
             }
             const loreScanDepth = Math.max(2, Math.min(20, Number(state.settings.lorebookScanDepth ?? 6)));
-            const loreHits = (soulSlotted && state.settings.lorebookEnabled)
-                ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-loreScanDepth).map((m) => m.content).join('\n'))
-                : [];
+            const loreTimer = loreTimersByThread.get(thread.id) || {};
+            const turnIdx = thread.messages.filter((m) => m.role === 'user').length;
+            const loreMatchRes = (soulSlotted && state.settings.lorebookEnabled)
+                ? matchLorebookEntries(state.lorebookByChar[char.id] || [], thread.messages.slice(-loreScanDepth), {
+                    characters: state.characters,
+                    timerState: loreTimer,
+                    turnIndex: turnIdx,
+                    scanDepthOverride: loreScanDepth,
+                    maxEntries: 3,
+                    maxChars: 1100,
+                })
+                : { matched: [], formatted: '', nextTimerState: loreTimer };
+            loreTimersByThread.set(thread.id, loreMatchRes.nextTimerState || loreTimer);
+
+            const arbitrated = arbitrateAutoRecall({
+                loreHits: loreMatchRes.matched || [],
+                journalHits: journalRecall.map((j) => ({ ...j, text: j.text || j.content || '' })),
+                memoryHits: memRecalls.map((h) => ({ ...h.item, _recallMeta: h })),
+                activeContextText,
+                maxTotalChars: 1800,
+                maxLore: 3,
+                maxJournal: 1,
+                maxMemories: Math.max(1, recallBudget),
+            });
+            const loreHits = arbitrated.lore;
+            const journalFinal = arbitrated.journal;
+            const memFinal = arbitrated.memories;
+            const stableAnchors = soulSlotted
+                ? formatStableSoulAnchors({
+                    character: char,
+                    heartPage: getHeartPageText(char.id),
+                    includeJournalRule: true,
+                })
+                : '';
             const scrubMeow = state.settings.meowWardrobeScrubber !== false;
             const meowTail = (state.settings.slottedCartridges?.meow && state.settings.enableMeowEngine)
                 ? buildMeowTailContext(char, new Date(), Date.now(), { scrub: scrubMeow })
@@ -3927,6 +4166,7 @@ export function createLaylaHost() {
                 state.settings.userName ? `User: ${state.settings.userName}${state.settings.userBio ? ` — ${state.settings.userBio}` : ''}` : '',
                 buildNarrationDirective({ style: state.settings.chatStyleMode, person: state.settings.narrationPerson, charName: char.name }),
                 soulFilesBlock,
+                stableAnchors,
                 consentMode !== 'off' && consentMode !== 'manual' ? PHOTO_CONTRACT_OOB : '',
                 explicitDirective,
                 expandMacros(state.settings.systemPromptOverride || ''),
@@ -3943,8 +4183,8 @@ export function createLaylaHost() {
             const ephemTail = [
                 meowTail,
                 loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
-                memRecalls.length ? `[RECALLED MEMORIES]\n${memRecalls.map((h) => `- ${h.resurrected ? '[REMEMBERED] ' : (h.faded ? '[FADE: dim recollection] ' : '')}${h.item.text}`).join('\n')}` : '',
-                journalRecall.length ? `[JOURNAL]\n${journalRecall.map((j) => `- ${j.text}`).join('\n')}` : '',
+                memFinal.length ? `[RECALLED MEMORIES]\n${memFinal.map((m) => { const h = m._recallMeta; return `- ${h?.resurrected ? '[REMEMBERED] ' : (h?.faded ? '[FADE: dim recollection] ' : '')}${m.text || m.fact || ''}`; }).join('\n')}` : '',
+                journalFinal.length ? `[JOURNAL]\n${journalFinal.map((j) => `- ${j.text || j.content || ''}`).join('\n')}` : '',
                 noteText ? `[AUTHOR'S NOTE]\n${noteText}` : '',
                 postHist,
             ].filter(Boolean).join('\n\n');
@@ -3988,7 +4228,8 @@ export function createLaylaHost() {
             }
 
             const { text: withoutThink, reasoning } = stripThinkingBlocks(rawReply);
-            const env = extractPhotoEnvelope(withoutThink);
+            const inkIntent = extractJournalInkIntent(withoutThink);
+            const env = extractPhotoEnvelope(inkIntent.cleanText);
             const meow = stripMeowXmlTags(env.cleanText);
             const moodInfo = extractMoodFromReply(meow.cleanText);
             const finalScrubbed = scrubAssistantReply(moodInfo.cleanText);
@@ -4026,9 +4267,11 @@ export function createLaylaHost() {
                 reasoning,
                 mood: moodInfo.mood,
                 injectedMemories: [
-                    ...memories.map((m) => m.text),
-                    ...journalRecall.map((j) => j.text),
-                ],
+                    ...loreHits.map((l) => `[LORE] ${l.name || 'Lore'}: ${String(l.content || '').slice(0, 200)}`),
+                    ...memFinal.map((m) => m.text || m.fact || ''),
+                    ...journalFinal.map((j) => `[JOURNAL] ${j.text || j.content || ''}`),
+                ].filter(Boolean),
+                ...(inkIntent.intentText ? { journalIntentHint: inkIntent.intentText } : {}),
                 timestamp: Date.now(),
                 photoStatus: decision.send ? (consentMode === 'ask' ? 'pending' : 'generating') : undefined,
                 photoHint: decision.send ? env.hint : undefined,
@@ -4303,8 +4546,9 @@ export function createLaylaHost() {
             addToast(`Purged ${total} duplicate memory(s).`);
         },
         soulUpsertLore(charId, entry) {
+            const norm = normalizeLoreEntry(entry) || { id: entry.id || makeId('lore'), ...entry };
             const list = state.lorebookByChar[charId] || [];
-            state.lorebookByChar[charId] = [{ id: entry.id || makeId('lore'), ...entry }, ...list.filter((l) => l.id !== entry.id)];
+            state.lorebookByChar[charId] = [norm, ...list.filter((l) => l.id !== norm.id)];
             emit();
             pushLiveSync({ loreCharIds: [charId] });
         },
@@ -4314,9 +4558,243 @@ export function createLaylaHost() {
         },
         soulInkJournal(charId, entry) {
             const list = state.journalByChar[charId] || [];
-            state.journalByChar[charId] = [{ id: makeId('jrnl'), ...entry, createdAt: Date.now() }, ...list];
+            state.journalByChar[charId] = [{ id: makeId('jrnl'), ...entry, source: entry.source || 'personal', createdAt: Date.now() }, ...list];
             emit();
             pushLiveSync({ journalCharIds: [charId] });
+        },
+        soulDeleteJournal(charId, journalId) {
+            state.journalByChar[charId] = (state.journalByChar[charId] || []).filter((j) => j.id !== journalId);
+            emit();
+        },
+        soulUpdateHeartPage(charId, content) {
+            const list = Array.isArray(state.journalByChar[charId]) ? state.journalByChar[charId] : [];
+            const idx = list.findIndex((j) => /heart\s*page/i.test(String(j?.title || j?.id || '')));
+            const entry = {
+                id: idx >= 0 ? list[idx].id : 'heart_page',
+                title: 'Heart Page',
+                text: String(content || '').trim(),
+                content: String(content || '').trim(),
+                tags: ['heart'],
+                createdAt: Date.now(),
+            };
+            state.journalByChar[charId] = idx >= 0
+                ? list.map((j, i) => (i === idx ? entry : j))
+                : [entry, ...list];
+            emit();
+            pushLiveSync({ journalCharIds: [charId] });
+        },
+        async soulReflectHeartPage(charId) {
+            const char = state.characters.find((c) => c.id === charId);
+            if (!char) return { ok: false };
+            const { systemPrompt, prompt } = buildHeartRefreshPrompt({
+                character: char,
+                userName: state.settings.userName || 'Master',
+                recentJournal: state.journalByChar[charId] || [],
+                bond: char.bond || null,
+                growthTraits: char.growthTraits || [],
+            });
+            const res = await runOobWithRetry(`${systemPrompt}\n\n${prompt}`, {
+                kind: 'oob',
+                scopeKey: charId,
+                maxTokens: 320,
+                temperature: 0.5,
+                maxRetries: 0,
+                cooldownMs: 0,
+                validate: (t) => Boolean(parseHeartRefreshResponse(t)),
+            });
+            const nextHeart = res.ok ? parseHeartRefreshResponse(res.text) : '';
+            if (!nextHeart) {
+                addToast('Heart reflection returned empty.');
+                return { ok: false };
+            }
+            host.soulUpdateHeartPage(charId, nextHeart);
+            addToast(`Heart Page refreshed (${char.name})`);
+            return { ok: true, content: nextHeart };
+        },
+        soulUpdateBond(charId, bondPatch) {
+            const idx = state.characters.findIndex((c) => c.id === charId);
+            if (idx < 0) return;
+            const cur = state.characters[idx];
+            state.characters[idx] = {
+                ...cur,
+                bond: { ...(cur.bond || {}), ...(bondPatch && typeof bondPatch === 'object' ? bondPatch : {}) },
+                updatedAt: Date.now(),
+            };
+            emit();
+            pushLiveSync({ characterIds: [charId] });
+        },
+        soulUpdateGrowthTraits(charId, traits) {
+            const idx = state.characters.findIndex((c) => c.id === charId);
+            if (idx < 0) return;
+            const clean = Array.from(new Set((Array.isArray(traits) ? traits : []).map((t) => String(t || '').trim()).filter(Boolean))).slice(0, 6);
+            state.characters[idx] = { ...state.characters[idx], growthTraits: clean, updatedAt: Date.now() };
+            emit();
+            pushLiveSync({ characterIds: [charId] });
+        },
+        soulPromoteDimEcho(charId, echoId) {
+            const echoes = state.dimEchoesByChar[charId] || [];
+            const target = echoes.find((e) => e.id === echoId);
+            if (!target) return;
+            state.dimEchoesByChar[charId] = echoes.filter((e) => e.id !== echoId);
+            host.soulInkJournal(charId, { title: new Date().toLocaleDateString(), text: target.text, content: target.text, tags: ['Personal', 'Echo Promoted'] });
+            addToast('Dim Echo inked into Journal!');
+        },
+        soulDismissDimEcho(charId, echoId) {
+            state.dimEchoesByChar[charId] = (state.dimEchoesByChar[charId] || []).filter((e) => e.id !== echoId);
+            emit();
+        },
+        soulPromoteCastSpark(charId, sparkId) {
+            const sparks = state.castSparksByChar[charId] || [];
+            const target = sparks.find((s) => s.id === sparkId);
+            if (!target) return;
+            state.castSparksByChar[charId] = sparks.filter((s) => s.id !== sparkId);
+            const norm = normalizeLoreEntry({
+                category: 'npc',
+                name: target.name,
+                keys: [target.name.toLowerCase()],
+                content: [target.role, target.relationshipToChar, target.currentArc].filter(Boolean).join('. ') || `Side character: ${target.name}`,
+                npcProfile: {
+                    role: target.role || '',
+                    relationshipToChar: target.relationshipToChar || '',
+                    personality: target.personality || '',
+                    coreAppearance: target.coreAppearance || '',
+                    defaultOutfit: target.defaultOutfit || '',
+                    currentArc: target.currentArc || '',
+                    facts: Array.isArray(target.facts) ? target.facts : [],
+                    linkedCharacterId: '',
+                },
+            });
+            if (norm) host.soulUpsertLore(charId, norm);
+            addToast(`NPC promoted: ${target.name}`);
+        },
+        soulDismissCastSpark(charId, sparkId) {
+            state.castSparksByChar[charId] = (state.castSparksByChar[charId] || []).filter((s) => s.id !== sparkId);
+            emit();
+        },
+        async soulArchiveThreadAsEpisode(charId, threadId) {
+            const char = state.characters.find((c) => c.id === charId);
+            const thread = state.threads.find((t) => t.id === (threadId || state.activeThreadId));
+            if (!char || !thread || !Array.isArray(thread.messages) || thread.messages.length < 4) {
+                addToast('Need at least 4 messages to archive an episode.');
+                return { ok: false };
+            }
+            const excerpt = thread.messages.slice(-28)
+                .map((m) => `${m.role === 'user' ? (state.settings.userName || 'Master') : char.name}: ${String(m.content || '').slice(0, 260)}`)
+                .join('\n');
+            const existingEps = (state.lorebookByChar[charId] || []).filter((l) => l.category === 'episode').map((l) => l.name);
+            const { systemPrompt, prompt } = buildEpisodeCompilePrompt({
+                charName: char.name,
+                userName: state.settings.userName || 'Master',
+                recentExcerpt: excerpt,
+                locationHint: char.liveLocation?.place || '',
+                existingEpisodeNames: existingEps,
+            });
+            const res = await runOobWithRetry(`${systemPrompt}\n\n${prompt}`, {
+                kind: 'episodeCompile',
+                scopeKey: charId,
+                maxTokens: 768,
+                temperature: 0.35,
+                maxRetries: 0,
+                cooldownMs: 0,
+                validate: (t) => Boolean(parseEpisodeCompileResponse(t)),
+            });
+            const parsed = res.ok ? parseEpisodeCompileResponse(res.text) : null;
+            if (!parsed || !parsed.shouldCreate) {
+                addToast('No distinct episode arc detected yet.');
+                return { ok: false };
+            }
+            const epEntry = normalizeLoreEntry({
+                category: 'episode',
+                name: parsed.name,
+                keys: parsed.keys,
+                secondaryKeys: parsed.secondaryKeys,
+                content: parsed.content,
+                episodeMeta: {
+                    threadId: thread.id,
+                    date: new Date().toISOString().slice(0, 10),
+                    cast: parsed.cast,
+                    location: parsed.location,
+                },
+            });
+            if (epEntry) host.soulUpsertLore(charId, epEntry);
+            addToast(`EPISODE ARCHIVED: ${parsed.name}`);
+            return { ok: true, entry: epEntry };
+        },
+        async generateNpcPortrait({ prompt, negativePrompt = '', onProgress = null, signal = null } = {}) {
+            const dataUrl = await generateImage(String(prompt || ''), String(negativePrompt || ''), {
+                onProgress: typeof onProgress === 'function' ? onProgress : undefined,
+                signal: signal || undefined,
+            });
+            if (!dataUrl) throw new Error('Image generator returned empty image.');
+            return dataUrl;
+        },
+        async promoteNpcToCharacter({ originCharId, loreEntryId, portraitDataUrl = '', onProgress = null, onDelta = null, signal = null } = {}) {
+            const originChar = state.characters.find((c) => c.id === originCharId);
+            const loreList = state.lorebookByChar[originCharId] || [];
+            const npcEntry = loreList.find((l) => l.id === loreEntryId);
+            if (!originChar || !npcEntry) {
+                return { ok: false, error: 'NPC entry not found.' };
+            }
+            onProgress?.('awakening');
+            const activeThread = state.threads.find((t) => t.characterId === originCharId);
+            const recentContext = activeThread
+                ? activeThread.messages.slice(-12).map((m) => `${m.role === 'user' ? (state.settings.userName || 'Master') : originChar.name}: ${String(m.content || '').slice(0, 240)}`).join('\n')
+                : '';
+            const { systemPrompt, prompt } = buildSoulBirthPrompt({
+                npcEntry,
+                originCharacter: originChar,
+                userName: state.settings.userName || 'Master',
+                recentContext,
+            });
+            let forged = null;
+            try {
+                onProgress?.('forging');
+                const raw = await callLlm(
+                    [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
+                    { onDelta, signal, stream: true },
+                );
+                forged = parseSoulBirthResponse(raw, { npcEntry, originCharacter: originChar });
+            } catch { /* fall back gracefully */ }
+            if (!forged) {
+                forged = buildFallbackSoulBirthCard({ npcEntry, originCharacter: originChar });
+            }
+            onProgress?.('linking');
+            const newChar = createBlankCharacter({
+                ...forged,
+                avatarDataUrl: String(portraitDataUrl || '').trim(),
+            });
+            state.characters = [newChar, ...state.characters.filter((c) => c.id !== newChar.id)];
+            state.lorebookByChar[originCharId] = loreList.map((l) => (
+                l.id === loreEntryId
+                    ? {
+                        ...l,
+                        npcProfile: { ...(l.npcProfile || {}), linkedCharacterId: newChar.id },
+                        updatedAt: Date.now(),
+                    }
+                    : l
+            ));
+            const recip = buildReciprocalOriginNpcLore({
+                originCharacter: originChar,
+                originRelationshipSummary: forged.originRelationshipSummary,
+            });
+            if (recip) {
+                state.lorebookByChar[newChar.id] = [recip];
+            }
+            ensureThread(newChar.id);
+            emit();
+            pushLiveSync({ characterIds: [originCharId, newChar.id], loreCharIds: [originCharId, newChar.id] });
+            onProgress?.('born');
+            addToast(`SOUL AWAKENED: ${newChar.name}`);
+            return {
+                ok: true,
+                character: newChar,
+                report: {
+                    name: newChar.name,
+                    subtitle: newChar.subtitle,
+                    originName: originChar.name,
+                    linked: true,
+                },
+            };
         },
         async logMemoryNow(charId, threadId) {
             const char = state.characters.find((c) => c.id === charId);

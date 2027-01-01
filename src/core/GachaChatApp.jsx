@@ -99,16 +99,20 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         return () => window.removeEventListener('resize', onResize);
     }, []);
 
-    // Auto-show M.I.K.A. Proxy Getting Started on first boot, or What's New after version bump
+    const currentAppVersion = host?.platform === 'vscode-den' ? '0.44.0' : GACHACHAT_VERSION;
+
+    // Auto-show M.I.K.A. Proxy Getting Started on first boot, or What's New once per version update
     useEffect(() => {
         if (!state.loaded || !bootDone || guideAutoCheckedRef.current) return;
         guideAutoCheckedRef.current = true;
+        const seenVer = Number(state.settings.seenTutorialVersion) || 0;
+        const dismissedVer = String(state.settings.dismissedUpdateVersion || '').trim();
         if (!state.settings.hasSeenTutorial) {
             setGuideModal('guide');
-        } else if ((Number(state.settings.seenTutorialVersion) || 0) < GC_TUTORIAL_VERSION) {
+        } else if (seenVer < GC_TUTORIAL_VERSION || dismissedVer !== currentAppVersion) {
             setGuideModal('changelog');
         }
-    }, [state.loaded, bootDone, state.settings.hasSeenTutorial, state.settings.seenTutorialVersion]);
+    }, [state.loaded, bootDone, state.settings.hasSeenTutorial, state.settings.seenTutorialVersion, state.settings.dismissedUpdateVersion, currentAppVersion]);
 
     // Drag-to-resize splitter for 2-pane desktop/theater Inbox pane
     useEffect(() => {
@@ -398,6 +402,9 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                     lorebookByChar={state.lorebookByChar}
                     journalByChar={state.journalByChar}
                     soulFilesByChar={state.soulFilesByChar}
+                    dimEchoesByChar={state.dimEchoesByChar || {}}
+                    castSparksByChar={state.castSparksByChar || {}}
+                    activeThreadId={state.activeThreadId || ''}
                     host={host}
                     onSelectCharacter={(id) => setSoulCharId(id)}
                     onImportComplete={handleImportComplete}
@@ -662,12 +669,13 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                 <GuideModal
                     initialTab={guideModal}
                     appTitle={host?.platform === 'vscode-den' ? "MIKA'S DEN" : (runtimePlatform.isLaylaPc ? 'GACHACHAT PC' : 'GACHACHAT')}
-                    version={host?.platform === 'vscode-den' ? '0.43.10' : GACHACHAT_VERSION}
+                    version={currentAppVersion}
                     onClose={() => {
                         setGuideModal(null);
                         host.updateSettings?.({
                             hasSeenTutorial: true,
                             seenTutorialVersion: GC_TUTORIAL_VERSION,
+                            dismissedUpdateVersion: currentAppVersion,
                         });
                     }}
                 />

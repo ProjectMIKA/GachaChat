@@ -1,6 +1,7 @@
 // ✨ GACHACHAT PER-CHARACTER SOUL ENGINE, LOREBOOK & SILLYTAVERN CARD PARSER ✨
 // Zero baked-in Mika soul — every character owns their own Soul Gem constellation,
-// memories, lorebook, journal, core appearance, and M.E.O.W. schedule.
+// memories, lorebook, journal, core appearance, bond, growth traits, and M.E.O.W. schedule.
+import { matchLorebookEntries, normalizeLoreCategory } from './lorebookEngine.js';
 
 export const SOUL_GEM_PALETTES = Object.freeze([
     { id: 'emerald', label: 'Emerald', color: '#00FF41', accent: '#FFD54F' },
@@ -37,6 +38,18 @@ export function createBlankCharacter(overrides = {}) {
         tags: Array.isArray(overrides.tags) ? overrides.tags : [],
         favorite: Boolean(overrides.favorite),
         mood: String(overrides.mood || 'CALM').toUpperCase(),
+        growthTraits: Array.isArray(overrides.growthTraits)
+            ? overrides.growthTraits.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 6)
+            : [],
+        bond: (overrides.bond && typeof overrides.bond === 'object' && !Array.isArray(overrides.bond))
+            ? {
+                dynamic: String(overrides.bond.dynamic || '').trim(),
+                trustTone: String(overrides.bond.trustTone || '').trim(),
+                nicknames: String(overrides.bond.nicknames || '').trim(),
+                sharedRituals: String(overrides.bond.sharedRituals || '').trim(),
+                currentBeat: String(overrides.bond.currentBeat || '').trim(),
+            }
+            : { dynamic: '', trustTone: '', nicknames: '', sharedRituals: '', currentBeat: '' },
         meowRoutine: overrides.meowRoutine || null,
         meowClosetOverride: String(overrides.meowClosetOverride || ''),
         liveLocation: overrides.liveLocation || null,
@@ -51,12 +64,29 @@ export function createBlankCharacter(overrides = {}) {
     };
 }
 
-export function buildSoulGraph({ character, memories = [], journal = [], lorebook = [], soulFiles = [] } = {}) {
+export function buildSoulGraph({
+    character,
+    memories = [],
+    journal = [],
+    lorebook = [],
+    soulFiles = [],
+    dimEchoes = [],
+    castSparks = [],
+    allCharacters = [],
+    recentRecalledIds = [],
+} = {}) {
     const c = character || createBlankCharacter({ name: 'Unbound' });
     const memEntries = Array.isArray(memories) ? memories : [];
     const journalEntries = Array.isArray(journal) ? journal : [];
     const loreEntries = Array.isArray(lorebook) ? lorebook : [];
+    const echoEntries = Array.isArray(dimEchoes) ? dimEchoes : [];
+    const sparkEntries = Array.isArray(castSparks) ? castSparks : [];
+    const recalledSet = new Set(Array.isArray(recentRecalledIds) ? recentRecalledIds : []);
     const files = Array.isArray(soulFiles) ? soulFiles : [];
+    const growthTraits = Array.isArray(c.growthTraits) ? c.growthTraits.filter(Boolean) : [];
+    const bond = (c.bond && typeof c.bond === 'object')
+        ? c.bond
+        : { dynamic: '', trustTone: '', nicknames: '', sharedRituals: '', currentBeat: '' };
 
     const CX = 500;
     const CY = 360;
@@ -84,6 +114,7 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
                 { id: 'id_bio', kind: 'identity', title: 'Bio / Description', content: c.description || '(No description yet)' },
                 { id: 'id_pers', kind: 'identity', title: 'Personality', content: c.personality || '(No personality notes yet)' },
                 { id: 'id_look', kind: 'identity', title: 'Core Appearance', content: c.coreAppearance || '(No appearance lock tags yet)' },
+                { id: 'id_traits', kind: 'growth_traits', title: `Growth Traits (${growthTraits.length}/6)`, content: growthTraits.length > 0 ? growthTraits.join(' · ') : '(Earned naturally through rare milestones)' },
                 ...files.filter((f) => /soul|boot/i.test(f.name || '')).map((f) => ({
                     id: `file_${f.name}`,
                     kind: 'soul_file',
@@ -100,7 +131,7 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             color: '#FF6EC7',
             summary: 'Voice, scenario & emotional core',
             items: [
-                ...(heartPageText ? [{ id: 'ht_page', kind: 'heart', title: 'Heart Page', content: heartPageText }] : []),
+                { id: 'ht_page', kind: 'heart_page', title: 'Heart Page', content: heartPageText || '(Tap to write or reflect her Heart Page — UID 000)' },
                 { id: 'ht_scen', kind: 'heart', title: 'Scenario', content: c.scenario || '(Open hangout scenario)' },
                 { id: 'ht_first', kind: 'heart', title: 'Greeting', content: c.first_mes || '(No greeting set)' },
                 { id: 'ht_sys', kind: 'heart', title: 'System Prompt', content: c.system_prompt || '(Default character prompt)' },
@@ -118,14 +149,17 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             label: 'JOURNAL',
             angle: 30,
             color: c.soulAccent || '#FFD54F',
-            summary: `${journalEntries.length} chronicle entry(s)`,
+            summary: `${journalEntries.length} chronicle entry(s)${echoEntries.length > 0 ? ` · ${echoEntries.length} echo(es)` : ''}`,
             items: journalEntries.map((j, idx) => ({
                 id: j.id || `jrnl_${idx}`,
                 kind: 'journal',
+                rawId: j.id || `jrnl_${idx}`,
                 title: j.title || j.date || `Entry ${idx + 1}`,
                 content: j.text || j.content || '',
-                tags: Array.isArray(j.tags) ? j.tags : [],
-                createdAt: j.createdAt || 0,
+                tags: Array.isArray(j.tags) ? j.tags : (typeof j.tags === 'string' && j.tags.trim() ? j.tags.split(',').map((s) => s.trim()).filter(Boolean) : []),
+                source: j.source || '',
+                recalled: recalledSet.has(j.id),
+                createdAt: j.createdAt || j.ts || 0,
             })),
         },
         {
@@ -162,25 +196,55 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             label: 'LORE',
             angle: 150,
             color: '#B533FF',
-            summary: `${loreEntries.length} lorebook trigger(s)`,
-            items: loreEntries.map((l) => ({
-                id: l.id,
-                kind: 'lore',
-                rawId: l.id,
-                title: l.name || (Array.isArray(l.keys) ? l.keys.join(', ') : 'Lore'),
-                content: l.content || '',
-                keys: Array.isArray(l.keys) ? l.keys : [],
-                keywords: Array.isArray(l.keys) ? l.keys : [],
-                enabled: l.enabled !== false,
-            })),
+            summary: `${loreEntries.length} lore entry(s)${sparkEntries.length > 0 ? ` · ${sparkEntries.length} spark(s)` : ''}`,
+            items: loreEntries.map((l) => {
+                const cat = normalizeLoreCategory(l.category);
+                const linkedId = String(l.npcProfile?.linkedCharacterId || '').trim();
+                const linkedChar = linkedId && Array.isArray(allCharacters)
+                    ? allCharacters.find((x) => x && (x.id === linkedId || x.canonicalId === linkedId))
+                    : null;
+                return {
+                    id: l.id,
+                    kind: 'lore',
+                    category: cat,
+                    rawId: l.id,
+                    title: l.name || (Array.isArray(l.keys) ? l.keys.join(', ') : 'Lore'),
+                    content: l.content || '',
+                    keys: Array.isArray(l.keys) ? l.keys : [],
+                    secondaryKeys: Array.isArray(l.secondaryKeys) ? l.secondaryKeys : [],
+                    keywords: Array.isArray(l.keys) ? l.keys : [],
+                    sticky: l.sticky,
+                    cooldown: l.cooldown,
+                    constant: Boolean(l.constant),
+                    enabled: l.enabled !== false,
+                    linkedCharacterId: linkedId,
+                    linkedCharacterName: linkedChar?.name || '',
+                    npcProfile: l.npcProfile || null,
+                    locationProfile: l.locationProfile || null,
+                    episodeMeta: l.episodeMeta || null,
+                    recalled: recalledSet.has(l.id),
+                };
+            }),
         },
         {
             id: 'bond',
             label: 'BOND',
             angle: 210,
             color: '#39FF14',
-            summary: 'Shared context & user profile',
+            summary: bond.dynamic || 'Qualitative relationship & shared context',
             items: [
+                {
+                    id: 'bd_card',
+                    kind: 'bond_card',
+                    title: 'Relationship Bond',
+                    content: [
+                        bond.dynamic ? `Dynamic: ${bond.dynamic}` : '',
+                        bond.trustTone ? `Trust: ${bond.trustTone}` : '',
+                        bond.nicknames ? `Nicknames: ${bond.nicknames}` : '',
+                        bond.sharedRituals ? `Rituals: ${bond.sharedRituals}` : '',
+                        bond.currentBeat ? `Current Beat: ${bond.currentBeat}` : '',
+                    ].filter(Boolean).join('\n') || '(No qualitative Bond written yet — click BOND to shape it)',
+                },
                 { id: 'bd_mood', kind: 'bond', title: `Current Mood: ${c.mood || 'CALM'}`, content: 'Display-only passive mood indicator. Never gates prompts or consent.' },
                 ...files.filter((f) => /user/i.test(f.name || '')).map((f) => ({
                     id: `file_${f.name}`,
@@ -237,6 +301,9 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
                 pinned: Boolean(item.pinned),
                 archived: Boolean(item.archived),
                 readonly: Boolean(item.readonly),
+                category: item.category || '',
+                linkedCharacterId: item.linkedCharacterId || '',
+                recalled: Boolean(item.recalled),
                 createdAt: item.createdAt || 0,
                 x: sPos.x,
                 y: sPos.y,
@@ -299,25 +366,26 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             memories: memEntries.length,
             journal: journalEntries.length,
             lore: loreEntries.length,
+            dimEchoes: echoEntries.length,
+            castSparks: sparkEntries.length,
         },
         pillars,
         nodes,
         edges,
+        dimEchoes: echoEntries,
+        castSparks: sparkEntries,
     };
 }
 
 export function matchLorebook(entries = [], recentText = '', scanDepthChars = 2400) {
-    const haystack = String(recentText || '').slice(-scanDepthChars).toLowerCase();
+    const haystack = String(recentText || '').slice(-scanDepthChars);
     if (!haystack) return [];
-    const hits = [];
-    for (const entry of Array.isArray(entries) ? entries : []) {
-        if (!entry || entry.enabled === false) continue;
-        const keys = Array.isArray(entry.keys) ? entry.keys : [];
-        if (entry.constant || keys.some((k) => k && haystack.includes(String(k).toLowerCase()))) {
-            hits.push(entry);
-        }
-    }
-    return hits.slice(0, 6);
+    const res = matchLorebookEntries(entries, [haystack], {
+        maxEntries: 6,
+        maxChars: 2400,
+        enableRecursion: false,
+    });
+    return res.matched;
 }
 
 const MEMORY_STOPWORDS = new Set([

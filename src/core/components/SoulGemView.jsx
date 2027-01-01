@@ -6,14 +6,17 @@ import { buildSoulGraph, SOUL_GEM_PALETTES } from '../engines/soulEngine.js';
 import {
     BackIcon,
     CloseIcon,
+    LinkIcon,
     PlusIcon,
     RefreshIcon,
+    SoulGemIcon,
     StarIcon,
     TrashIcon,
     UploadIcon,
     ZoomInIcon,
     ZoomOutIcon,
 } from './Icons.jsx';
+import SoulBirthModal from './SoulBirthModal.jsx';
 
 const CX = 500;
 const CY = 360;
@@ -201,6 +204,9 @@ export default function SoulGemView({
     lorebookByChar = {},
     journalByChar = {},
     soulFilesByChar = {},
+    dimEchoesByChar = {},
+    castSparksByChar = {},
+    activeThreadId = '',
     host,
     onSelectCharacter,
     onImportComplete,
@@ -274,10 +280,33 @@ export default function SoulGemView({
     const [memText, setMemText] = useState('');
     const [memKeys, setMemKeys] = useState('');
     const [loreKey, setLoreKey] = useState('');
+    const [loreSecondaryKey, setLoreSecondaryKey] = useState('');
+    const [loreName, setLoreName] = useState('');
+    const [loreCategory, setLoreCategory] = useState('canon');
     const [loreBody, setLoreBody] = useState('');
+    const [loreSticky, setLoreSticky] = useState('');
+    const [loreCooldown, setLoreCooldown] = useState('');
+    const [loreCoreAppearance, setLoreCoreAppearance] = useState('');
+    const [loreDefaultOutfit, setLoreDefaultOutfit] = useState('');
+    const [loreVisualAnchors, setLoreVisualAnchors] = useState('');
+    const [loreIndoor, setLoreIndoor] = useState(false);
+    const [loreTab, setLoreTab] = useState('all');
+    const [sparksOpen, setSparksOpen] = useState(true);
+    const [archivingEpisode, setArchivingEpisode] = useState(false);
+    const [birthNpc, setBirthNpc] = useState(null);
     const [journalText, setJournalText] = useState('');
+    const [journalFilter, setJournalFilter] = useState('');
+    const [journalSourceFilter, setJournalSourceFilter] = useState('all');
+    const [echoesOpen, setEchoesOpen] = useState(true);
+    const [heartDraft, setHeartDraft] = useState('');
+    const [reflectingHeart, setReflectingHeart] = useState(false);
+    const [traitDraft, setTraitDraft] = useState('');
+    const [bondDraft, setBondDraft] = useState({ dynamic: '', trustTone: '', nicknames: '', sharedRituals: '', currentBeat: '' });
     const [memFilter, setMemFilter] = useState('');
     const [archiveOpen, setArchiveOpen] = useState(false);
+
+    const charDimEchoes = useMemo(() => (Array.isArray(dimEchoesByChar[character?.id]) ? dimEchoesByChar[character.id] : []), [dimEchoesByChar, character?.id]);
+    const charCastSparks = useMemo(() => (Array.isArray(castSparksByChar[character?.id]) ? castSparksByChar[character.id] : []), [castSparksByChar, character?.id]);
 
     const graph = useMemo(() => buildSoulGraph({
         character,
@@ -285,7 +314,27 @@ export default function SoulGemView({
         lorebook: lorebookByChar[character?.id] || [],
         journal: journalByChar[character?.id] || [],
         soulFiles: soulFilesByChar[character?.id] || [],
-    }), [character, memoriesByChar, lorebookByChar, journalByChar, soulFilesByChar]);
+        dimEchoes: charDimEchoes,
+        castSparks: charCastSparks,
+        allCharacters: characters,
+    }), [character, memoriesByChar, lorebookByChar, journalByChar, soulFilesByChar, charDimEchoes, charCastSparks, characters]);
+
+    useEffect(() => {
+        const list = Array.isArray(journalByChar[character?.id]) ? journalByChar[character.id] : [];
+        const heart = list.find((j) => /heart\s*page/i.test(String(j?.title || j?.id || '')));
+        setHeartDraft(String(heart?.text || heart?.content || ''));
+    }, [character?.id, journalByChar]);
+
+    useEffect(() => {
+        const b = character?.bond && typeof character.bond === 'object' ? character.bond : {};
+        setBondDraft({
+            dynamic: String(b.dynamic || ''),
+            trustTone: String(b.trustTone || ''),
+            nicknames: String(b.nicknames || ''),
+            sharedRituals: String(b.sharedRituals || ''),
+            currentBeat: String(b.currentBeat || ''),
+        });
+    }, [character?.id, character?.bond]);
 
     const nodeMap = useMemo(() => {
         const map = new Map();
@@ -301,21 +350,43 @@ export default function SoulGemView({
     // collapsed ARCHIVE section (entries the strata engine graduated out of live recall).
     // Platforms without archived entries (GachaChat phone) render byte-identically.
     const pillarItems = useMemo(() => {
-        if (!openedNode || openedNode.kind !== 'pillar') return { isMemories: false, live: [], archived: [] };
+        if (!openedNode || openedNode.kind !== 'pillar') return { isMemories: false, isLore: false, isJournal: false, live: [], archived: [] };
         const all = Array.isArray(openedNode.items) ? openedNode.items : [];
-        if (openedNode.id !== 'memories') return { isMemories: false, live: all, archived: [] };
-        const q = memFilter.trim().toLowerCase();
-        const filtered = !q ? all : all.filter((it) => (
-            String(it.content || '').toLowerCase().includes(q)
-            || String(it.title || '').toLowerCase().includes(q)
-            || (Array.isArray(it.keywords) ? it.keywords.join(' ').toLowerCase().includes(q) : false)
-        ));
-        return {
-            isMemories: true,
-            live: filtered.filter((it) => !it.archived),
-            archived: filtered.filter((it) => it.archived),
-        };
-    }, [openedNode, memFilter]);
+        if (openedNode.id === 'memories') {
+            const q = memFilter.trim().toLowerCase();
+            const filtered = !q ? all : all.filter((it) => (
+                String(it.content || '').toLowerCase().includes(q)
+                || String(it.title || '').toLowerCase().includes(q)
+                || (Array.isArray(it.keywords) ? it.keywords.join(' ').toLowerCase().includes(q) : false)
+            ));
+            return {
+                isMemories: true,
+                isLore: false,
+                isJournal: false,
+                live: filtered.filter((it) => !it.archived),
+                archived: filtered.filter((it) => it.archived),
+            };
+        }
+        if (openedNode.id === 'lore') {
+            const filtered = loreTab === 'all' ? all : all.filter((it) => (it.category || 'canon') === loreTab);
+            return { isMemories: false, isLore: true, isJournal: false, live: filtered, archived: [] };
+        }
+        if (openedNode.id === 'journal') {
+            const q = journalFilter.trim().toLowerCase();
+            const filtered = all.filter((it) => {
+                if (journalSourceFilter === 'personal') {
+                    const src = String(it.source || '').toLowerCase();
+                    if (src && src !== 'personal') return false;
+                }
+                if (!q) return true;
+                return String(it.content || '').toLowerCase().includes(q)
+                    || String(it.title || '').toLowerCase().includes(q)
+                    || (Array.isArray(it.tags) ? it.tags.join(' ').toLowerCase().includes(q) : false);
+            });
+            return { isMemories: false, isLore: false, isJournal: true, live: filtered, archived: [] };
+        }
+        return { isMemories: false, isLore: false, isJournal: false, live: all, archived: [] };
+    }, [openedNode, memFilter, loreTab, journalFilter, journalSourceFilter]);
     const echoNode = echoId ? (nodeMap.get(echoId) || null) : null;
     const showBgEcho = Boolean(hoveredId && !openedId && echoNode);
 
@@ -561,14 +632,104 @@ export default function SoulGemView({
     const handleAddLore = async () => {
         if (!character || !loreBody.trim()) return;
         const keys = loreKey.split(',').map((s) => s.trim()).filter(Boolean);
-        await host.soulUpsertLore?.(character.id, {
-            name: keys[0] || 'Lore Entry',
+        const secondaryKeys = loreSecondaryKey.split(',').map((s) => s.trim()).filter(Boolean);
+        const entry = {
+            category: loreCategory,
+            name: loreName.trim() || keys[0] || 'Lore Entry',
             keys,
+            secondaryKeys,
             content: loreBody.trim(),
             enabled: true,
-        });
+            ...(loreSticky.trim() !== '' && Number.isFinite(Number(loreSticky)) ? { sticky: Math.max(0, Number(loreSticky)) } : {}),
+            ...(loreCooldown.trim() !== '' && Number.isFinite(Number(loreCooldown)) ? { cooldown: Math.max(0, Number(loreCooldown)) } : {}),
+            ...(loreCategory === 'npc' ? {
+                npcProfile: {
+                    coreAppearance: loreCoreAppearance.trim(),
+                    defaultOutfit: loreDefaultOutfit.trim(),
+                    facts: [],
+                    linkedCharacterId: '',
+                },
+            } : {}),
+            ...(loreCategory === 'location' ? {
+                locationProfile: {
+                    indoor: loreIndoor,
+                    visualAnchors: loreVisualAnchors.trim(),
+                    atmosphere: '',
+                },
+            } : {}),
+        };
+        await host.soulUpsertLore?.(character.id, entry);
+        setLoreName('');
         setLoreKey('');
+        setLoreSecondaryKey('');
         setLoreBody('');
+        setLoreSticky('');
+        setLoreCooldown('');
+        setLoreCoreAppearance('');
+        setLoreDefaultOutfit('');
+        setLoreVisualAnchors('');
+        setLoreIndoor(false);
+    };
+
+    const handleToggleLoreEnabled = (item) => {
+        if (!character || !item) return;
+        const rawList = lorebookByChar[character.id] || [];
+        const full = rawList.find((l) => l.id === (item.rawId || item.id));
+        if (!full) return;
+        host.soulUpsertLore?.(character.id, { ...full, enabled: full.enabled === false });
+    };
+
+    const handleOpenBirthForLoreItem = (item) => {
+        if (!character || !item) return;
+        const rawList = lorebookByChar[character.id] || [];
+        const full = rawList.find((l) => l.id === (item.rawId || item.id)) || item;
+        setBirthNpc(full);
+    };
+
+    const handleArchiveEpisode = async () => {
+        if (!character || !host?.soulArchiveThreadAsEpisode || archivingEpisode) return;
+        setArchivingEpisode(true);
+        try {
+            await host.soulArchiveThreadAsEpisode(character.id, activeThreadId);
+        } finally {
+            setArchivingEpisode(false);
+        }
+    };
+
+    const handleSaveHeart = async () => {
+        if (!character) return;
+        await host.soulUpdateHeartPage?.(character.id, heartDraft);
+    };
+
+    const handleReflectHeart = async () => {
+        if (!character || !host?.soulReflectHeartPage || reflectingHeart) return;
+        setReflectingHeart(true);
+        try {
+            const res = await host.soulReflectHeartPage(character.id);
+            if (res?.ok && res.content) setHeartDraft(res.content);
+        } finally {
+            setReflectingHeart(false);
+        }
+    };
+
+    const handleAddGrowthTrait = () => {
+        if (!character || !traitDraft.trim()) return;
+        const cur = Array.isArray(character.growthTraits) ? character.growthTraits : [];
+        if (cur.length >= 6) return;
+        const next = [...cur, traitDraft.trim().slice(0, 48)];
+        host.soulUpdateGrowthTraits?.(character.id, next);
+        setTraitDraft('');
+    };
+
+    const handleRemoveGrowthTrait = (trait) => {
+        if (!character) return;
+        const cur = Array.isArray(character.growthTraits) ? character.growthTraits : [];
+        host.soulUpdateGrowthTraits?.(character.id, cur.filter((t) => t !== trait));
+    };
+
+    const handleSaveBond = () => {
+        if (!character) return;
+        host.soulUpdateBond?.(character.id, bondDraft);
     };
 
     const handleAddJournal = async () => {
@@ -873,25 +1034,48 @@ export default function SoulGemView({
                         {/* Orbiting sub-module shards (journal, memories, lore, soul files, identity fields) */}
                         {(graph.nodes || []).map((n) => {
                             const isHot = hoveredId === n.id || openedId === n.id;
+                            const isNpc = n.kind === 'lore' && n.category === 'npc';
+                            const isLoc = n.kind === 'lore' && n.category === 'location';
+                            const isEp = n.kind === 'lore' && n.category === 'episode';
+                            const hasLinkHalo = isNpc && Boolean(n.linkedCharacterId);
+                            const strokeCol = n.pinned ? graph.soulAccent : (n.recalled ? '#FFFFFF' : n.color);
                             return (
                                 <g
                                     key={n.id}
                                     transform={`translate(${n.x}, ${n.y})`}
                                     role="button"
                                     tabIndex={0}
-                                    style={{ cursor: 'pointer' }}
+                                    style={{ cursor: 'pointer', opacity: n.enabled === false ? 0.48 : 1 }}
                                     onMouseEnter={() => { setHoveredId(n.id); setEchoId(n.id); }}
                                     onMouseLeave={() => setHoveredId('')}
                                     onClick={() => focusNode(n.id)}
                                 >
-                                    <circle r={isHot ? 18 : 11} fill={n.color} fillOpacity={isHot ? 0.25 : 0.08} />
-                                    <polygon
-                                        points={n.pinned ? '0,-9 8,-3 5,8 -5,8 -8,-3' : '0,-7.5 7.5,0 0,7.5 -7.5,0'}
-                                        fill="#060E09"
-                                        stroke={n.pinned ? graph.soulAccent : n.color}
-                                        strokeWidth={isHot ? 2 : 1.2}
-                                    />
-                                    <circle r={isHot ? 2.6 : 1.8} fill={n.pinned ? graph.soulAccent : n.color} />
+                                    <circle r={isHot ? 18 : (n.recalled ? 15 : 11)} fill={n.color} fillOpacity={isHot ? 0.25 : (n.recalled ? 0.2 : 0.08)} />
+                                    {hasLinkHalo && (
+                                        <circle r="12.5" fill="none" stroke="#FFD54F" strokeWidth="1.2" strokeDasharray="3 2" opacity="0.92" />
+                                    )}
+                                    {isNpc ? (
+                                        <>
+                                            <circle r="8" fill="#060E09" stroke={strokeCol} strokeWidth={isHot ? 2 : 1.3} />
+                                            <circle r="4.2" fill="none" stroke={hasLinkHalo ? '#FFD54F' : strokeCol} strokeWidth="1.1" />
+                                        </>
+                                    ) : isLoc ? (
+                                        <>
+                                            <polygon points="0,-8.5 8.5,0 0,8.5 -8.5,0" fill="#060E09" stroke={strokeCol} strokeWidth={isHot ? 2 : 1.3} />
+                                            <line x1="-5" y1="0" x2="5" y2="0" stroke={strokeCol} strokeWidth="0.9" opacity="0.7" />
+                                            <line x1="0" y1="-5" x2="0" y2="5" stroke={strokeCol} strokeWidth="0.9" opacity="0.7" />
+                                        </>
+                                    ) : isEp ? (
+                                        <polygon points="0,-8.5 7.4,-4.2 7.4,4.2 0,8.5 -7.4,4.2 -7.4,-4.2" fill="#060E09" stroke={strokeCol} strokeWidth={isHot ? 2 : 1.3} />
+                                    ) : (
+                                        <polygon
+                                            points={n.pinned ? '0,-9 8,-3 5,8 -5,8 -8,-3' : '0,-7.5 7.5,0 0,7.5 -7.5,0'}
+                                            fill="#060E09"
+                                            stroke={strokeCol}
+                                            strokeWidth={isHot ? 2 : 1.2}
+                                        />
+                                    )}
+                                    <circle r={isHot ? 2.5 : 1.7} fill={hasLinkHalo ? '#FFD54F' : strokeCol} />
                                     <text
                                         y="17"
                                         textAnchor="middle"
@@ -1012,8 +1196,52 @@ export default function SoulGemView({
                                         </div>
                                     )}
                                     {openedNode.kind === 'lore' && character && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                                            {openedNode.category === 'npc' && openedNode.npcProfile && (
+                                                <div style={{ fontSize: 10.5, padding: 8, borderRadius: 8, background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', display: 'grid', gap: 3 }}>
+                                                    {openedNode.npcProfile.role && <div><strong>Role:</strong> {openedNode.npcProfile.role}</div>}
+                                                    {openedNode.npcProfile.coreAppearance && <div><strong>Appearance Lock:</strong> {openedNode.npcProfile.coreAppearance}</div>}
+                                                    {openedNode.npcProfile.defaultOutfit && <div><strong>Outfit:</strong> {openedNode.npcProfile.defaultOutfit}</div>}
+                                                    {openedNode.npcProfile.currentArc && <div><strong>Current Arc:</strong> {openedNode.npcProfile.currentArc}</div>}
+                                                    {Array.isArray(openedNode.npcProfile.facts) && openedNode.npcProfile.facts.length > 0 && (
+                                                        <div><strong>Facts:</strong> {openedNode.npcProfile.facts.join(' · ')}</div>
+                                                    )}
+                                                </div>
+                                            )}
+                                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                                {openedNode.category === 'npc' && (
+                                                    openedNode.linkedCharacterId ? (
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn"
+                                                            style={{ borderColor: '#FFD54F', color: '#FFD54F' }}
+                                                            onClick={() => { onSelectCharacter?.(openedNode.linkedCharacterId); setOpenedId(''); }}
+                                                        >
+                                                            <LinkIcon size={11} /> OPEN {String(openedNode.linkedCharacterName || 'LINKED SOUL').toUpperCase()}
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            className="gc-btn"
+                                                            style={{ borderColor: '#FFD54F', color: '#FFD54F' }}
+                                                            onClick={() => handleOpenBirthForLoreItem(openedNode)}
+                                                        >
+                                                            <SoulGemIcon size={11} color={graph.soulColor} accent="#FFD54F" /> AWAKEN SOUL
+                                                        </button>
+                                                    )
+                                                )}
+                                                <button type="button" className="gc-btn gc-btn-ghost" onClick={() => handleToggleLoreEnabled(openedNode)}>
+                                                    {openedNode.enabled === false ? 'ENABLE' : 'DISABLE'}
+                                                </button>
+                                                <button type="button" className="gc-btn gc-btn-danger" onClick={() => { host.soulDeleteLore?.(character.id, openedNode.rawId); setOpenedId('lore'); }}>
+                                                    <TrashIcon size={11} /> DELETE
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                    {openedNode.kind === 'journal' && character && typeof host?.soulDeleteJournal === 'function' && (
                                         <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
-                                            <button type="button" className="gc-btn gc-btn-danger" onClick={() => { host.soulDeleteLore?.(character.id, openedNode.rawId); setOpenedId('lore'); }}>
+                                            <button type="button" className="gc-btn gc-btn-danger" onClick={() => { host.soulDeleteJournal(character.id, openedNode.rawId); setOpenedId('journal'); }}>
                                                 <TrashIcon size={11} /> DELETE
                                             </button>
                                         </div>
@@ -1066,14 +1294,201 @@ export default function SoulGemView({
                                 />
                             )}
 
+                            {/* Identity: Growth Traits pill editor */}
+                            {openedNode.kind === 'pillar' && openedNode.id === 'identity' && character && (
+                                <div className="gc-card" style={{ borderColor: `${openedNode.color}55` }}>
+                                    <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: openedNode.color, marginBottom: 6 }}>
+                                        GROWTH TRAITS ({Array.isArray(character.growthTraits) ? character.growthTraits.length : 0}/6)
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                                        {(Array.isArray(character.growthTraits) ? character.growthTraits : []).map((tr) => (
+                                            <span key={tr} className="gc-mono" style={{ fontSize: 10, padding: '3px 8px', borderRadius: 999, border: `1px solid ${openedNode.color}66`, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                                {tr}
+                                                <button type="button" style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, fontSize: 11 }} onClick={() => handleRemoveGrowthTrait(tr)}>×</button>
+                                            </span>
+                                        ))}
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <input
+                                            className="gc-input"
+                                            placeholder="Add earned trait (max 6)..."
+                                            value={traitDraft}
+                                            onChange={(e) => setTraitDraft(e.target.value)}
+                                            disabled={(character.growthTraits || []).length >= 6}
+                                        />
+                                        <button type="button" className="gc-btn" onClick={handleAddGrowthTrait} disabled={(character.growthTraits || []).length >= 6}>
+                                            <PlusIcon size={12} /> ADD
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Heart: editable Heart Page + Reflect from Journal */}
+                            {openedNode.kind === 'pillar' && openedNode.id === 'heart' && character && (
+                                <div className="gc-card" style={{ borderColor: `${openedNode.color}55` }}>
+                                    <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: openedNode.color, marginBottom: 6 }}>
+                                        HEART PAGE (UID 000)
+                                    </div>
+                                    <textarea
+                                        className="gc-textarea"
+                                        rows={3}
+                                        placeholder="Write her core emotional baseline — kept stably in Message #0..."
+                                        value={heartDraft}
+                                        onChange={(e) => setHeartDraft(e.target.value)}
+                                    />
+                                    <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                                        <button type="button" className="gc-btn" onClick={handleSaveHeart}>SAVE HEART PAGE</button>
+                                        {typeof host?.soulReflectHeartPage === 'function' && (
+                                            <button type="button" className="gc-btn gc-btn-ghost" onClick={handleReflectHeart} disabled={reflectingHeart}>
+                                                <RefreshIcon size={11} /> {reflectingHeart ? 'REFLECTING...' : 'REFLECT FROM JOURNAL'}
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Journal: search + source filter + Dim Echoes tray */}
+                            {openedNode.kind === 'pillar' && pillarItems.isJournal && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                        <input
+                                            className="gc-input"
+                                            style={{ flex: 1, minWidth: 160 }}
+                                            placeholder="search journal…"
+                                            value={journalFilter}
+                                            onChange={(e) => setJournalFilter(e.target.value)}
+                                        />
+                                        {['all', 'personal'].map((src) => (
+                                            <button
+                                                key={src}
+                                                type="button"
+                                                className={`gc-btn ${journalSourceFilter === src ? '' : 'gc-btn-ghost'}`}
+                                                style={{ fontSize: 9.5 }}
+                                                onClick={() => setJournalSourceFilter(src)}
+                                            >
+                                                {src.toUpperCase()}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    {charDimEchoes.length > 0 && (
+                                        <div className="gc-card" style={{ borderColor: `${graph.soulAccent}44` }}>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ width: '100%', justifyContent: 'space-between', fontSize: 10 }} onClick={() => setEchoesOpen((v) => !v)}>
+                                                <span>DIM ECHOES ({charDimEchoes.length})</span>
+                                                <span>{echoesOpen ? '▾' : '▸'}</span>
+                                            </button>
+                                            {echoesOpen && (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                                                    {charDimEchoes.map((echo, idx) => {
+                                                        const eid = echo.id || `echo_${idx}`;
+                                                        return (
+                                                            <div key={eid} style={{ fontSize: 10.5, padding: 6, borderRadius: 6, background: 'rgba(0,0,0,0.28)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                                                <div>{echo.text}</div>
+                                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 6 }}>
+                                                                    <span style={{ fontSize: 9, opacity: 0.65 }}>hits: {echo.hits || 1}</span>
+                                                                    <div style={{ display: 'flex', gap: 4 }}>
+                                                                        <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => host.soulPromoteDimEcho?.(character.id, eid)}>INK NOW</button>
+                                                                        <button type="button" className="gc-btn gc-btn-danger" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => host.soulDismissDimEcho?.(character.id, eid)}>DISMISS</button>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Lore: sub-category tabs + Archive Thread as Episode + Cast Sparks tray */}
+                            {openedNode.kind === 'pillar' && pillarItems.isLore && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+                                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                            {['all', 'npc', 'location', 'episode', 'canon'].map((tab) => (
+                                                <button
+                                                    key={tab}
+                                                    type="button"
+                                                    className={`gc-btn ${loreTab === tab ? '' : 'gc-btn-ghost'}`}
+                                                    style={{ fontSize: 9.5, padding: '3px 8px' }}
+                                                    onClick={() => setLoreTab(tab)}
+                                                >
+                                                    {tab.toUpperCase()}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        {typeof host?.soulArchiveThreadAsEpisode === 'function' && (
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={handleArchiveEpisode} disabled={archivingEpisode}>
+                                                {archivingEpisode ? 'COMPILING...' : 'ARCHIVE EPISODE'}
+                                            </button>
+                                        )}
+                                    </div>
+                                    {charCastSparks.length > 0 && (
+                                        <div className="gc-card" style={{ borderColor: '#FFD54F55' }}>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ width: '100%', justifyContent: 'space-between', fontSize: 10 }} onClick={() => setSparksOpen((v) => !v)}>
+                                                <span>CAST SPARKS ({charCastSparks.length})</span>
+                                                <span>{sparksOpen ? '▾' : '▸'}</span>
+                                            </button>
+                                            {sparksOpen && (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                                                    {charCastSparks.map((sp) => (
+                                                        <div key={sp.id || sp.name} style={{ fontSize: 10.5, padding: 6, borderRadius: 6, background: 'rgba(0,0,0,0.28)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                                            <div style={{ fontWeight: 700, color: '#FFD54F' }}>{sp.name} <span style={{ fontWeight: 400, opacity: 0.7 }}>({sp.hits || 1} sightings)</span></div>
+                                                            {(sp.role || sp.currentArc) && <div style={{ opacity: 0.8 }}>{[sp.role, sp.currentArc].filter(Boolean).join(' · ')}</div>}
+                                                            <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => host.soulPromoteCastSpark?.(character.id, sp.id)}>PROMOTE TO NPC</button>
+                                                                <button type="button" className="gc-btn gc-btn-danger" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => host.soulDismissCastSpark?.(character.id, sp.id)}>DISMISS</button>
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Bond: inline qualitative relationship card */}
+                            {openedNode.kind === 'pillar' && openedNode.id === 'bond' && character && (
+                                <div className="gc-card" style={{ borderColor: `${openedNode.color}55`, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                    <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: openedNode.color }}>
+                                        QUALITATIVE BOND (NON-GAMIFIED)
+                                    </div>
+                                    {[
+                                        ['dynamic', 'Dynamic (e.g., teasing confidante, sworn partner)'],
+                                        ['trustTone', 'Trust tone (e.g., effortless warmth, guarded respect)'],
+                                        ['nicknames', 'Shared nicknames'],
+                                        ['sharedRituals', 'Shared rituals / habits'],
+                                        ['currentBeat', 'Current story beat'],
+                                    ].map(([field, placeholder]) => (
+                                        <input
+                                            key={field}
+                                            className="gc-input"
+                                            placeholder={placeholder}
+                                            value={bondDraft[field]}
+                                            onChange={(e) => setBondDraft((prev) => ({ ...prev, [field]: e.target.value }))}
+                                        />
+                                    ))}
+                                    <button type="button" className="gc-btn" onClick={handleSaveBond}>SAVE BOND</button>
+                                </div>
+                            )}
+
                             {/* Pillar item list (LIVE stratum) */}
                             {openedNode.kind === 'pillar' && pillarItems.live.map((item) => {
                                 const shardId = `shard_${openedNode.id}_${item.id}`;
+                                const isNpcItem = openedNode.id === 'lore' && item.category === 'npc';
                                 return (
-                                    <div key={item.id} className="gc-card" style={{ borderColor: `${openedNode.color}44`, cursor: nodeMap.has(shardId) ? 'pointer' : 'default' }} onClick={() => nodeMap.has(shardId) && focusNode(shardId)}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                                            <span className="gc-mono" style={{ fontSize: 11, fontWeight: 700, color: openedNode.color }}>{item.title}</span>
-                                            <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
+                                    <div key={item.id} className="gc-card" style={{ borderColor: `${openedNode.color}44`, cursor: nodeMap.has(shardId) ? 'pointer' : 'default', opacity: item.enabled === false ? 0.55 : 1 }} onClick={() => nodeMap.has(shardId) && focusNode(shardId)}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                <span className="gc-mono" style={{ fontSize: 11, fontWeight: 700, color: openedNode.color }}>{item.title}</span>
+                                                {openedNode.id === 'lore' && (
+                                                    <span className="gc-mono" style={{ fontSize: 8.5, padding: '1px 5px', borderRadius: 4, border: `1px solid ${isNpcItem && item.linkedCharacterId ? '#FFD54F' : 'rgba(255,255,255,0.2)'}`, color: isNpcItem && item.linkedCharacterId ? '#FFD54F' : 'inherit' }}>
+                                                        {String(item.category || 'canon').toUpperCase()}{item.linkedCharacterId ? ' · LINKED' : ''}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
                                                 {openedNode.id === 'memories' && character && (
                                                     <>
                                                         <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px' }} onClick={() => host.soulTogglePinMemory?.(character.id, item.rawId || item.id)}>
@@ -1084,16 +1499,44 @@ export default function SoulGemView({
                                                         </button>
                                                     </>
                                                 )}
-                                                {openedNode.id === 'lore' && character && (
-                                                    <button type="button" className="gc-btn gc-btn-danger" style={{ padding: '2px 6px' }} onClick={() => host.soulDeleteLore?.(character.id, item.rawId || item.id)}>
+                                                {openedNode.id === 'journal' && character && typeof host?.soulDeleteJournal === 'function' && (
+                                                    <button type="button" className="gc-btn gc-btn-danger" style={{ padding: '2px 6px' }} onClick={() => host.soulDeleteJournal(character.id, item.rawId || item.id)}>
                                                         <TrashIcon size={11} />
                                                     </button>
+                                                )}
+                                                {openedNode.id === 'lore' && character && (
+                                                    <>
+                                                        {isNpcItem && (item.linkedCharacterId ? (
+                                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px', fontSize: 9, color: '#FFD54F', borderColor: '#FFD54F66' }} onClick={() => { onSelectCharacter?.(item.linkedCharacterId); setOpenedId(''); }}>
+                                                                <LinkIcon size={10} /> OPEN
+                                                            </button>
+                                                        ) : (
+                                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px', fontSize: 9, color: '#FFD54F', borderColor: '#FFD54F66' }} onClick={() => handleOpenBirthForLoreItem(item)}>
+                                                                AWAKEN
+                                                            </button>
+                                                        ))}
+                                                        <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => handleToggleLoreEnabled(item)}>
+                                                            {item.enabled === false ? 'ON' : 'OFF'}
+                                                        </button>
+                                                        <button type="button" className="gc-btn gc-btn-danger" style={{ padding: '2px 6px' }} onClick={() => host.soulDeleteLore?.(character.id, item.rawId || item.id)}>
+                                                            <TrashIcon size={11} />
+                                                        </button>
+                                                    </>
                                                 )}
                                             </div>
                                         </div>
                                         <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-text-dim)', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
                                             {String(item.content || '')}
                                         </div>
+                                        {openedNode.id === 'lore' && (item.secondaryKeys?.length > 0 || item.sticky > 0 || item.cooldown > 0) && (
+                                            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                                                {(item.secondaryKeys || []).map((sk) => (
+                                                    <span key={sk} className="gc-mono" style={{ fontSize: 8.5, padding: '1px 5px', borderRadius: 4, border: '1px solid rgba(255,213,79,0.35)', color: '#FFD54F' }}>AND:{sk}</span>
+                                                ))}
+                                                {item.sticky > 0 && <span className="gc-mono" style={{ fontSize: 8.5, opacity: 0.7 }}>sticky:{item.sticky}</span>}
+                                                {item.cooldown > 0 && <span className="gc-mono" style={{ fontSize: 8.5, opacity: 0.7 }}>cd:{item.cooldown}</span>}
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })}
@@ -1146,9 +1589,37 @@ export default function SoulGemView({
                             )}
                             {activePillarId === 'lore' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <select className="gc-input" style={{ width: 120 }} value={loreCategory} onChange={(e) => setLoreCategory(e.target.value)}>
+                                            <option value="canon">Canon</option>
+                                            <option value="npc">NPC</option>
+                                            <option value="location">Location</option>
+                                            <option value="episode">Episode</option>
+                                        </select>
+                                        <input className="gc-input" style={{ flex: 1 }} placeholder="Title / Name" value={loreName} onChange={(e) => setLoreName(e.target.value)} />
+                                    </div>
                                     <input className="gc-input" placeholder="Trigger keys (comma-separated)" value={loreKey} onChange={(e) => setLoreKey(e.target.value)} />
+                                    <input className="gc-input" placeholder="Secondary AND keys (optional, comma-separated)" value={loreSecondaryKey} onChange={(e) => setLoreSecondaryKey(e.target.value)} />
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <input className="gc-input" placeholder="Sticky turns (optional)" value={loreSticky} onChange={(e) => setLoreSticky(e.target.value)} />
+                                        <input className="gc-input" placeholder="Cooldown turns (optional)" value={loreCooldown} onChange={(e) => setLoreCooldown(e.target.value)} />
+                                    </div>
+                                    {loreCategory === 'npc' && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                            <input className="gc-input" placeholder="NPC Core Appearance lock (optional tags)" value={loreCoreAppearance} onChange={(e) => setLoreCoreAppearance(e.target.value)} />
+                                            <input className="gc-input" placeholder="NPC Default Outfit (optional)" value={loreDefaultOutfit} onChange={(e) => setLoreDefaultOutfit(e.target.value)} />
+                                        </div>
+                                    )}
+                                    {loreCategory === 'location' && (
+                                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                            <input className="gc-input" style={{ flex: 1 }} placeholder="Visual anchors for Set Dresser (optional)" value={loreVisualAnchors} onChange={(e) => setLoreVisualAnchors(e.target.value)} />
+                                            <label className="gc-mono" style={{ fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                                <input type="checkbox" checked={loreIndoor} onChange={(e) => setLoreIndoor(e.target.checked)} /> Indoor
+                                            </label>
+                                        </div>
+                                    )}
                                     <textarea className="gc-textarea" rows={2} placeholder="Lore context injected when triggered..." value={loreBody} onChange={(e) => setLoreBody(e.target.value)} />
-                                    <button type="button" className="gc-btn" onClick={handleAddLore}><PlusIcon size={12} /> ADD LORE</button>
+                                    <button type="button" className="gc-btn" onClick={handleAddLore}><PlusIcon size={12} /> ADD {loreCategory.toUpperCase()} LORE</button>
                                 </div>
                             )}
                             {activePillarId === 'journal' && (
@@ -1161,6 +1632,15 @@ export default function SoulGemView({
                     </div>
                 </div>
             )}
+
+            <SoulBirthModal
+                open={Boolean(birthNpc)}
+                npcEntry={birthNpc}
+                originCharacter={character}
+                host={host}
+                onClose={() => setBirthNpc(null)}
+                onOpenCharacter={(cid) => onSelectCharacter?.(cid)}
+            />
         </div>
     );
 }

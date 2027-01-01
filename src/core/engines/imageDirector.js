@@ -1644,6 +1644,8 @@ export function buildOobPhotoTagsAsk({
     wearing = '',
     undergarments = '',
     establishedScene = null,
+    activeNpcs = [],
+    activeLocationLore = null,
     selfieExpected = false,
     explicitMode = 0,
     dynamicExplicit = true,
@@ -1699,14 +1701,31 @@ export function buildOobPhotoTagsAsk({
     } else if (wearing) {
         anchorLines.push(`Default/M.E.O.W. worn wardrobe: ${String(wearing).slice(0, 180)} (fallback/baseline — if dialogue describes different, wet, sweaty, messy, or changed clothes, ALWAYS follow the dialogue!).`);
     }
-    if (establishedScene && Array.isArray(establishedScene.venue) && establishedScene.venue.length > 0) {
+    const effectiveScene = (establishedScene && Array.isArray(establishedScene.venue) && establishedScene.venue.length > 0)
+        ? establishedScene
+        : (activeLocationLore?.visualAnchors
+            ? {
+                venue: [String(activeLocationLore.name || location || '').trim()].filter(Boolean),
+                props: String(activeLocationLore.visualAnchors).split(',').map((t) => t.trim()).filter(Boolean).slice(0, 8),
+                lighting: [],
+                atmosphere: String(activeLocationLore.atmosphere || '').split(',').map((t) => t.trim()).filter(Boolean).slice(0, 4),
+            }
+            : null);
+    if (effectiveScene && Array.isArray(effectiveScene.venue) && effectiveScene.venue.length > 0) {
         const setParts = [
-            establishedScene.venue.join(', '),
-            ...(establishedScene.props || []),
-            ...(establishedScene.lighting || []),
-            ...(establishedScene.atmosphere || []),
+            effectiveScene.venue.join(', '),
+            ...(effectiveScene.props || []),
+            ...(effectiveScene.lighting || []),
+            ...(effectiveScene.atmosphere || []),
         ].filter(Boolean).join(', ');
         anchorLines.push(`Established set dressing (match unless dialogue moved elsewhere): ${setParts.slice(0, 280)}`);
+    }
+    if (Array.isArray(activeNpcs) && activeNpcs.length > 0) {
+        for (const npc of activeNpcs.slice(0, 2)) {
+            if (!npc?.name || (!npc.coreAppearance && !npc.defaultOutfit)) continue;
+            const bits = [npc.coreAppearance, npc.defaultOutfit ? `wearing ${npc.defaultOutfit}` : ''].filter(Boolean).join(', ');
+            anchorLines.push(`CO-STAR APPEARANCE LOCK (${npc.name} — if visible, match exactly using LEFT:/RIGHT: separation in FLUX): ${bits.slice(0, 260)}`);
+        }
     }
 
     const outfitDesc = (level >= 2 && undress.isNude)
@@ -1997,6 +2016,8 @@ export function assembleImagePrompt({
     deepTags = null,
     skew = null,
     establishedScene = null,
+    activeNpcs = [],
+    activeLocationLore = null,
     fluxProse = '',
     selfieExpected = false,
     wearing = '',
@@ -2137,15 +2158,29 @@ export function assembleImagePrompt({
         poseList = poseList.concat(buildPoseFillTags(budgets.pose, poseList, coreTags.join(', '), `${combinedRawForUndress} ${recentText}`));
     }
 
+    const resolvedScene = (establishedScene && Array.isArray(establishedScene.venue) && establishedScene.venue.length > 0)
+        ? establishedScene
+        : (activeLocationLore?.visualAnchors
+            ? {
+                venue: [String(activeLocationLore.name || location || '').trim()].filter(Boolean),
+                props: String(activeLocationLore.visualAnchors).split(',').map((t) => t.trim()).filter(Boolean).slice(0, 8),
+                lighting: [],
+                atmosphere: String(activeLocationLore.atmosphere || '').split(',').map((t) => t.trim()).filter(Boolean).slice(0, 4),
+            }
+            : null);
     // Set Dresser merge into env (honors Indoor Time Law)
-    if (structuredTags && establishedScene && Array.isArray(establishedScene.venue) && establishedScene.venue.length > 0) {
-        envList = mergeSceneIntoEnv(envList, establishedScene, budgets.env);
+    if (structuredTags && resolvedScene && Array.isArray(resolvedScene.venue) && resolvedScene.venue.length > 0) {
+        envList = mergeSceneIntoEnv(envList, resolvedScene, budgets.env);
     }
     const cleanLoc = String(location || '').trim();
     if (structuredTags && cleanLoc && !envList.some((t) => ENV_PRIORITY_HINT_RE.test(t)) && envList.length < budgets.env) {
         envList.push(cleanLoc.toLowerCase());
     }
-    const indoor = isIndoorVenue(structuredTags ? envList : [...sceneTagList, cleanLoc]);
+    const indoor = activeLocationLore?.indoor === true
+        ? true
+        : (activeLocationLore?.indoor === false
+            ? false
+            : isIndoorVenue(structuredTags ? envList : [...sceneTagList, cleanLoc]));
 
     // Deep tags (OOB deep object + Set Dresser mood strip)
     const rawDeepList = [];
@@ -2156,7 +2191,14 @@ export function assembleImagePrompt({
     } else if (Array.isArray(deepTags)) {
         rawDeepList.push(...sanitizeLlmImageTags(deepTags, { bannedTags: banned }));
     }
-    if (establishedScene) rawDeepList.push(...sceneAtmosphereTags(establishedScene));
+    if (resolvedScene) rawDeepList.push(...sceneAtmosphereTags(resolvedScene));
+    if (Array.isArray(activeNpcs) && activeNpcs.length > 0) {
+        for (const npc of activeNpcs.slice(0, 2)) {
+            if (npc?.coreAppearance) {
+                rawDeepList.push(...sanitizeLlmImageTags(npc.coreAppearance, { bannedTags: banned }).slice(0, 4));
+            }
+        }
+    }
     const filteredDeep = (budgets.deep > 0
         ? dropPrefixDupes(dedupeTagList(rawDeepList))
             .filter((t) => !(indoor && /\b(?:sky|sunlight|moonlight|sunset|sunrise|clouds|rain|snow|outdoor)\b/i.test(t)))

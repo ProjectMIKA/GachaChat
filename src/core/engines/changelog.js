@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.12';
-export const GC_TUTORIAL_VERSION = 7;
+export const GACHACHAT_VERSION = '1.7.0';
+export const GC_TUTORIAL_VERSION = 8;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.7.0',
+        date: '2027-01-01',
+        icon: '💎',
+        color: '#FFD54F',
+        title: 'THE_LIVING_SOUL',
+        body: "Massive Soul Gem overhaul across GachaChat, MIKA's Den v0.44.0, GachaSwipe v2.9.0, and GachaSwipe-Web v2.9.0! Added typed Lorebook sub-categories (NPC, LOCATION, EPISODE, CANON) with SillyTavern-grade triggers (whole-word matching, secondary AND keys, sticky/cooldown timers, 1-hop recursion), Cast Sparks 2-sighting NPC graduation, rolling NPC profiles with [CO-STAR APPEARANCE LOCK], 0ms Location Set Dresser anchors, and Episode arc archiving. Awaken any NPC Lore entry into a full Character Card via the new Soul Birth Ceremony (Portrait Studio FIRST with unlimited retakes → LLM Soul Forging → bidirectional Soul Link). Added the Unified Cross-Layer Recall Arbiter (dedicated rare Journal slot, cross-layer dedup, 1800-char tail cap), editable Heart Page (+ Reflect from Journal), earned Growth Traits pills (max 6), Dim Echoes tray, qualitative non-gamified Bond card, and fixed the Den Theater changelog popup to show once per update. > MIKA // every side character deserves a spark. 🐾",
+    },
     {
         version: '1.6.12',
         date: '2027-01-01',
