@@ -664,6 +664,7 @@ export function createLaylaHost() {
             || state.threads.find((x) => x.characterId === characterId);
         if (!t) {
             const char = state.characters.find((c) => c.id === characterId);
+            const nowTs = Date.now();
             t = {
                 id: makeId('thr'),
                 characterId,
@@ -676,12 +677,13 @@ export function createLaylaHost() {
                         role: 'assistant',
                         // ✨ MACRO SEED LAW: greeting expands {{char}}/{{user}} to real names.
                         content: expandCharacterMacros(char.first_mes, { charName: char.name, userName: state.settings.userName || 'Master' }),
-                        timestamp: Date.now(),
+                        timestamp: nowTs,
                         speakerName: char.name,
                         mood: char.mood || 'CALM',
                     }]
                     : [],
-                updatedAt: Date.now(),
+                createdAt: nowTs,
+                updatedAt: nowTs,
             };
             state.threads = [t, ...state.threads];
         }
@@ -1251,10 +1253,18 @@ export function createLaylaHost() {
         }
     };
 
-    const threadToWire = (t) => ({
-        ...t,
-        messages: (Array.isArray(t?.messages) ? t.messages : []).map(normalizeMessageForSync).filter(Boolean),
-    });
+    const threadToWire = (t) => {
+        const msgs = (Array.isArray(t?.messages) ? t.messages : []).map(normalizeMessageForSync).filter(Boolean);
+        const fallbackTs = Number(t?.updatedAt) > 0 ? Math.round(Number(t.updatedAt)) : Date.now();
+        const firstMsgTs = msgs.length > 0 ? Math.min(...msgs.map((m) => (Number(m.ts) > 0 ? m.ts : fallbackTs))) : fallbackTs;
+        const createdAt = Number(t?.createdAt) > 0 ? Math.round(Number(t.createdAt)) : Math.min(fallbackTs, firstMsgTs);
+        return {
+            ...t,
+            createdAt,
+            updatedAt: Math.max(fallbackTs, createdAt),
+            messages: msgs,
+        };
+    };
 
     const groupToWire = (g) => ({
         ...g,
@@ -1398,32 +1408,8 @@ export function createLaylaHost() {
             }
             if (diff.wantMedia.length > 0) enqueueMediaPull(diff.wantMedia);
 
-            // Push local records Den needs (chunked < 3 MB per frame, no inline base64 images)
-            const deltaPayload = {};
-            if (diff.pushThreads.length) {
-                const tSet = new Set(diff.pushThreads);
-                deltaPayload.threads = state.threads.filter((t) => tSet.has(t.id)).map(threadToWire);
-            }
-            if (diff.pushGroups.length) {
-                const gSet = new Set(diff.pushGroups);
-                deltaPayload.groups = state.groups.filter((g) => gSet.has(g.id)).map(groupToWire);
-            }
-            if (diff.pushCharacters.length) {
-                const cSet = new Set(diff.pushCharacters);
-                deltaPayload.characters = state.characters.filter((c) => cSet.has(c.id));
-            }
-            if (diff.pushMemories.length) {
-                deltaPayload.memories = Object.fromEntries(diff.pushMemories.map((cid) => [cid, slimMemoriesForSync(state.memoriesByChar[cid] || [])]));
-            }
-            if (diff.pushLorebooks.length) {
-                deltaPayload.lorebook = Object.fromEntries(diff.pushLorebooks.map((cid) => [cid, state.lorebookByChar[cid] || []]));
-            }
-            if (diff.pushJournals.length) {
-                deltaPayload.journals = Object.fromEntries(diff.pushJournals.map((cid) => [cid, state.journalByChar[cid] || []]));
-            }
-            if (Object.keys(deltaPayload).length > 0) {
-                sendChunkedSyncDelta(deltaPayload, BRIDGE_MSG.SYNC_DELTA);
-            }
+            // Do NOT proactively push SYNC_DELTA during SYNC_MANIFEST — each peer pulls what it
+            // needs once via SYNC_REQUEST, preventing duplicate multi-MB transfers per sync.
 
             if (msg.replyExpected !== false) {
                 sendWireJson({
@@ -3295,14 +3281,16 @@ export function createLaylaHost() {
             const greeting = greetingRaw
                 ? expandCharacterMacros(greetingRaw, { charName: char.name, userName: state.settings.userName || 'Master' })
                 : '';
+            const nowTs = Date.now();
             const t = {
                 id: makeId('thr'),
                 characterId,
                 title: `${char.name} #${state.threads.filter((x) => x.characterId === characterId).length + 1}`,
                 anchoredStart: 0,
                 summary: '',
-                messages: greeting ? [{ id: makeId('msg'), role: 'assistant', content: greeting, timestamp: Date.now(), speakerName: char.name, mood: char.mood || 'CALM' }] : [],
-                updatedAt: Date.now(),
+                messages: greeting ? [{ id: makeId('msg'), role: 'assistant', content: greeting, timestamp: nowTs, speakerName: char.name, mood: char.mood || 'CALM' }] : [],
+                createdAt: nowTs,
+                updatedAt: nowTs,
             };
             state.threads = [t, ...state.threads];
             state.activeThreadId = t.id;
@@ -3429,10 +3417,29 @@ export function createLaylaHost() {
                 ...memHitsScored.map((h) => ({ kind: 'memory', ...h })),
                 ...journalHitsScored.map((h) => ({ kind: 'journal', ...h })),
             ].sort((a, b) => b.score - a.score).slice(0, recallBudget);
-            const memories = combinedRecalls.filter((r) => r.kind === 'memory').map((r) => r.item);
+            const memRecalls = combinedRecalls.filter((r) => r.kind === 'memory');
+            const memories = memRecalls.map((r) => r.item);
             const journalRecall = combinedRecalls.filter((r) => r.kind === 'journal').map((r) => r.item);
             for (const m of memories) memoryCooldown.recordInjection(char.id, m.text || m.fact || '');
             for (const j of journalRecall) memoryCooldown.recordInjection(char.id, j.text || j.content || '');
+            if (memRecalls.length > 0) {
+                const recallNow = Date.now();
+                const hitMap = new Map(memRecalls.map((r) => [r.item.id, r]));
+                let anyResurrected = false;
+                state.memoriesByChar[char.id] = (state.memoriesByChar[char.id] || []).map((m) => {
+                    const hit = hitMap.get(m?.id);
+                    if (!hit) return m;
+                    const res = Boolean(hit.resurrected && m.archived);
+                    if (res) anyResurrected = true;
+                    return {
+                        ...m,
+                        lastRecalledAt: recallNow,
+                        recallCount: (Number(m.recallCount) || 0) + 1,
+                        ...(res ? { archived: false, archivedAt: 0, strataUpdatedAt: recallNow } : {}),
+                    };
+                });
+                if (anyResurrected) pushLiveSync({ memoryCharIds: [char.id] });
+            }
             const loreScanDepth = Math.max(2, Math.min(20, Number(state.settings.lorebookScanDepth ?? 6)));
             const loreHits = (soulSlotted && state.settings.lorebookEnabled)
                 ? matchLorebook(state.lorebookByChar[char.id] || [], thread.messages.slice(-loreScanDepth).map((m) => m.content).join('\n'))
@@ -3486,7 +3493,7 @@ export function createLaylaHost() {
                 buildNarrationDirective({ style: state.settings.chatStyleMode, person: state.settings.narrationPerson, charName: char.name }),
                 soulFilesBlock,
                 loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
-                memories.length ? `[RECALLED MEMORIES]\n${memories.map((m) => `- ${m.text}`).join('\n')}` : '',
+                memRecalls.length ? `[RECALLED MEMORIES]\n${memRecalls.map((h) => `- ${h.resurrected ? '[REMEMBERED] ' : (h.faded ? '[FADE: dim recollection] ' : '')}${h.item.text}`).join('\n')}` : '',
                 journalRecall.length ? `[JOURNAL]\n${journalRecall.map((j) => `- ${j.text}`).join('\n')}` : '',
                 meowTail,
                 consentMode !== 'off' && consentMode !== 'manual' ? PHOTO_CONTRACT_OOB : '',
@@ -3801,8 +3808,32 @@ export function createLaylaHost() {
             writeMemoryToLaylaAsync(charId, entry, state.activeThreadId || charId).catch(() => {});
         },
         soulTogglePinMemory(charId, memId) {
-            state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => (m.id === memId ? { ...m, pinned: !m.pinned } : m));
+            const now = Date.now();
+            state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => {
+                if (m.id !== memId) return m;
+                const nextPinned = !m.pinned;
+                return {
+                    ...m,
+                    pinned: nextPinned,
+                    ...(nextPinned ? { archived: false, archivedAt: 0, strataUpdatedAt: now } : {}),
+                };
+            });
             emit();
+            pushLiveSync({ memoryCharIds: [charId] });
+        },
+        soulUnarchiveMemory(charId, memId) {
+            const now = Date.now();
+            let changed = false;
+            state.memoriesByChar[charId] = (state.memoriesByChar[charId] || []).map((m) => {
+                if (m.id !== memId || (!m.archived && !m.archivedAt)) return m;
+                changed = true;
+                return { ...m, archived: false, archivedAt: 0, strataUpdatedAt: now };
+            });
+            if (changed) {
+                emit();
+                addToast('Memory resurrected.');
+                pushLiveSync({ memoryCharIds: [charId] });
+            }
         },
         soulDeleteMemory(charId, memId) {
             const existing = (state.memoriesByChar[charId] || []).find((m) => m.id === memId);
@@ -3866,7 +3897,8 @@ export function createLaylaHost() {
             const parsed = parseArchivePayload(text);
             const char = parsed.character ? createBlankCharacter(parsed.character) : createBlankCharacter({ name: parsed.characterName });
             state.characters = [char, ...state.characters.filter((c) => c.id !== char.id)];
-            const newThread = { id: makeId('thr'), characterId: char.id, title: `${char.name} (Imported)`, messages: parsed.messages, anchoredStart: 0, summary: '', updatedAt: Date.now() };
+            const nowTs = Date.now();
+            const newThread = { id: makeId('thr'), characterId: char.id, title: `${char.name} (Imported)`, messages: parsed.messages, anchoredStart: 0, summary: '', createdAt: nowTs, updatedAt: nowTs };
             state.threads = [newThread, ...state.threads];
             if (parsed.memories.length) state.memoriesByChar[char.id] = parsed.memories;
             if (parsed.lorebook.length) state.lorebookByChar[char.id] = parsed.lorebook;

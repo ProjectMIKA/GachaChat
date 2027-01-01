@@ -787,23 +787,47 @@ export function mergeMemoriesNonDestructive(localMem, remoteMem) {
         } else {
             const bestText = text.length >= String(prev.fact || prev.text || '').length ? text : (prev.fact || prev.text);
             const bestKey = normalizeFactKey(bestText);
+            const pinned = Boolean(prev.pinned || raw.pinned);
+            const recallCount = Math.max(Number(prev.recallCount) || 0, Number(raw.recallCount) || 0);
+            const prevStrataTs = Math.max(safeTs(prev.strataUpdatedAt), safeTs(prev.archivedAt));
+            const rawStrataTs = Math.max(safeTs(raw.strataUpdatedAt), safeTs(raw.archivedAt));
+            let archived;
+            let archivedAt;
+            let strataUpdatedAt;
+            if (pinned) {
+                archived = false;
+                archivedAt = 0;
+                strataUpdatedAt = Math.max(prevStrataTs, rawStrataTs);
+            } else if (rawStrataTs > prevStrataTs) {
+                archived = Boolean(raw.archived);
+                archivedAt = archived ? (safeTs(raw.archivedAt) || rawStrataTs) : 0;
+                strataUpdatedAt = rawStrataTs;
+            } else if (prevStrataTs > rawStrataTs) {
+                archived = Boolean(prev.archived);
+                archivedAt = archived ? (safeTs(prev.archivedAt) || prevStrataTs) : 0;
+                strataUpdatedAt = prevStrataTs;
+            } else {
+                // True tie (neither side stamped a newer strata change): conservative archive OR.
+                archived = Boolean(prev.archived || raw.archived);
+                archivedAt = archived ? Math.max(safeTs(prev.archivedAt), safeTs(raw.archivedAt)) : 0;
+                strataUpdatedAt = Math.max(prevStrataTs, rawStrataTs);
+            }
             const merged = {
                 ...prev,
                 ...raw,
                 id: prev.id || raw.id,
                 text: bestText,
                 fact: bestText,
-                pinned: Boolean(prev.pinned || raw.pinned),
+                pinned,
                 importance: Math.max(Number(prev.importance) || 1, Number(raw.importance) || 1),
                 keywords: dedupeStrings([...(prev.keywords || []), ...(raw.keywords || [])]),
                 ts: Math.min(safeTs(prev.ts) || ts, ts || safeTs(prev.ts)),
                 timestamp: Math.max(safeTs(prev.timestamp ?? prev.ts), ts),
                 lastRecalledAt: Math.max(safeTs(prev.lastRecalledAt), safeTs(raw.lastRecalledAt)),
-                // Strata fields merge conservatively (2026-12-31 vault wave): a stale
-                // remote copy must never un-archive or roll back rehearsal/habit state.
-                archived: Boolean(prev.archived || raw.archived),
-                archivedAt: Math.max(safeTs(prev.archivedAt), safeTs(raw.archivedAt)),
-                recallCount: Math.max(Number(prev.recallCount) || 0, Number(raw.recallCount) || 0),
+                archived,
+                archivedAt,
+                strataUpdatedAt,
+                recallCount,
             };
             Object.assign(prev, merged);
             byId.set(prev.id, prev);
@@ -1065,7 +1089,6 @@ export function buildFullSyncManifest({
                 meowClosetOverride: c.meowClosetOverride || '',
                 liveLocation: c.liveLocation?.place || '',
                 hasRoutine: Boolean(c.meowRoutine),
-                updatedAt: safeTs(c.updatedAt),
             }),
         };
     }
@@ -1076,7 +1099,7 @@ export function buildFullSyncManifest({
             const entries = extractMemoryEntries(raw);
             memMap[cid] = {
                 count: entries.length,
-                hash: stableHashJson(entries.map((e) => [e.id || '', normalizeFactKey(e.fact ?? e.text ?? ''), Boolean(e.pinned)]).sort()),
+                hash: stableHashJson(entries.map((e) => [e.id || '', normalizeFactKey(e.fact ?? e.text ?? ''), Boolean(e.pinned), Boolean(e.archived)]).sort()),
             };
         }
     }

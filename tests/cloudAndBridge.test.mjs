@@ -249,3 +249,30 @@ test('createBudgetedTask: hung run never blocks beyond its budget; dedup + coold
     const ensure3 = createBudgetedTask(async () => { throw new Error('boom'); }, { budgetMs: 250, cooldownMs: 0 });
     assert.equal(await ensure3(), true, 'run errors must not wedge the caller');
 });
+
+test('mergeMemoriesNonDestructive honors strataUpdatedAt LWW and buildFullSyncManifest hashes archived without char updatedAt churn', () => {
+    const merged = mergeMemoriesNonDestructive(
+        [{ id: 'm1', text: 'Shared fact', ts: 1000, archived: false, archivedAt: 0, strataUpdatedAt: 20_000 }],
+        [{ id: 'm1', text: 'Shared fact', ts: 1000, archived: true, archivedAt: 10_000, strataUpdatedAt: 10_000 }],
+    );
+    assert.equal(merged[0].archived, false);
+    assert.equal(merged[0].strataUpdatedAt, 20_000);
+
+    const pinnedMerged = mergeMemoriesNonDestructive(
+        [{ id: 'm2', text: 'Pinned fact', ts: 1000, pinned: true, archived: false }],
+        [{ id: 'm2', text: 'Pinned fact', ts: 1000, pinned: false, archived: true, archivedAt: 99_000, strataUpdatedAt: 99_000 }],
+    );
+    assert.equal(pinnedMerged[0].pinned, true);
+    assert.equal(pinnedMerged[0].archived, false);
+
+    const mA = buildFullSyncManifest({
+        characters: [{ id: 'mika', name: 'Mika', updatedAt: 1000 }],
+        memoriesByChar: { mika: [{ id: 'm1', text: 'F', pinned: false, archived: false }] },
+    });
+    const mB = buildFullSyncManifest({
+        characters: [{ id: 'mika', name: 'Mika', updatedAt: 9999 }],
+        memoriesByChar: { mika: [{ id: 'm1', text: 'F', pinned: false, archived: true }] },
+    });
+    assert.equal(mA.characters.mika.hash, mB.characters.mika.hash);
+    assert.notEqual(mA.memories.mika.hash, mB.memories.mika.hash);
+});

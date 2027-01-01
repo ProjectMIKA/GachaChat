@@ -710,12 +710,22 @@ export default function SoulGemView({
                 </div>
 
                 <div className="sg-hud-right">
-                    <span className="gc-mono sg-stats-full">
-                        {graph.counts.memories} MEM · {graph.counts.journal} JRNL · {graph.counts.lore} LORE · {(graph.nodes || []).length} SHARDS
-                    </span>
-                    <span className="gc-mono sg-stats-compact">
-                        {graph.counts.memories}M · {graph.counts.journal}J · {graph.counts.lore}L
-                    </span>
+                    {(() => {
+                        const memList = memoriesByChar[character?.id] || [];
+                        const archivedMemCount = memList.filter((m) => m && m.archived).length;
+                        const liveMemCount = Math.max(0, graph.counts.memories - archivedMemCount);
+                        const memLabel = archivedMemCount > 0 ? `${liveMemCount}/${graph.counts.memories}` : `${graph.counts.memories}`;
+                        return (
+                            <>
+                                <span className="gc-mono sg-stats-full">
+                                    {memLabel} MEM · {graph.counts.journal} JRNL · {graph.counts.lore} LORE · {(graph.nodes || []).length} SHARDS
+                                </span>
+                                <span className="gc-mono sg-stats-compact">
+                                    {memLabel}M · {graph.counts.journal}J · {graph.counts.lore}L
+                                </span>
+                            </>
+                        );
+                    })()}
                     <div className="sg-palette-inline">
                         {SOUL_GEM_PALETTES.map((pal) => (
                             <button

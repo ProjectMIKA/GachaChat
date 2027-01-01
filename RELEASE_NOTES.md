@@ -1,3 +1,15 @@
+# 💎 GachaChat v1.6.7 // The Full Vault
+
+Full memory strata parity with VS Code Den (`v0.43.5`, 53/53 byte-identical shared core):
+
+## What's New
+- **Thread `createdAt` Fix (Unblocks Den's 200-Memory Bug!):** Every thread created by `ensureThread`, `newThread`, `importArchive`, and `convertLaylaSessionToThread` now sets a valid positive `createdAt`, and `threadToWire` backfills legacy phone threads on the wire so Den's `serializeThread()` never throws on incoming `SYNC_DELTA` chunks.
+- **Timestamped Strata Sync (`strataUpdatedAt`):** `mergeMemoriesNonDestructive`, `mergeLaylaAndLocalMemories`, and `deduplicateMemories` now resolve `archived` state by `strataUpdatedAt` (last-write-wins, pinning always wins) so clicking **RESURRECT** survives subsequent sync round-trips. `archived` is now included in the memory manifest hash, and `updatedAt` is removed from the character manifest hash to stop unnecessary 8.38 MB avatar re-transfers.
+- **Zero Duplicate Transfers:** Manifest handshakes no longer double-push `SYNC_DELTA` chunks; each peer pulls what it needs once via `SYNC_REQUEST`.
+- **Phone Strata & Recall Parity:** Exposes `soulUnarchiveMemory` so the **RESURRECT** button is live on phone, `soulTogglePinMemory` unarchives and live-syncs, `recallMemories` gates archived entries behind `RESURRECT_RELEVANCE = 6.0` + `[REMEMBERED]` with graceful fade (`[FADE: dim recollection]`) and rehearsal counters (`recallCount`, `lastRecalledAt`), and Soul Gem HUD displays `live/total MEM` when archived memories exist.
+
+---
+
 # 🔗 GachaChat v1.6.5 // The Soul Tether
 
 Sync any Den- or GachaChat-born soul straight to its Layla character card — without touching your local ID, threads, groups, or Cline lock! Mirrored to MIKA's Den (`v0.42.7`, 53/53 byte-identical):

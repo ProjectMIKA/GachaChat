@@ -219,6 +219,7 @@ export function convertLaylaSessionToThread({
         anchoredStart: 0,
         summary: '',
         messages: convertedMsgs,
+        createdAt: convertedMsgs[0]?.timestamp || lastTs || nowMs,
         updatedAt: lastTs,
     };
 }
@@ -325,7 +326,7 @@ function semanticKey(text) {
 const SYNC_MEMORY_FIELDS = [
     'id', 'text', 'fact', 'keywords', 'pinned', 'importance', 'location', 'emotion',
     'ts', 'createdAt', 'timestamp', 'lastRecalledAt', 'laylaId',
-    'archived', 'archivedAt', 'recallCount', 'threadId', 'threadTitle', 'title', 'body',
+    'archived', 'archivedAt', 'strataUpdatedAt', 'recallCount', 'threadId', 'threadTitle', 'title', 'body',
 ];
 
 export function slimMemoryForSync(raw) {
@@ -386,12 +387,42 @@ export function mergeLaylaAndLocalMemories(localMemories = [], laylaMemories = [
             const bestText = pickPreferredText(prev.text, text);
             const bestTs = Math.max(prev.createdAt || 0, ts || 0) || nowMs;
             const mergedKw = [...new Set([...(prev.keywords || []), ...(Array.isArray(raw?.keywords) ? raw.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean) : [])])];
+            const prevStrataTs = Math.max(Number(prev.strataUpdatedAt) || 0, Number(prev.archivedAt) || 0);
+            const rawStrataTs = Math.max(Number(raw?.strataUpdatedAt) || 0, Number(raw?.archivedAt) || 0);
+            const pinned = Boolean(prev.pinned || raw?.pinned);
+            const recallCount = Math.max(Number(prev.recallCount) || 0, Number(raw?.recallCount) || 0);
+            let archived;
+            let archivedAt;
+            let strataUpdatedAt;
+            if (pinned) {
+                archived = false;
+                archivedAt = 0;
+                strataUpdatedAt = Math.max(prevStrataTs, rawStrataTs);
+            } else if (rawStrataTs > prevStrataTs) {
+                archived = Boolean(raw?.archived);
+                archivedAt = archived ? (Number(raw?.archivedAt) || rawStrataTs) : 0;
+                strataUpdatedAt = rawStrataTs;
+            } else if (prevStrataTs > rawStrataTs) {
+                archived = Boolean(prev.archived);
+                archivedAt = archived ? (Number(prev.archivedAt) || prevStrataTs) : 0;
+                strataUpdatedAt = prevStrataTs;
+            } else {
+                archived = Boolean(prev.archived || raw?.archived);
+                archivedAt = archived ? Math.max(Number(prev.archivedAt) || 0, Number(raw?.archivedAt) || 0) : 0;
+                strataUpdatedAt = Math.max(prevStrataTs, rawStrataTs);
+            }
             byKey.set(key, {
                 ...prev,
                 text: bestText,
                 fact: bestText,
                 keywords: mergedKw,
-                pinned: Boolean(prev.pinned || raw?.pinned),
+                pinned,
+                importance: Math.max(Number(prev.importance) || 1, Number(raw?.importance) || 1),
+                recallCount,
+                lastRecalledAt: Math.max(Number(prev.lastRecalledAt) || 0, Number(raw?.lastRecalledAt) || 0),
+                archived,
+                archivedAt,
+                strataUpdatedAt,
                 laylaId: prev.laylaId || laylaId || null,
                 createdAt: bestTs,
                 timestamp: bestTs,

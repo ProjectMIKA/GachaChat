@@ -9,6 +9,7 @@ import {
     getBlankFillableFields,
     mergeLaylaAndLocalMemories,
     resolveLaylaCharacterId,
+    slimMemoryForSync,
     stripStaleLaylaMemoryIds,
 } from '../src/core/engines/laylaMemorySync.js';
 import { mergeCharactersNonDestructive } from '../src/core/engines/bridgeProtocol.js';
@@ -349,4 +350,61 @@ test('mergeCharactersNonDestructive & SoulSync v2 preserve laylaCharacterId acro
     assert.equal(soulMerged.identity.laylaCharacterId, 'real_layla_mika');
     assert.equal(soulMerged.identity.laylaCardName, 'Mika');
     assert.equal(soulMerged.identity.laylaLinkedAt, 5000);
+});
+
+test('convertLaylaSessionToThread sets createdAt, slimMemoryForSync preserves strataUpdatedAt, and phone recall/dedup respect strata', () => {
+    const t = convertLaylaSessionToThread({
+        characterId: 'mika',
+        characterName: 'Mika',
+        sessionId: 'sess_42',
+        messages: [{ id: 1, role: 'user', content: 'hello', timestamp: 1_700_000_000_000 }],
+    });
+    assert.equal(t.createdAt, 1_700_000_000_000);
+    assert.equal(t.updatedAt, 1_700_000_000_000);
+
+    const slim = slimMemoryForSync({
+        id: 'layla_1',
+        text: 'We saw a comet.',
+        archived: true,
+        archivedAt: 5000,
+        strataUpdatedAt: 9000,
+        knowledgeGraphJSON: '{"huge":true}',
+    });
+    assert.equal(slim.strataUpdatedAt, 9000);
+    assert.equal(slim.knowledgeGraphJSON, undefined);
+
+    // mergeLaylaAndLocalMemories preserves local strata metadata across LTM pulls
+    const { merged } = mergeLaylaAndLocalMemories(
+        [{ id: 'layla_10', laylaId: 10, text: 'We played arcade pinball at midnight.', archived: true, archivedAt: 5000, strataUpdatedAt: 8000, recallCount: 3, lastRecalledAt: 6000, importance: 4 }],
+        [{ id: 10, summary: 'We played arcade pinball at midnight.', timestamp: 7000 }],
+    );
+    assert.equal(merged[0].archived, true);
+    assert.equal(merged[0].strataUpdatedAt, 8000);
+    assert.equal(merged[0].recallCount, 3);
+    assert.equal(merged[0].importance, 4);
+
+    // deduplicateMemories preserves newer strataUpdatedAt resurrection
+    const { kept } = deduplicateMemories([
+        { id: 'a', text: 'Shared coffee on the balcony.', archived: true, archivedAt: 1000, strataUpdatedAt: 1000 },
+        { id: 'b', text: 'Shared coffee on the balcony.', archived: false, archivedAt: 0, strataUpdatedAt: 5000 },
+    ]);
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].archived, false);
+    assert.equal(kept[0].strataUpdatedAt, 5000);
+
+    // recallMemories gates archived entries behind RESURRECT_RELEVANCE=6.0 and flags faded/resurrected
+    const now = 1_700_000_000_000 + 100 * 24 * 60 * 60 * 1000;
+    const archList = [
+        { id: 'arch1', text: 'We won a neon plushie at the arcade claw machine.', keywords: ['arcade', 'plushie', 'claw'], archived: true, importance: 2, timestamp: 1_700_000_000_000 },
+    ];
+    assert.equal(recallMemories(archList, 'arcade', 1, { includeScores: true, nowMs: now }).length, 0);
+    const strong = recallMemories(archList, 'arcade plushie claw', 1, { includeScores: true, nowMs: now });
+    assert.equal(strong.length, 1);
+    assert.equal(strong[0].resurrected, true);
+
+    const fadedHits = recallMemories([
+        { id: 'old1', text: 'We baked cinnamon rolls in the kitchen.', keywords: ['cinnamon', 'rolls'], archived: false, importance: 1, timestamp: 1_700_000_000_000 },
+    ], 'cinnamon rolls', 1, { includeScores: true, nowMs: now });
+    assert.equal(fadedHits.length, 1);
+    assert.equal(fadedHits[0].faded, true);
 });

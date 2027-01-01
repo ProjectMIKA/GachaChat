@@ -372,6 +372,11 @@ export function normalizeMemoryCompareKey(text) {
 
 export const DEFAULT_MEMORY_COOLDOWN_MS = 10 * 60 * 1000;
 export const DEFAULT_MEMORY_SIMILARITY_THRESHOLD = 0.45;
+export const RESURRECT_RELEVANCE = 6.0;
+export const HABIT_RECALL_THRESHOLD = 5;
+export const FADE_TAG = '[FADE: dim recollection]';
+export const REMEMBERED_TAG = '[REMEMBERED]';
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function createMemoryCooldownTracker(defaultCooldownMs = DEFAULT_MEMORY_COOLDOWN_MS) {
     const store = new Map(); // targetKey -> Map<normKey, timestamp>
@@ -538,16 +543,26 @@ export function recallMemories(memories = [], queryText = '', budget = 1, {
             if (kwSet.has(qt)) relevanceScore += 3.0 * scale;
             else if (factTokens.has(qt)) relevanceScore += 1.5 * scale;
         }
-        if (relevanceScore < minRelevance) continue;
+        if (m.archived) {
+            if (relevanceScore < RESURRECT_RELEVANCE) continue;
+        } else if (relevanceScore < minRelevance) {
+            continue;
+        }
         const normText = rawText.toLowerCase();
         const normKey = normalizeMemoryCompareKey(rawText);
         if ((excludedExact.has(normText) || (normKey && excludedKeys.has(normKey))) && relevanceScore < 6.0) continue;
 
-        // Weighted like GachaSwipe MemoryRouter: topical relevance dominates, gentle recency & pin tie-breakers.
-        const ageDays = ts > 0 ? Math.max(0, (nowMs - ts) / (24 * 60 * 60 * 1000)) : 30;
-        const recencyBoost = ageDays < 7 ? 0.5 : (ageDays < 30 ? 0.25 : 0.15 / (1 + ageDays / 30));
+        // Weighted like Den graceful fade: importance scales half-life, decay anchors on last recall.
+        const anchorTs = Number(m.lastRecalledAt) > 0 ? Number(m.lastRecalledAt) : ts;
+        const ageDays = anchorTs > 0 ? Math.max(0, (nowMs - anchorTs) / DAY_MS) : 30;
+        const imp = Math.max(1, Math.min(5, Number(m.importance) || 3));
+        const halfLifeDays = 7 * 2 ** (imp - 1);
+        const recencyBoost = 1 / (1 + ageDays / halfLifeDays);
         const pinBoost = m.pinned ? 0.8 : 0;
-        scored.push({ m, factTokens, score: relevanceScore + pinBoost + recencyBoost, relevanceScore });
+        const habitBoost = (Number(m.recallCount) || 0) >= HABIT_RECALL_THRESHOLD ? 0.5 : 0;
+        const resurrected = Boolean(m.archived);
+        const faded = !resurrected && !m.pinned && ageDays > halfLifeDays * 2;
+        scored.push({ m, factTokens, score: relevanceScore + pinBoost + recencyBoost + habitBoost, relevanceScore, faded, resurrected });
     }
 
     scored.sort((a, b) => b.score - a.score);
@@ -565,7 +580,13 @@ export function recallMemories(memories = [], queryText = '', budget = 1, {
     }
 
     if (includeScores) {
-        return picked.map((x) => ({ item: x.m, score: x.score, relevanceScore: x.relevanceScore }));
+        return picked.map((x) => ({
+            item: x.m,
+            score: x.score,
+            relevanceScore: x.relevanceScore,
+            faded: x.faded,
+            resurrected: x.resurrected,
+        }));
     }
     return picked.map((x) => x.m);
 }
@@ -586,12 +607,42 @@ export function deduplicateMemories(memories = []) {
             const curCanon = /^\([^)]+\)\s*»[\s\S]+«$/.test(rawText);
             const bestText = (!prevCanon && curCanon) ? rawText : (rawText.length > prevText.length && prevCanon === curCanon ? rawText : prevText);
             const mergedKw = [...new Set([...(Array.isArray(prev?.keywords) ? prev.keywords : []), ...(Array.isArray(m?.keywords) ? m.keywords : [])])];
+            const pinned = Boolean(prev?.pinned || m?.pinned);
+            const recallCount = Math.max(Number(prev?.recallCount) || 0, Number(m?.recallCount) || 0);
+            const prevStrataTs = Math.max(Number(prev?.strataUpdatedAt) || 0, Number(prev?.archivedAt) || 0);
+            const rawStrataTs = Math.max(Number(m?.strataUpdatedAt) || 0, Number(m?.archivedAt) || 0);
+            let archived;
+            let archivedAt;
+            let strataUpdatedAt;
+            if (pinned) {
+                archived = false;
+                archivedAt = 0;
+                strataUpdatedAt = Math.max(prevStrataTs, rawStrataTs);
+            } else if (rawStrataTs > prevStrataTs) {
+                archived = Boolean(m?.archived);
+                archivedAt = archived ? (Number(m?.archivedAt) || rawStrataTs) : 0;
+                strataUpdatedAt = rawStrataTs;
+            } else if (prevStrataTs > rawStrataTs) {
+                archived = Boolean(prev?.archived);
+                archivedAt = archived ? (Number(prev?.archivedAt) || prevStrataTs) : 0;
+                strataUpdatedAt = prevStrataTs;
+            } else {
+                archived = Boolean(prev?.archived || m?.archived);
+                archivedAt = archived ? Math.max(Number(prev?.archivedAt) || 0, Number(m?.archivedAt) || 0) : 0;
+                strataUpdatedAt = Math.max(prevStrataTs, rawStrataTs);
+            }
             kept[existingIdx] = {
                 ...prev,
                 text: bestText,
                 fact: bestText,
                 keywords: mergedKw,
-                pinned: Boolean(prev?.pinned || m?.pinned),
+                pinned,
+                importance: Math.max(Number(prev?.importance) || 1, Number(m?.importance) || 1),
+                recallCount,
+                lastRecalledAt: Math.max(Number(prev?.lastRecalledAt) || 0, Number(m?.lastRecalledAt) || 0),
+                archived,
+                archivedAt,
+                strataUpdatedAt,
                 laylaId: prev?.laylaId || m?.laylaId || null,
             };
             removed += 1;
