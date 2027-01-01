@@ -316,6 +316,41 @@ function semanticKey(text) {
     return String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+// ─── SYNC-SAFE MEMORY SLIMMING (2026-12-31 vault wave) ───────────────────────
+// Layla LTM rows carry heavy host-internal fields (knowledgeGraphJSON — the
+// per-memory knowledge graph — embeddings, session ids, ...). 1,395 of those in
+// one sync message blows past every frame cap (Den WS parser = 16 MB) and the
+// memories delta gets silently dropped while slim character docs sail through.
+// These helpers strip every memory down to the fields the 4-app contract uses.
+const SYNC_MEMORY_FIELDS = [
+    'id', 'text', 'fact', 'keywords', 'pinned', 'importance', 'location', 'emotion',
+    'ts', 'createdAt', 'timestamp', 'lastRecalledAt', 'laylaId',
+    'archived', 'archivedAt', 'recallCount', 'threadId', 'threadTitle', 'title', 'body',
+];
+
+export function slimMemoryForSync(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const text = String(raw.text ?? raw.fact ?? raw.summary ?? raw.rawText ?? '').trim();
+    if (!text || text.toUpperCase() === 'NONE') return null;
+    const out = { text, fact: text };
+    for (const key of SYNC_MEMORY_FIELDS) {
+        if (key === 'text' || key === 'fact') continue;
+        const val = raw[key];
+        if (val === undefined || val === null) continue;
+        out[key] = val;
+    }
+    if (Array.isArray(out.keywords)) {
+        out.keywords = [...new Set(out.keywords.map((k) => String(k || '').trim()).filter(Boolean))];
+    }
+    return out;
+}
+
+export function slimMemoriesForSync(list) {
+    return (Array.isArray(list) ? list : [])
+        .map((m) => slimMemoryForSync(m))
+        .filter(Boolean);
+}
+
 /**
  * Merges local memories with official Layla LTM memories without doubling.
  * Returns `{ merged, toPushToLayla, addedFromLayla, matchedCount }`.

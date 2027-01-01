@@ -51,6 +51,7 @@ import {
     extractLaylaCardFields,
     mergeLaylaAndLocalMemories,
     resolveLaylaCharacterId,
+    slimMemoriesForSync,
     stripStaleLaylaMemoryIds,
 } from '../core/engines/laylaMemorySync.js';
 import {
@@ -434,7 +435,7 @@ export function createLaylaHost() {
                 const chunk = await client.memories.list(laylaCharId, offset, pageSize);
                 const list = Array.isArray(chunk) ? chunk : [];
                 if (list.length === 0) break;
-                laylaItems.push(...list);
+                laylaItems.push(...slimMemoriesForSync(list));
                 onProgress?.({ phase: 'pulling', count: laylaItems.length, page: page + 1 });
                 if (list.length < pageSize) break;
                 offset += pageSize;
@@ -1343,7 +1344,7 @@ export function createLaylaHost() {
         if (characters.length) payload.characters = characters.filter(Boolean);
         if (memoryCharIds.length) {
             payload.memories = {};
-            for (const cid of memoryCharIds) payload.memories[cid] = state.memoriesByChar[cid] || [];
+            for (const cid of memoryCharIds) payload.memories[cid] = slimMemoriesForSync(state.memoriesByChar[cid] || []);
         }
         if (loreCharIds.length) {
             payload.lorebook = {};
@@ -1403,7 +1404,7 @@ export function createLaylaHost() {
                 deltaPayload.characters = state.characters.filter((c) => cSet.has(c.id));
             }
             if (diff.pushMemories.length) {
-                deltaPayload.memories = Object.fromEntries(diff.pushMemories.map((cid) => [cid, state.memoriesByChar[cid] || []]));
+                deltaPayload.memories = Object.fromEntries(diff.pushMemories.map((cid) => [cid, slimMemoriesForSync(state.memoriesByChar[cid] || [])]));
             }
             if (diff.pushLorebooks.length) {
                 deltaPayload.lorebook = Object.fromEntries(diff.pushLorebooks.map((cid) => [cid, state.lorebookByChar[cid] || []]));
@@ -1463,7 +1464,7 @@ export function createLaylaHost() {
                 if (list.length) payload.characters = list;
             }
             if (Array.isArray(msg.memories) && msg.memories.length) {
-                payload.memories = Object.fromEntries(msg.memories.map((cid) => [cid, state.memoriesByChar[cid] || []]));
+                payload.memories = Object.fromEntries(msg.memories.map((cid) => [cid, slimMemoriesForSync(state.memoriesByChar[cid] || [])]));
             }
             if (Array.isArray(msg.lorebook) && msg.lorebook.length) {
                 payload.lorebook = Object.fromEntries(msg.lorebook.map((cid) => [cid, state.lorebookByChar[cid] || []]));

@@ -20,6 +20,7 @@ import {
     normalizeFactKey,
 } from './bridgeProtocol.js';
 import { normalizeSoulSyncCode } from './cloudSoulSync.js';
+import { slimMemoriesForSync } from './laylaMemorySync.js';
 
 export const SOUL_SYNC_V2_VERSION = 2;
 export const SOUL_SYNC_PBKDF2_ITERS_V2 = 150_000;
@@ -207,11 +208,11 @@ export function buildCanonicalSoulCharacterRecord({
             laylaSyncIgnored: Boolean(character.laylaSyncIgnored),
             laylaSyncUnlinked: Boolean(character.laylaSyncUnlinked),
         },
-        memories: (Array.isArray(memories) ? memories : []).map((m) => {
+        memories: slimMemoriesForSync((Array.isArray(memories) ? memories : []).map((m) => {
             if (typeof m === 'string') return { id: '', text: m, fact: m, pinned: false, importance: 3, ts: Date.now() };
             const full = String(m?.fact ?? m?.text ?? '');
             return { ...m, text: full, fact: full };
-        }).filter((m) => m.fact.trim().length > 0),
+        }).filter((m) => String(m.fact || '').trim().length > 0)),
         dimEchoes: Array.isArray(dimEchoes) ? dimEchoes : [],
         journal: Array.isArray(journal) ? journal : [],
         lorebook: Array.isArray(lorebook) ? lorebook : [],
