@@ -133,8 +133,18 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
             label: 'MEMORIES',
             angle: 90,
             color: '#00E5FF',
-            summary: `${memEntries.length} long-term memory(s)`,
-            items: memEntries.map((m) => ({
+            summary: (() => {
+                const archivedCount = memEntries.filter((m) => m && m.archived).length;
+                if (archivedCount > 0) {
+                    return `${memEntries.length - archivedCount} live · ${archivedCount} archived`;
+                }
+                return `${memEntries.length} long-term memory(s)`;
+            })(),
+            // Live memories first so the visible orbit shards (first 14 items) are always live.
+            items: [
+                ...memEntries.filter((m) => !m.archived),
+                ...memEntries.filter((m) => m.archived),
+            ].map((m) => ({
                 id: m.id,
                 kind: 'memory',
                 rawId: m.id,
@@ -143,6 +153,8 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
                 keywords: Array.isArray(m.keywords) ? m.keywords : [],
                 pinned: Boolean(m.pinned),
                 createdAt: m.createdAt || 0,
+                archived: Boolean(m.archived),
+                archivedAt: Number(m.archivedAt) || 0,
             })),
         },
         {
@@ -223,6 +235,7 @@ export function buildSoulGraph({ character, memories = [], journal = [], loreboo
                 keywords: Array.isArray(item.keywords) ? item.keywords : (Array.isArray(item.keys) ? item.keys : []),
                 tags: Array.isArray(item.tags) ? item.tags : [],
                 pinned: Boolean(item.pinned),
+                archived: Boolean(item.archived),
                 readonly: Boolean(item.readonly),
                 createdAt: item.createdAt || 0,
                 x: sPos.x,

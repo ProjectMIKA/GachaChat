@@ -276,6 +276,8 @@ export default function SoulGemView({
     const [loreKey, setLoreKey] = useState('');
     const [loreBody, setLoreBody] = useState('');
     const [journalText, setJournalText] = useState('');
+    const [memFilter, setMemFilter] = useState('');
+    const [archiveOpen, setArchiveOpen] = useState(false);
 
     const graph = useMemo(() => buildSoulGraph({
         character,
@@ -294,6 +296,26 @@ export default function SoulGemView({
     }, [graph, character]);
 
     const openedNode = openedId ? (nodeMap.get(openedId) || null) : null;
+
+    // ✨ MEMORY STRATA (2026-12-31) ✨ — the memories drawer splits LIVE items from the
+    // collapsed ARCHIVE section (entries the strata engine graduated out of live recall).
+    // Platforms without archived entries (GachaChat phone) render byte-identically.
+    const pillarItems = useMemo(() => {
+        if (!openedNode || openedNode.kind !== 'pillar') return { isMemories: false, live: [], archived: [] };
+        const all = Array.isArray(openedNode.items) ? openedNode.items : [];
+        if (openedNode.id !== 'memories') return { isMemories: false, live: all, archived: [] };
+        const q = memFilter.trim().toLowerCase();
+        const filtered = !q ? all : all.filter((it) => (
+            String(it.content || '').toLowerCase().includes(q)
+            || String(it.title || '').toLowerCase().includes(q)
+            || (Array.isArray(it.keywords) ? it.keywords.join(' ').toLowerCase().includes(q) : false)
+        ));
+        return {
+            isMemories: true,
+            live: filtered.filter((it) => !it.archived),
+            archived: filtered.filter((it) => it.archived),
+        };
+    }, [openedNode, memFilter]);
     const echoNode = echoId ? (nodeMap.get(echoId) || null) : null;
     const showBgEcho = Boolean(hoveredId && !openedId && echoNode);
 
@@ -966,6 +988,11 @@ export default function SoulGemView({
                                     )}
                                     {openedNode.kind === 'memory' && character && (
                                         <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                                            {openedNode.archived && typeof host?.soulUnarchiveMemory === 'function' && (
+                                                <button type="button" className="gc-btn" onClick={() => { host.soulUnarchiveMemory(character.id, openedNode.rawId); setOpenedId('memories'); }}>
+                                                    ↺ RESURRECT
+                                                </button>
+                                            )}
                                             <button type="button" className="gc-btn" onClick={() => host.soulTogglePinMemory?.(character.id, openedNode.rawId)}>
                                                 <StarIcon size={11} filled={openedNode.pinned} /> {openedNode.pinned ? 'UNPIN' : 'PIN'}
                                             </button>
@@ -1019,8 +1046,18 @@ export default function SoulGemView({
                                 </div>
                             )}
 
-                            {/* Pillar item list */}
-                            {openedNode.kind === 'pillar' && (openedNode.items || []).map((item) => {
+                            {/* Memory filter (memories pillar only) */}
+                            {openedNode.kind === 'pillar' && pillarItems.isMemories && (
+                                <input
+                                    className="gc-input"
+                                    placeholder="filter memories…"
+                                    value={memFilter}
+                                    onChange={(e) => setMemFilter(e.target.value)}
+                                />
+                            )}
+
+                            {/* Pillar item list (LIVE stratum) */}
+                            {openedNode.kind === 'pillar' && pillarItems.live.map((item) => {
                                 const shardId = `shard_${openedNode.id}_${item.id}`;
                                 return (
                                     <div key={item.id} className="gc-card" style={{ borderColor: `${openedNode.color}44`, cursor: nodeMap.has(shardId) ? 'pointer' : 'default' }} onClick={() => nodeMap.has(shardId) && focusNode(shardId)}>
@@ -1050,6 +1087,42 @@ export default function SoulGemView({
                                     </div>
                                 );
                             })}
+
+                            {/* ARCHIVE stratum — collapsed, one control, searchable via the filter above */}
+                            {openedNode.kind === 'pillar' && pillarItems.isMemories && pillarItems.archived.length > 0 && (
+                                <div className="gc-card" style={{ borderColor: `${openedNode.color}33` }}>
+                                    <button type="button" className="gc-btn gc-btn-ghost" style={{ width: '100%', justifyContent: 'space-between' }} onClick={() => setArchiveOpen((v) => !v)}>
+                                        <span>ARCHIVE ({pillarItems.archived.length})</span>
+                                        <span>{archiveOpen ? '▾' : '▸'}</span>
+                                    </button>
+                                    {archiveOpen && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                                            {pillarItems.archived.map((item) => (
+                                                <div key={item.id} className="gc-card" style={{ borderColor: `${openedNode.color}22` }}>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                                                        <span className="gc-mono" style={{ fontSize: 11, fontWeight: 700, color: openedNode.color, opacity: 0.75 }}>{item.title}</span>
+                                                        <div style={{ display: 'flex', gap: 4 }}>
+                                                            {character && typeof host?.soulUnarchiveMemory === 'function' && (
+                                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => host.soulUnarchiveMemory(character.id, item.rawId || item.id)}>
+                                                                    RESURRECT
+                                                                </button>
+                                                            )}
+                                                            {character && (
+                                                                <button type="button" className="gc-btn gc-btn-danger" style={{ padding: '2px 6px' }} onClick={() => host.soulDeleteMemory?.(character.id, item.rawId || item.id)}>
+                                                                    <TrashIcon size={11} />
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <div className="gc-mono" style={{ fontSize: 10.5, color: 'var(--gc-text-dim)', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
+                                                        {String(item.content || '')}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                             {/* Add controls for memories / lore / journal */}
                             {activePillarId === 'memories' && (

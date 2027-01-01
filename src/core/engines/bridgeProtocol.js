@@ -799,6 +799,11 @@ export function mergeMemoriesNonDestructive(localMem, remoteMem) {
                 ts: Math.min(safeTs(prev.ts) || ts, ts || safeTs(prev.ts)),
                 timestamp: Math.max(safeTs(prev.timestamp ?? prev.ts), ts),
                 lastRecalledAt: Math.max(safeTs(prev.lastRecalledAt), safeTs(raw.lastRecalledAt)),
+                // Strata fields merge conservatively (2026-12-31 vault wave): a stale
+                // remote copy must never un-archive or roll back rehearsal/habit state.
+                archived: Boolean(prev.archived || raw.archived),
+                archivedAt: Math.max(safeTs(prev.archivedAt), safeTs(raw.archivedAt)),
+                recallCount: Math.max(Number(prev.recallCount) || 0, Number(raw.recallCount) || 0),
             };
             Object.assign(prev, merged);
             byId.set(prev.id, prev);

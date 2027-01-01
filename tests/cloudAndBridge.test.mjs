@@ -146,6 +146,18 @@ test('full sync diff & merges are strictly non-destructive (zero delete, zero ov
     assert.equal(mems.find((m) => m.text.toLowerCase().includes('matcha')).pinned, true);
     assert.ok(mems.find((m) => m.text.toLowerCase().includes('matcha')).keywords.includes('tea'));
 
+    // Strata fields merge conservatively: stale remote copies never un-archive or
+    // roll back rehearsal/habit counters coming from the Den vault.
+    const strataMerged = mergeMemoriesNonDestructive(
+        [{ id: 'memS', text: 'Den archived moment', keywords: ['den'], timestamp: 10, archived: true, archivedAt: 5000, recallCount: 7, lastRecalledAt: 9000 }],
+        [{ id: 'memS', fact: 'Den archived moment', keywords: [], timestamp: 20, archived: false, archivedAt: 0, recallCount: 0, lastRecalledAt: 0 }],
+    );
+    const strataE = strataMerged.find((m) => m.id === 'memS');
+    assert.equal(strataE.archived, true);
+    assert.equal(strataE.archivedAt, 5000);
+    assert.equal(strataE.recallCount, 7);
+    assert.equal(strataE.lastRecalledAt, 9000);
+
     const lore = mergeLorebooksNonDestructive(
         [{ id: 'l1', name: 'Cafe', keys: ['cafe'], content: 'Cozy corner cafe', enabled: true }],
         { v: 1, entries: [{ id: 'l1', name: 'Cafe', keys: ['coffee'], content: 'Cozy corner cafe with warm neon glow', enabled: true }] },
