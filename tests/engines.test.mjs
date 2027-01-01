@@ -4,9 +4,13 @@ import {
     OOB_TRACE_KIND_LABELS,
     PROMPTING_STYLES,
     assembleImagePrompt,
+    buildDeepFillTags,
+    buildOobPhotoTagsAsk,
     buildOobPhotoTagsPrompt,
     createProseStreamFilter,
     extractPhotoEnvelope,
+    parseOobPhotoTagsResponse,
+    parseOobSceneBuildResponse,
     resolveSceneUndressState,
     scrubAssistantReply,
 } from '../src/core/engines/imageDirector.js';
@@ -275,4 +279,91 @@ test('imageDirector enforces nude undress override and anatomy modulation across
     assert.equal(OOB_TRACE_KIND_LABELS.photoTags, 'PHOTO TAG PASS');
     assert.equal(OOB_TRACE_KIND_LABELS.locationReconcile, 'GEOFENCE JUDGE');
     assert.equal(OOB_TRACE_KIND_LABELS.memoryExtract, 'MEMORY EXTRACT');
+});
+
+test('GachaSwipe parity: structured photoTags validator, exclusive Deep Fill, Indoor Time Law, wardrobe override & full Hybrid Perchance', () => {
+    // Reject skew-only numeric hijack and junk 1-char strings
+    assert.equal(parseOobPhotoTagsResponse('{"outfit":1,"pose":1,"env":1,"deep":1}'), null);
+    assert.equal(parseOobPhotoTagsResponse('{"outfit":"1","pose":"1","env":"1"}'), null);
+    assert.equal(parseOobPhotoTagsResponse('{"flux_prompt":"short"}'), null);
+
+    const parsed = parseOobPhotoTagsResponse(JSON.stringify({
+        outfit: 'soaked purple top, black shorts',
+        pose_and_expression: 'kneeling in grass, smirk, brown eyes',
+        environment: 'forest clearing, campsite',
+        deep: { camera: 'three-quarter view', lighting: 'dappled sunlight', ambience: 'misty', mood: 'warm colors' },
+        skew: { outfit: 1.1, pose: 1.6, env: 1.0, deep: 1.0 },
+        presence: 'together',
+        flux_prompt: 'A vivid anime illustration of a catgirl kneeling in damp grass at a forest campsite.',
+    }));
+    assert.ok(parsed);
+    assert.equal(parsed.outfit, 'soaked purple top, black shorts');
+    assert.ok(!parsed.pose.includes('brown eyes'));
+    assert.equal(parsed.presence, 'together');
+
+    // Exclusive groups prevent stacked contradictory weather, palette, and camera tags
+    const weatherSet = new Set(['rain', 'snowing', 'cherry blossoms', 'falling leaves', 'fireflies', 'steam']);
+    const paletteSet = new Set(['warm colors', 'muted colors', 'cool colors', 'vivid colors', 'pastel colors', 'dark colors', 'contrasting colors']);
+    const cameraSet = new Set(['wide shot', 'close-up', 'front view', 'three-quarter view', 'over-the-shoulder shot', 'from above', 'from below', 'dutch angle', 'dynamic angle', 'foreshortening', 'portrait', 'upper body focus', 'cowboy shot', 'selfie', 'cinematic composition', 'looking back']);
+    for (const seed of ['mika', 'luna', 'forest camp', 'rooftop rain']) {
+        const fills = buildDeepFillTags(
+            { tier: 512, deep: 12, deepRemaining: 12, sceneMode: 'smart' },
+            ['1girl', 'catgirl', 'hoodie', 'forest', 'campsite'],
+            seed,
+        );
+        assert.ok(fills.filter((t) => weatherSet.has(t)).length <= 1, `weather stack: ${fills.join(', ')}`);
+        assert.ok(fills.filter((t) => paletteSet.has(t)).length <= 1, `palette stack: ${fills.join(', ')}`);
+        assert.ok(fills.filter((t) => cameraSet.has(t)).length <= 1, `camera stack: ${fills.join(', ')}`);
+    }
+
+    // Set Dresser enforces Indoor Time Law (no outdoor time/weather indoors)
+    const indoorScene = parseOobSceneBuildResponse(JSON.stringify({
+        venue: 'cozy bedroom',
+        props: 'bed, desk lamp',
+        time_of_day: 'night sky',
+        weather: 'rain, snowing',
+        lighting: 'warm lamp lighting',
+        atmosphere: 'cozy',
+        palette: 'warm colors',
+    }));
+    assert.ok(indoorScene);
+    assert.deepEqual(indoorScene.time, []);
+    assert.deepEqual(indoorScene.weather, []);
+
+    // Structured photoTags overrides M.E.O.W. default wearing and HYBRID_PERCHANCE anchors FULL tags
+    const char = { name: 'Mika', coreAppearance: '1girl, catgirl, silver bell collar' };
+    const ask = buildOobPhotoTagsAsk({
+        character: char,
+        recentMessages: [{ role: 'assistant', content: 'I kneel in the wet grass beside the campfire.' }],
+        wearing: 'oversized white hoodie, black shorts',
+        location: 'Forest Camp',
+        budgets: { tier: 512, outfit: 6, pose: 10, env: 10, deep: 12 },
+        wantDeep: true,
+        wantSkew: true,
+        wantFlux: true,
+    });
+    assert.ok(ask.jsonSchema?.properties?.outfit);
+    assert.ok(ask.jsonSchema?.properties?.pose_and_expression);
+    assert.ok(ask.jsonSchema?.properties?.deep);
+    assert.ok(ask.jsonSchema?.properties?.flux_prompt);
+
+    const hybrid = assembleImagePrompt({
+        character: char,
+        structuredTags: { outfit: 'soaked purple top', pose: 'kneeling, smirk', environment: 'forest clearing' },
+        deepTags: { camera: 'three-quarter view', lighting: 'dappled sunlight' },
+        wearing: 'oversized white hoodie, black shorts',
+        location: 'Forest Camp',
+        fluxProse: 'A vivid anime illustration of a catgirl kneeling in damp grass beside a glowing forest campsite.',
+        imageSettings: {
+            selectedModel: 'perchance-cloud',
+            promptingStylePrefs: { 'perchance-cloud': PROMPTING_STYLES.HYBRID_PERCHANCE },
+            deepPromptPrefs: { 'perchance-cloud': { enabled: true, budget: 512, style: 'dynamic', sceneMode: 'smart' } },
+        },
+    });
+    assert.ok(!hybrid.prompt.includes('oversized white hoodie'), 'authored outfit must override M.E.O.W. default');
+    assert.ok(hybrid.prompt.includes('soaked purple top'));
+    assert.ok(hybrid.prompt.includes('\n\n'));
+    const anchorHalf = hybrid.prompt.split('\n\n')[1];
+    assert.ok(anchorHalf.includes('kneeling'), 'HYBRID_PERCHANCE anchors must include pose/action');
+    assert.ok(anchorHalf.includes('forest clearing'), 'HYBRID_PERCHANCE anchors must include environment');
 });

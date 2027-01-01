@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.8';
+export const GACHACHAT_VERSION = '1.6.9';
 export const GC_TUTORIAL_VERSION = 7;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.9',
+        date: '2027-01-01',
+        icon: '🎬',
+        color: '#00FFA3',
+        title: 'THE_DIRECTOR_CUT',
+        body: "Full GachaSwipe-parity OOB Director & Image Engine upgrade! Serialized FIFO OOB queue with per-kind AbortController timeouts, Layla jsonSchema constrained decoding, 8-minute Geofence Judge cooldown, and mid-flight yield-to-main abort stop background calls from stampeding your local model. PHOTO TAG PASS now uses structured JSON with a fail-closed validator (rejecting numeric skew-only rescues), non-blocking cached Set Dresser (Indoor Time Law), Dynamic Director + orthogonal Pose Fill + exclusive-group Deep Fill (no more stacked weather/palette/camera tags), dialogue outfit overrides, and full-tag Hybrid Perchance anchoring. Mirrored to MIKA's Den v0.43.7! > MIKA // cameras rolling, zero tag salad. 🐾",
+    },
     {
         version: '1.6.8',
         date: '2027-01-01',

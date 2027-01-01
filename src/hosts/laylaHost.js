@@ -19,13 +19,24 @@ import {
     summarizeIdentityReport,
 } from '../core/engines/identityEngine.js';
 import {
+    GEOFENCE_JSON_SCHEMA,
     PHOTO_CONTRACT_OOB,
     assembleImagePrompt,
-    buildOobPhotoTagsPrompt,
+    buildOobPhotoTagsAsk,
+    buildOobSceneBuildAsk,
     createProseStreamFilter,
+    daypartBucket,
     decideSendsPhoto,
     extractPhotoEnvelope,
+    formatRecentDialogueForDirector,
+    getDeepPromptPrefsForModel,
+    isOobProsePromptingStyle,
+    isSceneFresh,
+    parseOobPhotoTagsResponse,
+    parseOobSceneBuildResponse,
+    resolveImageBudgets,
     resolvePromptingStyle,
+    sceneFingerprint,
     scrubAssistantReply,
 } from '../core/engines/imageDirector.js';
 import {
@@ -691,7 +702,7 @@ export function createLaylaHost() {
         return t;
     };
 
-    const callLlm = async (messages, { maxTokens = 512, temperature = 0.85, onDelta = null, isOob = false, signal = null } = {}) => {
+    const callLlm = async (messages, { maxTokens = 512, temperature = 0.85, onDelta = null, isOob = false, signal = null, jsonSchema = null } = {}) => {
         const client = await ensureSdk();
         if (isOob && mainTurnActive) {
             throw new Error('OOB deferred: main chat turn holds mobile governor lock.');
@@ -699,7 +710,10 @@ export function createLaylaHost() {
         if (client) {
             if (isOob && client.contextual?.sendOutOfBandMessage) {
                 const promptText = messages.map((m) => String(m?.content || '')).filter(Boolean).join('\n\n');
-                const reply = await client.contextual.sendOutOfBandMessage(promptText);
+                const oobOpts = {};
+                if (signal) oobOpts.signal = signal;
+                if (jsonSchema) oobOpts.jsonSchema = jsonSchema;
+                const reply = await client.contextual.sendOutOfBandMessage(promptText, oobOpts);
                 return typeof reply === 'string' ? reply : String(reply || '');
             }
             if (client.chat?.completions?.create) {
@@ -745,50 +759,182 @@ export function createLaylaHost() {
         return out.trim();
     };
 
-    const runOobWithRetry = async (prompt, {
+    // ─── GachaSwipe-parity OOB Side-Channel Choke Point ───────────────────────
+    // Serialized FIFO queue, per-kind AbortController timeouts, constrained JSON
+    // schemas, per-kind cooldowns, and mid-flight yield-to-main abort.
+    const OOB_KIND_TIMEOUT_MS = {
+        photoTags: 45000,
+        sceneBuild: 60000,
+        geofence: 45000,
+        memoryExtract: 60000,
+        fluxConvert: 25000,
+        identity: 45000,
+        meowCompile: 90000,
+        oob: 45000,
+    };
+    const OOB_KIND_COOLDOWN_MS = {
+        photoTags: 8000,
+        sceneBuild: 90000,
+        geofence: 480000, // 8 min — matches GachaSwipe locationReconcile
+        memoryExtract: 30000,
+        fluxConvert: 0,
+        identity: 0,
+        meowCompile: 0,
+        oob: 0,
+    };
+    const OOB_PROTECTED_KINDS = new Set(['identity', 'meowCompile', 'fluxConvert']);
+    let oobChain = Promise.resolve();
+    const oobLastRunAt = new Map();
+    const inFlightOobControllers = new Set();
+    const sceneCache = new Map();
+    const sceneBuildInFlight = new Set();
+
+    const clearSceneCacheForCharacter = (charId) => {
+        const prefix = `${String(charId || '').toLowerCase()}:`;
+        for (const key of sceneCache.keys()) {
+            if (key.startsWith(prefix)) sceneCache.delete(key);
+        }
+    };
+
+    const holdOobLaneForMainTurn = () => {
+        mainTurnActive = true;
+        for (const ctrl of inFlightOobControllers) {
+            try { ctrl.abort(); } catch { /* ignore */ }
+        }
+    };
+
+    const releaseOobLaneForMainTurn = () => {
+        mainTurnActive = false;
+    };
+
+    const runOobWithRetry = (prompt, {
         kind = 'oob',
+        scopeKey = '',
         maxTokens = 768,
         temperature = 0.4,
         maxRetries = 1,
         validate = null,
+        jsonSchema = null,
+        timeoutMs = null,
+        cooldownMs = null,
     } = {}) => {
         const startedOverall = Date.now();
-        const attempts = [];
-        let curPrompt = String(prompt || '');
-        let curMaxTokens = Math.max(256, Number(maxTokens) || 768);
-        let lastError = 'empty_reply';
-        let lastRaw = '';
-
-        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-            if (mainTurnActive) {
-                lastError = 'deferred_to_main_turn';
-                break;
-            }
-            const t0 = Date.now();
-            try {
-                const raw = await callLlm([{ role: 'user', content: curPrompt }], {
-                    maxTokens: curMaxTokens,
-                    temperature,
-                    isOob: true,
-                });
-                lastRaw = String(raw || '');
-                const cleaned = stripOobReasoning(lastRaw);
-                const valid = Boolean(cleaned) && (typeof validate !== 'function' || Boolean(validate(cleaned)));
-                const latencyMs = Date.now() - t0;
-                if (valid) {
-                    attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: true, error: '', latencyMs });
-                    return { ok: true, text: cleaned, raw: lastRaw, error: '', latencyMs: Date.now() - startedOverall, attempts };
-                }
-                lastError = cleaned ? 'invalid_format' : 'empty_reply';
-                attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs });
-            } catch (err) {
-                lastError = String(err?.message || err || 'oob_error');
-                attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
-            }
-            curMaxTokens = Math.min(4096, Math.max(1024, curMaxTokens * 2));
-            curPrompt = `${String(prompt || '')}\n\n[RETRY: Keep internal reasoning brief and output ONLY the requested answer immediately.]`;
+        const cdKey = scopeKey ? `${kind}:${scopeKey}` : kind;
+        const effectiveCooldown = cooldownMs !== null ? Math.max(0, Number(cooldownMs)) : (OOB_KIND_COOLDOWN_MS[kind] ?? 30000);
+        if (effectiveCooldown > 0 && (Date.now() - (oobLastRunAt.get(cdKey) || 0)) < effectiveCooldown) {
+            return Promise.resolve({ ok: false, text: '', raw: '', error: 'cooldown', latencyMs: 0, attempts: [] });
         }
-        return { ok: false, text: '', raw: lastRaw, error: lastError, latencyMs: Date.now() - startedOverall, attempts };
+        if (!OOB_PROTECTED_KINDS.has(kind) && mainTurnActive) {
+            return Promise.resolve({ ok: false, text: '', raw: '', error: 'yielded_to_main', latencyMs: 0, attempts: [] });
+        }
+
+        const effectiveTimeout = timeoutMs !== null ? Math.max(3000, Number(timeoutMs)) : (OOB_KIND_TIMEOUT_MS[kind] ?? 45000);
+
+        const exec = async () => {
+            if (!OOB_PROTECTED_KINDS.has(kind) && mainTurnActive) {
+                return { ok: false, text: '', raw: '', error: 'yielded_to_main', latencyMs: Date.now() - startedOverall, attempts: [] };
+            }
+            oobLastRunAt.set(cdKey, Date.now());
+            const attempts = [];
+            let curPrompt = String(prompt || '');
+            let curMaxTokens = Math.max(256, Number(maxTokens) || 768);
+            let lastError = 'empty_reply';
+            let lastRaw = '';
+
+            for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+                if (!OOB_PROTECTED_KINDS.has(kind) && mainTurnActive) {
+                    lastError = 'yielded_to_main';
+                    break;
+                }
+                const t0 = Date.now();
+                const ctrl = new AbortController();
+                const yieldCtrl = new AbortController();
+                let timedOut = false;
+                const onYieldAbort = () => { try { ctrl.abort(); } catch { /* ignore */ } };
+                yieldCtrl.signal.addEventListener('abort', onYieldAbort);
+                if (!OOB_PROTECTED_KINDS.has(kind)) inFlightOobControllers.add(yieldCtrl);
+                const timer = setTimeout(() => {
+                    timedOut = true;
+                    try { ctrl.abort(); } catch { /* ignore */ }
+                }, effectiveTimeout);
+
+                try {
+                    const raw = await callLlm([{ role: 'user', content: curPrompt }], {
+                        maxTokens: curMaxTokens,
+                        temperature,
+                        isOob: true,
+                        signal: ctrl.signal,
+                        jsonSchema,
+                    });
+                    lastRaw = String(raw || '');
+                    const cleaned = stripOobReasoning(lastRaw);
+                    const valid = Boolean(cleaned) && (typeof validate !== 'function' || Boolean(validate(cleaned)));
+                    const latencyMs = Date.now() - t0;
+                    if (valid) {
+                        attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: true, error: '', latencyMs });
+                        return { ok: true, text: cleaned, raw: lastRaw, error: '', latencyMs: Date.now() - startedOverall, attempts };
+                    }
+                    lastError = cleaned ? 'invalid_format' : 'empty_reply';
+                    attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs });
+                } catch (err) {
+                    const yielded = yieldCtrl.signal.aborted;
+                    lastError = yielded
+                        ? 'yielded_to_main'
+                        : (timedOut ? 'timeout' : (err?.name === 'AbortError' || err?.name === 'LaylaAbortError' ? 'aborted' : String(err?.message || err || 'oob_error')));
+                    attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
+                    if (yielded || lastError === 'aborted') break;
+                } finally {
+                    clearTimeout(timer);
+                    yieldCtrl.signal.removeEventListener('abort', onYieldAbort);
+                    inFlightOobControllers.delete(yieldCtrl);
+                }
+                curMaxTokens = Math.min(4096, Math.max(1024, curMaxTokens * 2));
+                curPrompt = `${String(prompt || '')}\n\n[RETRY: Keep internal reasoning brief and output ONLY the requested answer immediately.]`;
+            }
+            return { ok: false, text: '', raw: lastRaw, error: lastError, latencyMs: Date.now() - startedOverall, attempts };
+        };
+
+        const p = oobChain.then(exec, exec);
+        oobChain = p.then(() => {}, () => {});
+        return p;
+    };
+
+    const ensureSceneInBackground = (char, place, recentExcerpt, budgets, scheduleHint = '') => {
+        if (!char || !state.settings.slottedCartridges?.oob_glass || !state.settings.oobPhotoTags || mainTurnActive) return;
+        const daypart = daypartBucket();
+        const fp = sceneFingerprint({ charId: char.id, place, daypart });
+        if (isSceneFresh(sceneCache.get(fp)) || sceneBuildInFlight.has(fp)) return;
+        sceneBuildInFlight.add(fp);
+        const ask = buildOobSceneBuildAsk({
+            character: char,
+            place,
+            daypart,
+            recentExcerpt,
+            envBudget: budgets?.env || 4,
+            deepBudget: budgets?.deep || 0,
+            scheduleHint,
+        });
+        runOobWithRetry(ask.message, {
+            kind: 'sceneBuild',
+            scopeKey: char.id,
+            jsonSchema: ask.jsonSchema,
+            maxTokens: 512,
+            temperature: 0.3,
+            maxRetries: 0,
+            validate: (t) => Boolean(parseOobSceneBuildResponse(t, { bannedTags: state.settings.imageSettings?.bannedTags })),
+        }).then((res) => {
+            if (!res.ok) return;
+            const parsed = parseOobSceneBuildResponse(res.text, { bannedTags: state.settings.imageSettings?.bannedTags });
+            if (!parsed) return;
+            sceneCache.delete(fp);
+            sceneCache.set(fp, { at: Date.now(), scene: parsed });
+            if (sceneCache.size > 8) {
+                const oldest = sceneCache.keys().next().value;
+                sceneCache.delete(oldest);
+            }
+        }).catch(() => {}).finally(() => {
+            sceneBuildInFlight.delete(fp);
+        });
     };
 
     let perchanceManualStop = false;
@@ -928,53 +1074,108 @@ export function createLaylaHost() {
         emit();
 
         const imgSettings = state.settings.imageSettings || {};
+        const modelId = imgSettings.selectedModel || 'auto';
         const diag = computeMeowDiagnostic(char);
+        const location = diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace;
         const oobTrace = [...(thread.messages[msgIdx].oobTrace || [])];
         let sceneTags = hint || 'warm candid portrait, natural lighting, expressive gaze';
+        let parsedTags = null;
+        let structuredTags = null;
+        let fluxProse = '';
         const style = resolvePromptingStyle(imgSettings);
+        const deepPrefs = getDeepPromptPrefsForModel(imgSettings.deepPromptPrefs, modelId);
+        const budgets = resolveImageBudgets(deepPrefs);
+        const wantFlux = isOobProsePromptingStyle(style);
+        const selfieExpected = /\bselfie\b/i.test(`${hint} ${thread.messages.slice(-2).map((m) => m.content || '').join(' ')}`);
         const effectiveExplicitMode = state.settings.slottedCartridges?.late_night
             ? Math.max(0, Math.min(3, Math.floor(Number(state.settings.explicitMode) || 0)))
             : 0;
         const dynamicExplicit = state.settings.dynamicExplicit !== false;
-        const recentText = thread.messages.slice(-6).map((m) => String(m.content || '')).join('\n');
+        const recentMessages = thread.messages.slice(-6);
+        const recentText = recentMessages.map((m) => String(m.content || '')).join('\n');
+        const recentExcerpt = formatRecentDialogueForDirector(recentMessages, 6);
+        const fp = sceneFingerprint({ charId: char.id, place: location, daypart: daypartBucket() });
+        const cachedScene = sceneCache.get(fp);
+        const establishedScene = isSceneFresh(cachedScene) ? cachedScene.scene : null;
 
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
-            const dirPrompt = buildOobPhotoTagsPrompt({
+            const ask = buildOobPhotoTagsAsk({
                 character: char,
-                recentMessages: thread.messages.slice(-6),
+                userName: state.settings.userName || 'Master',
+                recentMessages,
+                recentExcerpt,
                 hint,
-                location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+                location,
                 wearing: diag.wearing,
+                establishedScene,
+                selfieExpected,
                 explicitMode: effectiveExplicitMode,
                 dynamicExplicit,
                 strictCensor: Boolean(state.settings.strictImageCensor),
+                budgets,
+                wantDeep: budgets.deep > 0,
+                wantSkew: !deepPrefs.alloc,
+                wantFlux,
+                fluxTokenBudget: budgets.tier,
                 style,
                 customInstructions: imgSettings.customOobPromptInstructions,
             });
-            const res = await runOobWithRetry(dirPrompt, { kind: 'photoTags', maxTokens: 768, temperature: 0.7, maxRetries: 1 });
-            if (res.ok && res.text) sceneTags = res.text;
+            const res = await runOobWithRetry(ask.message, {
+                kind: 'photoTags',
+                scopeKey: char.id,
+                jsonSchema: ask.jsonSchema,
+                maxTokens: wantFlux ? 2048 : 1024,
+                temperature: 0.45,
+                maxRetries: 1,
+                cooldownMs: 0,
+                validate: (t) => Boolean(parseOobPhotoTagsResponse(t)),
+            });
+            parsedTags = res.ok ? parseOobPhotoTagsResponse(res.text) : null;
+            if (parsedTags) {
+                if (parsedTags.outfit || parsedTags.pose || parsedTags.environment) {
+                    structuredTags = {
+                        outfit: parsedTags.outfit,
+                        pose: parsedTags.pose,
+                        environment: parsedTags.environment,
+                    };
+                    sceneTags = [parsedTags.outfit, parsedTags.pose, parsedTags.environment].filter(Boolean).join(', ');
+                }
+                if (parsedTags.fluxPrompt) fluxProse = parsedTags.fluxPrompt;
+            }
             oobTrace.push({
                 kind: 'photoTags',
-                ok: res.ok,
+                ok: Boolean(parsedTags),
                 latencyMs: res.latencyMs,
-                prompt: dirPrompt,
-                reply: res.ok ? sceneTags : res.raw,
-                error: res.ok ? '' : res.error,
+                prompt: ask.message,
+                reply: parsedTags ? res.text : res.raw,
+                error: parsedTags ? '' : (res.error || 'invalid_format'),
                 attempts: res.attempts,
+                ...(wantFlux ? {
+                    flux: { enabled: true, style, tokenBudget: budgets.tier, ask: ask.fluxAsk || '', reply: fluxProse || '' },
+                } : {}),
             });
+            if (!establishedScene) {
+                ensureSceneInBackground(char, location, recentExcerpt, budgets, diag.expectedRoutine || '');
+            }
         }
 
         const assembled = assembleImagePrompt({
             character: char,
+            structuredTags,
             sceneTags,
+            deepTags: parsedTags?.deep || null,
+            skew: parsedTags?.skew || null,
+            establishedScene,
+            fluxProse,
+            selfieExpected,
             wearing: diag.wearing,
-            location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+            location,
             recentText,
             explicitMode: effectiveExplicitMode,
             dynamicExplicit,
             enableExplicitAnatomy: state.settings.enableExplicitAnatomy !== false,
             imageSettings: imgSettings,
-            modelId: imgSettings.selectedModel || 'auto',
+            modelId,
             strictCensor: Boolean(state.settings.strictImageCensor),
         });
 
@@ -1050,20 +1251,24 @@ export function createLaylaHost() {
             });
             const res = await runOobWithRetry(prompt, {
                 kind: 'geofence',
+                scopeKey: char.id,
+                jsonSchema: GEOFENCE_JSON_SCHEMA,
                 maxTokens: 512,
                 temperature: 0.1,
                 maxRetries: 1,
                 validate: (t) => /\{[\s\S]*\}/.test(t),
             });
-            oobTrace.push({
-                kind: 'geofence',
-                ok: res.ok,
-                latencyMs: res.latencyMs,
-                prompt,
-                reply: res.ok ? res.text : res.raw,
-                error: res.ok ? '' : res.error,
-                attempts: res.attempts,
-            });
+            if (res.error !== 'cooldown' && res.error !== 'yielded_to_main') {
+                oobTrace.push({
+                    kind: 'geofence',
+                    ok: res.ok,
+                    latencyMs: res.latencyMs,
+                    prompt,
+                    reply: res.ok ? res.text : res.raw,
+                    error: res.ok ? '' : res.error,
+                    attempts: res.attempts,
+                });
+            }
             if (res.ok) {
                 const parsed = parseGeofenceJudgeResponse(res.text);
                 if (parsed.moved && parsed.place) {
@@ -1073,6 +1278,7 @@ export function createLaylaHost() {
                             ...state.characters[cIdx],
                             liveLocation: { place: parsed.place, source: 'geofence', timestamp: Date.now() },
                         };
+                        clearSceneCacheForCharacter(char.id);
                     }
                 }
             }
@@ -1855,18 +2061,26 @@ export function createLaylaHost() {
             try {
                 const client = await ensureSdk();
                 let text = '';
-                if (typeof client?.contextual?.sendOutOfBandMessage === 'function' && msg.message) {
-                    text = await client.contextual.sendOutOfBandMessage(msg.message, {
-                        imageBase64: msg.imageBase64 || undefined,
-                    });
-                } else {
-                    const msgs = Array.isArray(msg.messages) && msg.messages.length > 0
-                        ? msg.messages
-                        : [{ role: 'user', content: String(msg.message || '') }];
-                    text = await callLlm(msgs, {
-                        maxTokens: msg.maxTokens || 1024,
-                        temperature: msg.temperature ?? 0.4,
-                    });
+                const rpcCtrl = new AbortController();
+                const rpcTimer = setTimeout(() => { try { rpcCtrl.abort(); } catch { /* ignore */ } }, 45000);
+                try {
+                    if (typeof client?.contextual?.sendOutOfBandMessage === 'function' && msg.message) {
+                        text = await client.contextual.sendOutOfBandMessage(msg.message, {
+                            imageBase64: msg.imageBase64 || undefined,
+                            signal: rpcCtrl.signal,
+                        });
+                    } else {
+                        const msgs = Array.isArray(msg.messages) && msg.messages.length > 0
+                            ? msg.messages
+                            : [{ role: 'user', content: String(msg.message || '') }];
+                        text = await callLlm(msgs, {
+                            maxTokens: msg.maxTokens || 1024,
+                            temperature: msg.temperature ?? 0.4,
+                            signal: rpcCtrl.signal,
+                        });
+                    }
+                } finally {
+                    clearTimeout(rpcTimer);
                 }
                 sendWireJson({ type: BRIDGE_MSG.RPC_OOB_RESULT, requestId, ok: true, text: String(text || '') });
             } catch (err) {
@@ -2176,51 +2390,107 @@ export function createLaylaHost() {
         };
         emit();
         const imgSettings = state.settings.imageSettings || {};
+        const modelId = imgSettings.selectedModel || 'auto';
         const diag = computeMeowDiagnostic(speaker);
+        const location = diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace;
         let sceneTags = hint || 'warm candid portrait, natural lighting';
+        let parsedTags = null;
+        let structuredTags = null;
+        let fluxProse = '';
         const style = resolvePromptingStyle(imgSettings);
+        const deepPrefs = getDeepPromptPrefsForModel(imgSettings.deepPromptPrefs, modelId);
+        const budgets = resolveImageBudgets(deepPrefs);
+        const wantFlux = isOobProsePromptingStyle(style);
+        const selfieExpected = /\bselfie\b/i.test(`${hint} ${grp.messages.slice(-2).map((m) => m.content || '').join(' ')}`);
         const effectiveExplicitMode = state.settings.slottedCartridges?.late_night
             ? Math.max(0, Math.min(3, Math.floor(Number(state.settings.explicitMode) || 0)))
             : 0;
         const dynamicExplicit = state.settings.dynamicExplicit !== false;
-        const recentText = grp.messages.slice(-6).map((m) => String(m.content || '')).join('\n');
+        const recentMessages = grp.messages.slice(-6);
+        const recentText = recentMessages.map((m) => String(m.content || '')).join('\n');
+        const recentExcerpt = formatRecentDialogueForDirector(recentMessages, 6);
         const grpOobTrace = [...(grp.messages[msgIdx].oobTrace || [])];
+        const fp = sceneFingerprint({ charId: speaker.id, place: location, daypart: daypartBucket() });
+        const cachedScene = sceneCache.get(fp);
+        const establishedScene = isSceneFresh(cachedScene) ? cachedScene.scene : null;
+
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
-            const dirPrompt = buildOobPhotoTagsPrompt({
+            const ask = buildOobPhotoTagsAsk({
                 character: speaker,
-                recentMessages: grp.messages.slice(-6),
+                userName: state.settings.userName || 'Master',
+                recentMessages,
+                recentExcerpt,
                 hint,
-                location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+                location,
                 wearing: diag.wearing,
+                establishedScene,
+                selfieExpected,
                 explicitMode: effectiveExplicitMode,
                 dynamicExplicit,
                 strictCensor: Boolean(state.settings.strictImageCensor),
+                budgets,
+                wantDeep: budgets.deep > 0,
+                wantSkew: !deepPrefs.alloc,
+                wantFlux,
+                fluxTokenBudget: budgets.tier,
                 style,
                 customInstructions: imgSettings.customOobPromptInstructions,
             });
-            const res = await runOobWithRetry(dirPrompt, { kind: 'photoTags', maxTokens: 768, temperature: 0.7, maxRetries: 1 });
-            if (res.ok && res.text) sceneTags = res.text;
+            const res = await runOobWithRetry(ask.message, {
+                kind: 'photoTags',
+                scopeKey: speaker.id,
+                jsonSchema: ask.jsonSchema,
+                maxTokens: wantFlux ? 2048 : 1024,
+                temperature: 0.45,
+                maxRetries: 1,
+                cooldownMs: 0,
+                validate: (t) => Boolean(parseOobPhotoTagsResponse(t)),
+            });
+            parsedTags = res.ok ? parseOobPhotoTagsResponse(res.text) : null;
+            if (parsedTags) {
+                if (parsedTags.outfit || parsedTags.pose || parsedTags.environment) {
+                    structuredTags = {
+                        outfit: parsedTags.outfit,
+                        pose: parsedTags.pose,
+                        environment: parsedTags.environment,
+                    };
+                    sceneTags = [parsedTags.outfit, parsedTags.pose, parsedTags.environment].filter(Boolean).join(', ');
+                }
+                if (parsedTags.fluxPrompt) fluxProse = parsedTags.fluxPrompt;
+            }
             grpOobTrace.push({
                 kind: 'photoTags',
-                ok: res.ok,
+                ok: Boolean(parsedTags),
                 latencyMs: res.latencyMs,
-                prompt: dirPrompt,
-                reply: res.ok ? sceneTags : res.raw,
-                error: res.ok ? '' : res.error,
+                prompt: ask.message,
+                reply: parsedTags ? res.text : res.raw,
+                error: parsedTags ? '' : (res.error || 'invalid_format'),
                 attempts: res.attempts,
+                ...(wantFlux ? {
+                    flux: { enabled: true, style, tokenBudget: budgets.tier, ask: ask.fluxAsk || '', reply: fluxProse || '' },
+                } : {}),
             });
+            if (!establishedScene) {
+                ensureSceneInBackground(speaker, location, recentExcerpt, budgets, diag.expectedRoutine || '');
+            }
         }
         const assembled = assembleImagePrompt({
             character: speaker,
+            structuredTags,
             sceneTags,
+            deepTags: parsedTags?.deep || null,
+            skew: parsedTags?.skew || null,
+            establishedScene,
+            fluxProse,
+            selfieExpected,
             wearing: diag.wearing,
-            location: diag.deviationDetected ? diag.liveLocation?.place : diag.scheduledPlace,
+            location,
             recentText,
             explicitMode: effectiveExplicitMode,
             dynamicExplicit,
             enableExplicitAnatomy: state.settings.enableExplicitAnatomy !== false,
             imageSettings: imgSettings,
-            modelId: imgSettings.selectedModel || 'auto',
+            modelId,
             strictCensor: Boolean(state.settings.strictImageCensor),
         });
         try {
@@ -2444,6 +2714,7 @@ export function createLaylaHost() {
 
         groupSpooling.add(groupId);
         groupLastSpoolAt.set(groupId, Date.now());
+        holdOobLaneForMainTurn();
         ensureGroupTicker();
         syncGroupActivity(groupId);
 
@@ -2590,6 +2861,7 @@ export function createLaylaHost() {
         } catch (err) {
             if (!ctrl.signal.aborted) addToast(`Group error: ${err.message}`);
         } finally {
+            releaseOobLaneForMainTurn();
             if (groupControllers.get(groupId) === ctrl) groupControllers.delete(groupId);
             groupSpooling.delete(groupId);
             syncGroupActivity(groupId);
@@ -3360,7 +3632,7 @@ export function createLaylaHost() {
             thread.updatedAt = Date.now();
             state.isStreaming = true;
             state.streamingText = '';
-            mainTurnActive = true;
+            holdOobLaneForMainTurn();
             emit();
 
             if (laylaLtmAvailable && resolveLaylaCharacterId(char)) {
@@ -3541,7 +3813,7 @@ export function createLaylaHost() {
             } catch (err) {
                 rawReply = `*signal interrupted: ${err.message}*`;
             } finally {
-                mainTurnActive = false;
+                releaseOobLaneForMainTurn();
                 state.isStreaming = false;
                 state.streamingText = '';
             }
@@ -3556,11 +3828,15 @@ export function createLaylaHost() {
             if (effectiveLocation && char.liveLocation?.source !== 'pinned') {
                 const diag = computeMeowDiagnostic(char);
                 if (effectiveLocation.toUpperCase() === 'NONE' || (diag.scheduledPlace && isSamePlace(effectiveLocation, diag.scheduledPlace))) {
-                    if (char.liveLocation) host.updateCharacter(char.id, { liveLocation: null });
+                    if (char.liveLocation) {
+                        host.updateCharacter(char.id, { liveLocation: null });
+                        clearSceneCacheForCharacter(char.id);
+                    }
                 } else {
                     host.updateCharacter(char.id, {
                         liveLocation: { place: effectiveLocation, source: 'xml', timestamp: Date.now() },
                     });
+                    clearSceneCacheForCharacter(char.id);
                 }
             }
 
