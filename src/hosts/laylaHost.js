@@ -290,7 +290,9 @@ export function createLaylaHost() {
     let lastSilentLogAt = 0;
     let connectBridge = () => {};
     let abortCtrl = null;
-    let mainTurnActive = false;
+    const MAIN_TURN_HOLD_EXPIRE_MS = 180_000;
+    let mainLaneBusyUntil = 0;
+    const isMainTurnActive = () => Date.now() < mainLaneBusyUntil;
     let dbReady = null;
     let dbHydrated = false;
     let settingsMutatedBeforeHydrate = false;
@@ -620,7 +622,7 @@ export function createLaylaHost() {
         if (!state.settings.ramReliefEnabled || !sdk?.utils?.unloadModel) return;
         ramReliefTimer = setTimeout(() => {
             ramReliefTimer = null;
-            if (!state.settings.ramReliefEnabled || mainTurnActive || state.isStreaming) return;
+            if (!state.settings.ramReliefEnabled || isMainTurnActive() || state.isStreaming) return;
             if (groupSpooling.size > 0) return;
             try { sdk?.utils?.unloadModel?.(); } catch { /* ignore */ }
         }, ramReliefMs);
@@ -705,9 +707,19 @@ export function createLaylaHost() {
         return t;
     };
 
-    const callLlm = async (messages, { maxTokens = 512, temperature = 0.85, onDelta = null, isOob = false, signal = null, jsonSchema = null } = {}) => {
+    const callLlm = async (messages, {
+        maxTokens = 512,
+        temperature = 0.85,
+        onDelta = null,
+        isOob = false,
+        signal = null,
+        jsonSchema = null,
+        stream: wantStream = true,
+        firstTokenTimeoutMs = 120_000,
+        stallTimeoutMs = 45_000,
+    } = {}) => {
         const client = await ensureSdk();
-        if (isOob && mainTurnActive) {
+        if (isOob && isMainTurnActive()) {
             throw new Error('OOB deferred: main chat turn holds mobile governor lock.');
         }
         if (client) {
@@ -719,29 +731,121 @@ export function createLaylaHost() {
                 const reply = await client.contextual.sendOutOfBandMessage(promptText, oobOpts);
                 return typeof reply === 'string' ? reply : String(reply || '');
             }
-            if (client.chat?.completions?.create) {
-                const ctrl = signal ? null : new AbortController();
-                if (ctrl) abortCtrl = ctrl;
-                const activeSignal = signal || ctrl.signal;
-                const stream = await client.chat.completions.create({
-                    messages,
-                    stream: true,
-                    max_tokens: maxTokens,
-                    temperature,
-                }, { signal: activeSignal });
-                let full = '';
-                for await (const chunk of stream) {
-                    if (activeSignal.aborted) break;
-                    const tok = chunk?.choices?.[0]?.delta?.content || '';
-                    if (tok) {
-                        full += tok;
-                        if (onDelta) onDelta(tok);
-                    }
+            if (!isOob && wantStream === false && client.chat?.completions?.create) {
+                const ctrl = new AbortController();
+                let timedOut = false;
+                const onOuterAbort = () => { try { ctrl.abort(); } catch { /* ignore */ } };
+                if (signal) {
+                    if (signal.aborted) ctrl.abort();
+                    else signal.addEventListener('abort', onOuterAbort, { once: true });
                 }
-                return full;
+                const timer = setTimeout(() => {
+                    timedOut = true;
+                    try { ctrl.abort(); } catch { /* ignore */ }
+                }, Math.max(5000, Number(firstTokenTimeoutMs) || 120_000));
+                timer.unref?.();
+                try {
+                    const completion = await client.chat.completions.create({
+                        messages,
+                        signal: ctrl.signal,
+                    });
+                    if (timedOut) throw new Error('LLM request timed out — no response from model');
+                    return String(completion?.choices?.[0]?.message?.content ?? '');
+                } catch (err) {
+                    if (timedOut) throw new Error('LLM request timed out — no response from model');
+                    throw err;
+                } finally {
+                    clearTimeout(timer);
+                    if (signal) signal.removeEventListener('abort', onOuterAbort);
+                }
+            }
+            if (client.chat?.completions?.stream || client.chat?.completions?.create) {
+                const ctrl = new AbortController();
+                if (!signal) abortCtrl = ctrl;
+                const onOuterAbort = () => { try { ctrl.abort(); } catch { /* ignore */ } };
+                if (signal) {
+                    if (signal.aborted) ctrl.abort();
+                    else signal.addEventListener('abort', onOuterAbort, { once: true });
+                }
+                let timedOut = false;
+                let gotAnyChunk = false;
+                let watchdog = null;
+                const clearWatchdog = () => {
+                    if (watchdog) {
+                        clearTimeout(watchdog);
+                        watchdog = null;
+                    }
+                };
+                const resetWatchdog = (ms) => {
+                    clearWatchdog();
+                    watchdog = setTimeout(() => {
+                        timedOut = true;
+                        try { ctrl.abort(); } catch { /* ignore */ }
+                    }, Math.max(5000, Number(ms) || 45_000));
+                    watchdog.unref?.();
+                };
+                resetWatchdog(firstTokenTimeoutMs);
+                try {
+                    if (typeof client.chat.completions.stream === 'function') {
+                        const s = client.chat.completions.stream({
+                            messages,
+                            signal: ctrl.signal,
+                        });
+                        let full = '';
+                        if (typeof s.on === 'function') {
+                            s.on('content', (delta) => {
+                                if (!gotAnyChunk) gotAnyChunk = true;
+                                resetWatchdog(stallTimeoutMs);
+                                if (delta) {
+                                    full += delta;
+                                    if (onDelta) onDelta(delta);
+                                }
+                            });
+                            s.on('reasoning', () => {
+                                if (!gotAnyChunk) gotAnyChunk = true;
+                                resetWatchdog(stallTimeoutMs);
+                            });
+                        }
+                        const finalText = typeof s.finalContent === 'function'
+                            ? await s.finalContent()
+                            : full;
+                        if (timedOut) throw new Error('LLM stream timed out — no response from model');
+                        return typeof finalText === 'string' && finalText ? finalText : full;
+                    }
+                    const stream = await client.chat.completions.create({
+                        messages,
+                        stream: true,
+                        signal: ctrl.signal,
+                    });
+                    let full = '';
+                    for await (const chunk of stream) {
+                        if (ctrl.signal.aborted) break;
+                        const tok = chunk?.choices?.[0]?.delta?.content || '';
+                        const rTok = chunk?.choices?.[0]?.delta?.reasoning || chunk?.choices?.[0]?.delta?.reasoning_content || '';
+                        if (tok || rTok) {
+                            gotAnyChunk = true;
+                            resetWatchdog(stallTimeoutMs);
+                        }
+                        if (tok) {
+                            full += tok;
+                            if (onDelta) onDelta(tok);
+                        }
+                    }
+                    if (timedOut) throw new Error('LLM stream timed out — no response from model');
+                    return full;
+                } catch (err) {
+                    if (timedOut) throw new Error('LLM stream timed out — no response from model');
+                    throw err;
+                } finally {
+                    clearWatchdog();
+                    if (signal) signal.removeEventListener('abort', onOuterAbort);
+                    if (abortCtrl === ctrl) abortCtrl = null;
+                }
             }
         }
         // Clean local preview reply when outside Layla WebView
+        void maxTokens;
+        void temperature;
         const last = messages[messages.length - 1]?.content || '';
         const preview = `*smiles warmly from the terminal glow* I heard you say: "${String(last).slice(0, 120)}". Load me inside Layla for live GPU/LLM inference!`;
         if (onDelta) onDelta(preview);
@@ -788,7 +892,6 @@ export function createLaylaHost() {
     const OOB_PROTECTED_KINDS = new Set(['identity', 'meowCompile', 'fluxConvert']);
     let oobChain = Promise.resolve();
     const oobLastRunAt = new Map();
-    const inFlightOobControllers = new Set();
     const sceneCache = new Map();
     const sceneBuildInFlight = new Set();
 
@@ -800,14 +903,11 @@ export function createLaylaHost() {
     };
 
     const holdOobLaneForMainTurn = () => {
-        mainTurnActive = true;
-        for (const ctrl of inFlightOobControllers) {
-            try { ctrl.abort(); } catch { /* ignore */ }
-        }
+        mainLaneBusyUntil = Date.now() + MAIN_TURN_HOLD_EXPIRE_MS;
     };
 
     const releaseOobLaneForMainTurn = () => {
-        mainTurnActive = false;
+        mainLaneBusyUntil = 0;
     };
 
     const runOobWithRetry = (prompt, {
@@ -827,14 +927,14 @@ export function createLaylaHost() {
         if (effectiveCooldown > 0 && (Date.now() - (oobLastRunAt.get(cdKey) || 0)) < effectiveCooldown) {
             return Promise.resolve({ ok: false, text: '', raw: '', error: 'cooldown', latencyMs: 0, attempts: [] });
         }
-        if (!OOB_PROTECTED_KINDS.has(kind) && mainTurnActive) {
+        if (!OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive()) {
             return Promise.resolve({ ok: false, text: '', raw: '', error: 'yielded_to_main', latencyMs: 0, attempts: [] });
         }
 
         const effectiveTimeout = timeoutMs !== null ? Math.max(3000, Number(timeoutMs)) : (OOB_KIND_TIMEOUT_MS[kind] ?? 45000);
 
         const exec = async () => {
-            if (!OOB_PROTECTED_KINDS.has(kind) && mainTurnActive) {
+            if (!OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive()) {
                 return { ok: false, text: '', raw: '', error: 'yielded_to_main', latencyMs: Date.now() - startedOverall, attempts: [] };
             }
             oobLastRunAt.set(cdKey, Date.now());
@@ -845,21 +945,18 @@ export function createLaylaHost() {
             let lastRaw = '';
 
             for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-                if (!OOB_PROTECTED_KINDS.has(kind) && mainTurnActive) {
+                if (!OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive()) {
                     lastError = 'yielded_to_main';
                     break;
                 }
                 const t0 = Date.now();
                 const ctrl = new AbortController();
-                const yieldCtrl = new AbortController();
                 let timedOut = false;
-                const onYieldAbort = () => { try { ctrl.abort(); } catch { /* ignore */ } };
-                yieldCtrl.signal.addEventListener('abort', onYieldAbort);
-                if (!OOB_PROTECTED_KINDS.has(kind)) inFlightOobControllers.add(yieldCtrl);
                 const timer = setTimeout(() => {
                     timedOut = true;
                     try { ctrl.abort(); } catch { /* ignore */ }
                 }, effectiveTimeout);
+                timer.unref?.();
 
                 try {
                     const raw = await callLlm([{ role: 'user', content: curPrompt }], {
@@ -869,6 +966,11 @@ export function createLaylaHost() {
                         signal: ctrl.signal,
                         jsonSchema,
                     });
+                    if (!OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive()) {
+                        lastError = 'yielded_to_main';
+                        attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
+                        break;
+                    }
                     lastRaw = String(raw || '');
                     const cleaned = stripOobReasoning(lastRaw);
                     const valid = Boolean(cleaned) && (typeof validate !== 'function' || Boolean(validate(cleaned)));
@@ -880,7 +982,7 @@ export function createLaylaHost() {
                     lastError = cleaned ? 'invalid_format' : 'empty_reply';
                     attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs });
                 } catch (err) {
-                    const yielded = yieldCtrl.signal.aborted;
+                    const yielded = !OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive();
                     lastError = yielded
                         ? 'yielded_to_main'
                         : (timedOut ? 'timeout' : (err?.name === 'AbortError' || err?.name === 'LaylaAbortError' ? 'aborted' : String(err?.message || err || 'oob_error')));
@@ -888,8 +990,6 @@ export function createLaylaHost() {
                     if (yielded || lastError === 'aborted') break;
                 } finally {
                     clearTimeout(timer);
-                    yieldCtrl.signal.removeEventListener('abort', onYieldAbort);
-                    inFlightOobControllers.delete(yieldCtrl);
                 }
                 curMaxTokens = Math.min(4096, Math.max(1024, curMaxTokens * 2));
                 curPrompt = `${String(prompt || '')}\n\n[RETRY: Keep internal reasoning brief and output ONLY the requested answer immediately.]`;
@@ -903,7 +1003,7 @@ export function createLaylaHost() {
     };
 
     const ensureSceneInBackground = (char, place, recentExcerpt, budgets, scheduleHint = '') => {
-        if (!char || !state.settings.slottedCartridges?.oob_glass || !state.settings.oobPhotoTags || mainTurnActive) return;
+        if (!char || !state.settings.slottedCartridges?.oob_glass || !state.settings.oobPhotoTags || isMainTurnActive()) return;
         const daypart = daypartBucket();
         const fp = sceneFingerprint({ charId: char.id, place, daypart });
         if (isSceneFresh(sceneCache.get(fp)) || sceneBuildInFlight.has(fp)) return;
@@ -1101,7 +1201,7 @@ export function createLaylaHost() {
         const cachedScene = sceneCache.get(fp);
         const establishedScene = isSceneFresh(cachedScene) ? cachedScene.scene : null;
 
-        if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
+        if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !isMainTurnActive()) {
             const ask = buildOobPhotoTagsAsk({
                 character: char,
                 userName: state.settings.userName || 'Master',
@@ -1241,7 +1341,7 @@ export function createLaylaHost() {
     };
 
     const runOobSideEffects = async (char, thread, assistantMsg) => {
-        if (!state.settings.slottedCartridges?.oob_glass || mainTurnActive) return;
+        if (!state.settings.slottedCartridges?.oob_glass || isMainTurnActive()) return;
         const oobTrace = [...(assistantMsg.oobTrace || [])];
         if (state.settings.slottedCartridges?.meow && state.settings.meowGeofenceJudge) {
             const diag = computeMeowDiagnostic(char);
@@ -1787,7 +1887,7 @@ export function createLaylaHost() {
                 if (!state.activeThreadId && state.threads.length > 0) {
                     const preferred = pickCanonicalThreadForCharacter(state.threads, state.activeCharacterId) || state.threads[0];
                     state.activeThreadId = preferred?.id || '';
-                } else if (!state.isStreaming && !mainTurnActive && touchedThreads.length > 0 && state.activeCharacterId) {
+                } else if (!state.isStreaming && !isMainTurnActive() && touchedThreads.length > 0 && state.activeCharacterId) {
                     const canonical = pickCanonicalThreadForCharacter(state.threads, state.activeCharacterId);
                     if (canonical && canonical.id !== state.activeThreadId) {
                         state.activeThreadId = canonical.id;
@@ -2108,8 +2208,7 @@ export function createLaylaHost() {
                 try {
                     if (Array.isArray(msg.messages) && msg.messages.length > 0) {
                         text = await callLlm(msg.messages, {
-                            maxTokens: msg.maxTokens || 2048,
-                            temperature: msg.temperature ?? 0.35,
+                            stream: false,
                             signal: rpcCtrl.signal,
                         });
                     } else if (typeof client?.contextual?.sendOutOfBandMessage === 'function' && msg.message) {
@@ -2119,8 +2218,7 @@ export function createLaylaHost() {
                         });
                     } else {
                         text = await callLlm([{ role: 'user', content: String(msg.message || '') }], {
-                            maxTokens: msg.maxTokens || 2048,
-                            temperature: msg.temperature ?? 0.35,
+                            stream: false,
                             signal: rpcCtrl.signal,
                         });
                     }
@@ -2465,7 +2563,7 @@ export function createLaylaHost() {
         const cachedScene = sceneCache.get(fp);
         const establishedScene = isSceneFresh(cachedScene) ? cachedScene.scene : null;
 
-        if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !mainTurnActive) {
+        if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !isMainTurnActive()) {
             const ask = buildOobPhotoTagsAsk({
                 character: speaker,
                 userName: state.settings.userName || 'Master',
@@ -2591,7 +2689,7 @@ export function createLaylaHost() {
     };
 
     const extractGroupMemoryViaOob = async (grp, msg, speaker, participants) => {
-        if (mainTurnActive || !state.settings.slottedCartridges?.oob_glass) return;
+        if (isMainTurnActive() || !state.settings.slottedCartridges?.oob_glass) return;
         try {
             const otherNames = participants.filter((p) => p.id !== speaker.id).map((p) => p.name).filter(Boolean);
             const prompt = buildFirstPersonMemoryPrompt({
@@ -3673,8 +3771,9 @@ export function createLaylaHost() {
         },
         stopStream() {
             if (abortCtrl) abortCtrl.abort();
+            abortCtrl = null;
             if (activeViewingGroupId) abortGroupSpool(activeViewingGroupId, { clearQueue: true });
-            sdk?.chat?.cancel?.().catch?.(() => {});
+            releaseOobLaneForMainTurn();
             state.isStreaming = false;
             state.streamingText = '';
             emit();
@@ -3692,7 +3791,15 @@ export function createLaylaHost() {
             emit();
 
             if (laylaLtmAvailable && resolveLaylaCharacterId(char)) {
-                await syncCharacterMemoriesInternal(char.id, { force: false, pushLocal: true }).catch(() => {});
+                let ltmTimer = null;
+                await Promise.race([
+                    syncCharacterMemoriesInternal(char.id, { force: false, pushLocal: true }).catch(() => {}),
+                    new Promise((resolve) => {
+                        ltmTimer = setTimeout(resolve, 3000);
+                        ltmTimer.unref?.();
+                    }),
+                ]);
+                if (ltmTimer) clearTimeout(ltmTimer);
             }
 
             const startIdx = resolveAnchoredStartIndex(thread.messages, {
@@ -3820,34 +3927,40 @@ export function createLaylaHost() {
                 state.settings.userName ? `User: ${state.settings.userName}${state.settings.userBio ? ` — ${state.settings.userBio}` : ''}` : '',
                 buildNarrationDirective({ style: state.settings.chatStyleMode, person: state.settings.narrationPerson, charName: char.name }),
                 soulFilesBlock,
-                loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
-                memRecalls.length ? `[RECALLED MEMORIES]\n${memRecalls.map((h) => `- ${h.resurrected ? '[REMEMBERED] ' : (h.faded ? '[FADE: dim recollection] ' : '')}${h.item.text}`).join('\n')}` : '',
-                journalRecall.length ? `[JOURNAL]\n${journalRecall.map((j) => `- ${j.text}`).join('\n')}` : '',
-                meowTail,
                 consentMode !== 'off' && consentMode !== 'manual' ? PHOTO_CONTRACT_OOB : '',
                 explicitDirective,
                 expandMacros(state.settings.systemPromptOverride || ''),
                 ...dirOverrides,
+                thread.summary ? `[EARLIER SUMMARY]\n${thread.summary}` : '',
             ].filter(Boolean).join('\n\n');
 
-            const windowMsgs = thread.messages.slice(startIdx).map((m) => ({ role: m.role, content: m.content }));
             const noteText = expandMacros(state.settings.authorsNote || '').trim();
-            if (noteText) {
-                const depth = Math.max(0, Math.min(windowMsgs.length, Number(state.settings.authorsNoteDepth ?? 2)));
-                const insertAt = Math.max(0, windowMsgs.length - depth);
-                windowMsgs.splice(insertAt, 0, { role: 'system', content: `[AUTHOR'S NOTE]\n${noteText}` });
-            }
             const postHist = [
                 expandMacros(char.post_history_instructions || '').trim(),
                 expandMacros(state.settings.postHistoryInstructions || '').trim(),
                 timeGapCue,
             ].filter(Boolean).join('\n\n');
+            const ephemTail = [
+                meowTail,
+                loreHits.length ? `[LORE]\n${loreHits.map((l) => l.content).join('\n')}` : '',
+                memRecalls.length ? `[RECALLED MEMORIES]\n${memRecalls.map((h) => `- ${h.resurrected ? '[REMEMBERED] ' : (h.faded ? '[FADE: dim recollection] ' : '')}${h.item.text}`).join('\n')}` : '',
+                journalRecall.length ? `[JOURNAL]\n${journalRecall.map((j) => `- ${j.text}`).join('\n')}` : '',
+                noteText ? `[AUTHOR'S NOTE]\n${noteText}` : '',
+                postHist,
+            ].filter(Boolean).join('\n\n');
+            if (ephemTail) {
+                userMsg.ephemTail = ephemTail;
+            }
+
+            const windowMsgs = thread.messages.slice(startIdx).map((m) => {
+                const base = String(m.content || '');
+                const tail = m.role === 'user' && m.ephemTail ? `\n\n${m.ephemTail}` : '';
+                return { role: m.role, content: `${base}${tail}` };
+            });
 
             const llmMessages = [
                 { role: 'system', content: systemPrompt },
-                ...(thread.summary ? [{ role: 'system', content: `[EARLIER SUMMARY]\n${thread.summary}` }] : []),
                 ...windowMsgs,
-                ...(postHist ? [{ role: 'system', content: postHist }] : []),
             ];
 
             let rawReply = '';
@@ -3929,7 +4042,11 @@ export function createLaylaHost() {
             if (decision.send && consentMode !== 'ask') {
                 await sendImageForMessage(thread, assistantMsg.id, char, env.hint);
             }
-            runOobSideEffects(char, thread, assistantMsg).catch(() => {});
+            const oobStaggerTimer = setTimeout(() => {
+                if (isMainTurnActive()) return;
+                runOobSideEffects(char, thread, assistantMsg).catch(() => {});
+            }, 1500);
+            oobStaggerTimer.unref?.();
         },
         async sendGroupMessage(groupId, text) {
             const grp = state.groups.find((g) => g.id === groupId);

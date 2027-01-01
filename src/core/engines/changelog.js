@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.11';
+export const GACHACHAT_VERSION = '1.6.12';
 export const GC_TUTORIAL_VERSION = 7;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.12',
+        date: '2027-01-01',
+        icon: '⚡',
+        color: '#00E5FF',
+        title: 'THE_UNBROKEN_CACHE',
+        body: "Killed the Turn-2 freeze on cloud LLMs! Removed the unscoped { cmd: 'cancel' } race during main-turn handoff, fixed callLlm() for @layla-network/sdk v8.0.3 (signal inside body, stream() with stall watchdog, no hardcoded max_tokens/temperature overrides), guarded LTM sync with a 3s timeout, and froze dynamic M.E.O.W./lore/memory/note/post-history blocks onto each user turn's ephemTail so Message #0 stays 100% byte-identical — keeping both the main KV prefix cache and Layla's OOB lane cache hot! Mirrored to MIKA's Den v0.43.10 (with system-message folding for layla-phone). > MIKA // hot cache, zero hangs. 🐾",
+    },
     {
         version: '1.6.11',
         date: '2027-01-01',
