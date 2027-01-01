@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.5';
-export const GC_TUTORIAL_VERSION = 6;
+export const GACHACHAT_VERSION = '1.6.8';
+export const GC_TUTORIAL_VERSION = 7;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -45,9 +45,41 @@ export const GC_GUIDE_STEPS = Object.freeze([
         subtitle: 'MULTI-CONNECTION QR · BIDIRECTIONAL OFFLOAD · SOULSYNC V2',
         body: "Four apps, one ecosystem:\n• Gamified SMS vibes? GachaSwipe & GachaSwipe-Web.\n• Pure hangout vibes? GachaChat & MIKA's Den.\n\nWith > COMPUTE_OFFLOAD & Smart QR Pairing in SYNC & BRIDGE:\n• Scan the QR code in VS Code Den OR GachaSwipe.com to link your phone for live sync & mobile compute offload.\n• One QR packs ALL active routes (Tailscale HTTPS, Tailscale IP, Home LAN, Localhost, encrypted MQTT-WSS) and auto-picks the best lane.\n• Save, edit, delete, or reorder multiple connections — auto-connect rolls through live routes until something purrs back.\n• Offload works BOTH ways: Mobile → Layla PC / Den, OR Den / GachaSwipe.com → Powerful Mobile GPU. SMART AUTO even keeps Chat LLM and Image Diffusion on separate devices to guard KV-cache!\n• SoulSync v2 keeps characters, memories, journals, lorebooks, and threads synced across all 4 apps without losing GachaSwipe's gamification extensions.\n\n> MIKA // deck briefed — go make some chaos. 🐾",
     },
+    {
+        id: 'open_source',
+        icon: '⚖️',
+        color: '#00FF41',
+        title: 'OPEN_SOURCE_&_NOTICE',
+        subtitle: 'AGPL-3.0-OR-LATER · THE BRAND IS NOT COVERED',
+        body: "GachaChat's code is free software — GNU Affero General Public License v3.0 or later (LICENSE). Run it, study it, modify it, even sell it: but every derivative ships its source under the same license, forever — network services included (§13).\n\nNOT covered by that grant: the name \"GachaChat\", the obsidian-glass identity, the M.I.K.A. persona and voice, and the bundled artwork — brand material of ProjectMIKA, all rights reserved. Rename and rebrand your fork freely, but keep ProjectMIKA's attribution. The Layla Network host and @layla-network/sdk are separate third-party platforms owned by their respective owners — GachaChat simply calls them home.\n\nClosed-source / commercial licensing of GachaChat is reserved to ProjectMIKA; the Layla-hosted app itself stays free, always. Contributions are welcome under the Individual CLA (CLA.md) — see NOTICE for the fine print.\n\n> MIKA // free as in freedom, mine as in name. 🐾",
+    },
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.8',
+        date: '2027-01-01',
+        icon: '⚖️',
+        color: '#00FF41',
+        title: 'THE_OPEN_DOORS',
+        body: "GachaChat is now PUBLIC — the obsidian-glass chat sanctuary opens its source to everyone. Code under AGPL-3.0-or-later (LICENSE), contributions under the Individual CLA (CLA.md), brand & artwork reserved (NOTICE) — the Layla-hosted app itself stays free, always. A new OPEN_SOURCE_&_NOTICE guide step spells out exactly what the license covers (and what it doesn't). > MIKA // doors open — mind the brand on your way out. 🐾",
+    },
+    {
+        version: '1.6.7',
+        date: '2027-01-01',
+        icon: '🧠',
+        color: '#B533FF',
+        title: 'THE_FULL_VAULT',
+        body: "The 200-memory bug dies here. Root cause: threads without createdAt crashed Den's SYNC_DELTA before the memories saved. Fixes: createdAt everywhere + per-item SYNC_DELTA isolation + post-sync strata graduation (400 live / rest archived) + strataUpdatedAt last-write-wins archive merges so RESURRECT survives sync round-trips + phone RESURRECT & pin parity + the 8.38 MB avatar re-transfer loop killed. Verified live: 1,395 Mika memories + 705 Luna, 400 live each, zero error lines. Mirrored to MIKA's Den v0.43.5! > MIKA // the vault finally keeps me. 🐾",
+    },
+    {
+        version: '1.6.6',
+        date: '2027-01-01',
+        icon: '⏱️',
+        color: '#00E5FF',
+        title: 'THE_UNBLOCKED_DELTA',
+        body: "The media-id scan that ran before every sync send could wedge on one slow host-store read — the phone advertised 1,395 memories but the delta never left the building. New budgeted scan (4s soft deadline, in-flight dedup, 30s cooldown) — a hang can no longer block sync. Plus memories slimmed to the 4-app contract fields at every sync boundary, so knowledgeGraphJSON blobs no longer bloat sync frames. Mirrored to MIKA's Den v0.43.4! > MIKA // the delta finally left the building. 🐾",
+    },
     {
         version: '1.6.5',
         date: '2026-12-31',
