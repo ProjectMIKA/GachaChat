@@ -168,6 +168,23 @@ export default function SettingsTerminal({
     const freePoolModels = Array.isArray(freePool?.models) ? freePool.models : [];
     const freePoolReadyCount = Number(freePool?.readyCount ?? 0);
     const freePoolTotalCount = Number(freePool?.totalCount ?? freePoolModels.length);
+    const REASONING_EFFORT_OPTIONS = [
+        { value: '', label: 'Auto (Model Default)' },
+        { value: 'off', label: 'Off (No Thinking / Fast)' },
+        { value: 'low', label: 'Low (Recommended for OOB)' },
+        { value: 'medium', label: 'Medium' },
+        { value: 'high', label: 'High (Deep Thinking)' },
+    ];
+    const phoneProv = providers.find((p) => p && p.id === 'layla-phone');
+    const phoneOobEntry = phoneProv
+        ? { ...phoneProv, label: phoneProv.label || 'Layla Phone (Local Offload)', statusLabel: bridgeStatus?.connected ? 'LINKED' : 'OFFLINE' }
+        : {
+            id: 'layla-phone',
+            label: 'Layla Phone (Local Offload)',
+            statusLabel: bridgeStatus?.connected ? 'LINKED' : 'OFFLINE',
+            defaultModel: '',
+            models: [],
+        };
     const oobProviders = [
         {
             id: 'free-pool',
@@ -176,10 +193,19 @@ export default function SettingsTerminal({
             defaultModel: '',
             models: [],
         },
+        phoneOobEntry,
         ...providers.filter((p) => p && p.id !== 'free-pool' && p.id !== 'mock' && p.id !== 'layla-phone'),
     ];
     const buildOobModelOptions = (provId, currentModel = '', baseUrl = '') => {
         const cleanProv = String(provId || 'free-pool').trim().toLowerCase();
+        if (cleanProv === 'layla-phone') {
+            const phoneEngines = Array.isArray(bridgeStatus?.llmEngines) ? bridgeStatus.llmEngines : [];
+            const list = Array.from(new Set([currentModel, ...phoneEngines].filter(Boolean)));
+            return [
+                { value: '', label: 'Default (Phone Active Engine)' },
+                ...list.map((id) => ({ value: id, label: id })),
+            ];
+        }
         if (cleanProv === 'free-pool') {
             const formatted = freePoolModels.map((m, idx) => {
                 const value = String(m?.key || m?.id || m || '').trim();
@@ -223,19 +249,25 @@ export default function SettingsTerminal({
     const oobMainProvider = settings.oobMainProvider || 'free-pool';
     const oobMainModel = settings.oobMainModel || '';
     const oobMainBaseUrl = settings.oobMainBaseUrl || '';
+    const oobMainReasoning = settings.oobMainReasoning !== undefined ? String(settings.oobMainReasoning) : 'low';
     const oobFallbackEnabled = settings.oobFallbackEnabled !== undefined
         ? Boolean(settings.oobFallbackEnabled)
         : (settings.oobPaidFallbackEnabled !== false);
     const oobFallbackProvider = settings.oobFallbackProvider || 'opencode-go';
     const oobFallbackModel = settings.oobFallbackModel ?? settings.oobPaidFallbackModel ?? '';
     const oobFallbackBaseUrl = settings.oobFallbackBaseUrl || '';
-    const formatOobRouteLabel = (provId, modelId) => {
-        if (provId === 'free-pool') {
-            if (!modelId) return 'FREE OOB (Auto)';
-            const short = modelId.includes(':') ? modelId.slice(modelId.indexOf(':') + 1) : modelId;
-            return `FREE OOB (${short})`;
+    const oobFallbackReasoning = settings.oobFallbackReasoning !== undefined ? String(settings.oobFallbackReasoning) : 'low';
+    const formatOobRouteLabel = (provId, modelId, reasoning = '') => {
+        if (provId === 'layla-phone') {
+            return `Phone OOB (${modelId || 'active engine'})`;
         }
-        return `${provId} (${modelId || 'default'})`;
+        const suffix = reasoning ? ` · ${String(reasoning).toUpperCase()}` : '';
+        if (provId === 'free-pool') {
+            if (!modelId) return `FREE OOB (Auto)${suffix}`;
+            const short = modelId.includes(':') ? modelId.slice(modelId.indexOf(':') + 1) : modelId;
+            return `FREE OOB (${short})${suffix}`;
+        }
+        return `${provId} (${modelId || 'default'})${suffix}`;
     };
 
     const imgSettings = settings.imageSettings || {};
@@ -800,6 +832,16 @@ export default function SettingsTerminal({
                                                     <input className="gc-input" type="number" value={activeProfile.maxContextMessages ?? 40} onChange={(e) => host.saveProfile?.({ ...activeProfile, maxContextMessages: Number(e.target.value) })} />
                                                 </label>
                                             </div>
+                                            {activeProfile.provider !== 'layla-phone' && activeProfile.provider !== 'mock' && (
+                                                <>
+                                                    <div className="gc-micro-label">REASONING EFFORT</div>
+                                                    <CyberDropdown
+                                                        value={activeProfile.reasoning_effort || ''}
+                                                        options={REASONING_EFFORT_OPTIONS}
+                                                        onChange={(v) => host.saveProfile?.({ ...activeProfile, reasoning_effort: v })}
+                                                    />
+                                                </>
+                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -871,7 +913,9 @@ export default function SettingsTerminal({
                                                 <CyberDropdown
                                                     value={oobMainModel}
                                                     options={buildOobModelOptions(oobMainProvider, oobMainModel, oobMainBaseUrl)}
-                                                    placeholder={oobMainProvider === 'free-pool' ? 'Auto (Best Ready from MIKA Usage)' : 'Select or refresh model...'}
+                                                    placeholder={oobMainProvider === 'layla-phone'
+                                                        ? 'Default (Phone Active Engine)'
+                                                        : (oobMainProvider === 'free-pool' ? 'Auto (Best Ready from MIKA Usage)' : 'Select or refresh model...')}
                                                     onChange={(m) => setPatch({ oobMainModel: m })}
                                                 />
                                             </div>
@@ -886,6 +930,32 @@ export default function SettingsTerminal({
                                                 <RefreshIcon size={12} />
                                             </button>
                                         </div>
+                                        {oobMainProvider === 'layla-phone' ? (
+                                            <div
+                                                className="gc-mono"
+                                                style={{
+                                                    fontSize: 9.5,
+                                                    padding: '4px 7px',
+                                                    borderRadius: 4,
+                                                    color: bridgeStatus?.connected ? 'var(--gc-primary)' : '#FFB000',
+                                                    border: `1px solid ${bridgeStatus?.connected ? 'rgba(var(--gc-primary-rgb), 0.3)' : 'rgba(255,176,0,0.35)'}`,
+                                                    background: bridgeStatus?.connected ? 'rgba(var(--gc-primary-rgb), 0.06)' : 'rgba(255,176,0,0.06)',
+                                                }}
+                                            >
+                                                {bridgeStatus?.connected
+                                                    ? `PHONE LINKED (${bridgeStatus.deviceName || 'Layla'}) · ${(Array.isArray(bridgeStatus.llmEngines) ? bridgeStatus.llmEngines : []).length} saved engine(s)`
+                                                    : 'PHONE OFFLINE — Connect in SYNC & BRIDGE to offload OOB to your phone\'s local model'}
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <div className="gc-micro-label">MAIN OOB REASONING</div>
+                                                <CyberDropdown
+                                                    value={oobMainReasoning}
+                                                    options={REASONING_EFFORT_OPTIONS}
+                                                    onChange={(v) => setPatch({ oobMainReasoning: v })}
+                                                />
+                                            </>
+                                        )}
                                         {(oobMainProvider === 'local' || oobMainProvider === 'custom') && (
                                             <input
                                                 className="gc-input"
@@ -932,7 +1002,9 @@ export default function SettingsTerminal({
                                                         <CyberDropdown
                                                             value={oobFallbackModel}
                                                             options={buildOobModelOptions(oobFallbackProvider, oobFallbackModel, oobFallbackBaseUrl)}
-                                                            placeholder={oobFallbackProvider === 'free-pool' ? 'Auto (Best Ready from MIKA Usage)' : 'Select or refresh model...'}
+                                                            placeholder={oobFallbackProvider === 'layla-phone'
+                                                                ? 'Default (Phone Active Engine)'
+                                                                : (oobFallbackProvider === 'free-pool' ? 'Auto (Best Ready from MIKA Usage)' : 'Select or refresh model...')}
                                                             onChange={(m) => setPatch({ oobFallbackModel: m, oobPaidFallbackModel: m })}
                                                         />
                                                     </div>
@@ -947,6 +1019,32 @@ export default function SettingsTerminal({
                                                         <RefreshIcon size={12} />
                                                     </button>
                                                 </div>
+                                                {oobFallbackProvider === 'layla-phone' ? (
+                                                    <div
+                                                        className="gc-mono"
+                                                        style={{
+                                                            fontSize: 9.5,
+                                                            padding: '4px 7px',
+                                                            borderRadius: 4,
+                                                            color: bridgeStatus?.connected ? 'var(--gc-primary)' : '#FFB000',
+                                                            border: `1px solid ${bridgeStatus?.connected ? 'rgba(var(--gc-primary-rgb), 0.3)' : 'rgba(255,176,0,0.35)'}`,
+                                                            background: bridgeStatus?.connected ? 'rgba(var(--gc-primary-rgb), 0.06)' : 'rgba(255,176,0,0.06)',
+                                                        }}
+                                                    >
+                                                        {bridgeStatus?.connected
+                                                            ? `PHONE LINKED (${bridgeStatus.deviceName || 'Layla'}) · ${(Array.isArray(bridgeStatus.llmEngines) ? bridgeStatus.llmEngines : []).length} saved engine(s)`
+                                                            : 'PHONE OFFLINE — Connect in SYNC & BRIDGE to offload OOB to your phone\'s local model'}
+                                                    </div>
+                                                ) : (
+                                                    <>
+                                                        <div className="gc-micro-label">FALLBACK OOB REASONING</div>
+                                                        <CyberDropdown
+                                                            value={oobFallbackReasoning}
+                                                            options={REASONING_EFFORT_OPTIONS}
+                                                            onChange={(v) => setPatch({ oobFallbackReasoning: v })}
+                                                        />
+                                                    </>
+                                                )}
                                                 {(oobFallbackProvider === 'local' || oobFallbackProvider === 'custom') && (
                                                     <input
                                                         className="gc-input"
@@ -971,8 +1069,8 @@ export default function SettingsTerminal({
                                             overflowWrap: 'anywhere',
                                         }}
                                     >
-                                        ROUTE: {formatOobRouteLabel(oobMainProvider, oobMainModel)}
-                                        {oobFallbackEnabled ? ` → ${formatOobRouteLabel(oobFallbackProvider, oobFallbackModel)}` : ' (no fallback)'}
+                                        ROUTE: {formatOobRouteLabel(oobMainProvider, oobMainModel, oobMainReasoning)}
+                                        {oobFallbackEnabled ? ` → ${formatOobRouteLabel(oobFallbackProvider, oobFallbackModel, oobFallbackReasoning)}` : ' (no fallback)'}
                                     </div>
                                 </div>
                             </>

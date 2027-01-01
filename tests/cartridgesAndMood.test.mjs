@@ -55,6 +55,11 @@ test('mergeSettings preserves late_night cartridge, explicitMode, and cleared ac
     assert.equal(s3.slottedCartridges.late_night, true);
     assert.equal(s3.explicitMode, 2);
     assert.equal(s3.themeId, 'cyber_violet');
+    assert.equal(s0.oobMainReasoning, 'low');
+    assert.equal(s0.oobFallbackReasoning, 'low');
+    const s4 = mergeSettings(s3, { oobMainReasoning: 'off', oobFallbackReasoning: '' });
+    assert.equal(s4.oobMainReasoning, 'off');
+    assert.equal(s4.oobFallbackReasoning, '');
 });
 
 test('dedicated localStorage settings key survives quota failure on media state key', async () => {

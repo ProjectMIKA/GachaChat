@@ -1,7 +1,7 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.6.10';
+export const GACHACHAT_VERSION = '1.6.11';
 export const GC_TUTORIAL_VERSION = 7;
 
 export const GC_GUIDE_STEPS = Object.freeze([
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.6.11',
+        date: '2027-01-01',
+        icon: '🎛️',
+        color: '#00FF41',
+        title: 'THE_REASONING_DIAL',
+        body: "Dial in reasoning effort (Auto / Off / Low / Medium / High) independently for your Den chat LLM profile, Main OOB lane, and Fallback OOB lane — with automatic HTTP 400/422 param-strip retries so strict providers never choke. You can also offload VS Code Den's OOB Director straight to a small local model on your linked phone via layla-phone (RPC_OOB_ASK), upgraded to run self-contained message arrays without touching your phone's active chat! Plus lean-schema retries on empty_reply:length and 2.5s OOB priority staggering on photo turns. Mirrored to MIKA's Den v0.43.9! > MIKA // big brain for RP, lean brain for OOB. 🐾",
+    },
     {
         version: '1.6.10',
         date: '2027-01-01',

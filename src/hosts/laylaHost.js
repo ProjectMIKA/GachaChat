@@ -2085,32 +2085,55 @@ export function createLaylaHost() {
             }
         } else if (msg.type === BRIDGE_MSG.RPC_OOB_ASK && bs.exposeLlm !== false) {
             const requestId = msg.requestId || msg.id || '';
-            logBridge(`OOB RPC (${requestId})`);
+            const requestedEngine = String(msg.engine || msg.model || '').trim();
+            logBridge(`OOB RPC (${requestId}${requestedEngine ? ` · ${requestedEngine}` : ''})`);
             try {
                 const client = await ensureSdk();
+                if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default') {
+                    try {
+                        if (client?.chat?.setInferenceEngine) {
+                            const r = await client.chat.setInferenceEngine(requestedEngine);
+                            if (r && r.success === false) {
+                                logBridge(`OOB engine switch warning (${requestedEngine}): ${r.error || 'failed'}`);
+                            }
+                        }
+                    } catch (engErr) {
+                        logBridge(`OOB engine switch error (${requestedEngine}): ${engErr.message}`);
+                    }
+                }
                 let text = '';
+                const timeoutMs = Math.max(10000, Math.min(180000, Number(msg.timeoutMs) || 60000));
                 const rpcCtrl = new AbortController();
-                const rpcTimer = setTimeout(() => { try { rpcCtrl.abort(); } catch { /* ignore */ } }, 45000);
+                const rpcTimer = setTimeout(() => { try { rpcCtrl.abort(); } catch { /* ignore */ } }, timeoutMs);
                 try {
-                    if (typeof client?.contextual?.sendOutOfBandMessage === 'function' && msg.message) {
+                    if (Array.isArray(msg.messages) && msg.messages.length > 0) {
+                        text = await callLlm(msg.messages, {
+                            maxTokens: msg.maxTokens || 2048,
+                            temperature: msg.temperature ?? 0.35,
+                            signal: rpcCtrl.signal,
+                        });
+                    } else if (typeof client?.contextual?.sendOutOfBandMessage === 'function' && msg.message) {
                         text = await client.contextual.sendOutOfBandMessage(msg.message, {
                             imageBase64: msg.imageBase64 || undefined,
                             signal: rpcCtrl.signal,
                         });
                     } else {
-                        const msgs = Array.isArray(msg.messages) && msg.messages.length > 0
-                            ? msg.messages
-                            : [{ role: 'user', content: String(msg.message || '') }];
-                        text = await callLlm(msgs, {
-                            maxTokens: msg.maxTokens || 1024,
-                            temperature: msg.temperature ?? 0.4,
+                        text = await callLlm([{ role: 'user', content: String(msg.message || '') }], {
+                            maxTokens: msg.maxTokens || 2048,
+                            temperature: msg.temperature ?? 0.35,
                             signal: rpcCtrl.signal,
                         });
                     }
                 } finally {
                     clearTimeout(rpcTimer);
                 }
-                sendWireJson({ type: BRIDGE_MSG.RPC_OOB_RESULT, requestId, ok: true, text: String(text || '') });
+                sendWireJson({
+                    type: BRIDGE_MSG.RPC_OOB_RESULT,
+                    requestId,
+                    ok: true,
+                    text: String(text || ''),
+                    model: requestedEngine || state.settings?.selectedLlmEngine || 'layla-local',
+                });
             } catch (err) {
                 sendWireJson({ type: BRIDGE_MSG.RPC_OOB_RESULT, requestId, ok: false, error: err.message });
             }

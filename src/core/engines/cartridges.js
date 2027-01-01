@@ -356,10 +356,12 @@ export function createDefaultSettings(overrides = {}) {
         oobMainProvider: 'free-pool',
         oobMainModel: '',
         oobMainBaseUrl: '',
+        oobMainReasoning: 'low',
         oobFallbackEnabled: true,
         oobFallbackProvider: 'opencode-go',
         oobFallbackModel: '',
         oobFallbackBaseUrl: '',
+        oobFallbackReasoning: 'low',
         oobPaidFallbackEnabled: true,
         oobPaidFallbackModel: '',
 
