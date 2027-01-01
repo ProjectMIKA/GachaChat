@@ -13,6 +13,7 @@ import {
     chunkSyncDeltaPayload,
     computeMediaIdFromDataUrl,
     computeMediaIdFromDataUrlSync,
+    createBudgetedTask,
     diffFullSyncManifests,
     generatePairingCode,
     isTailscaleIp,
@@ -212,4 +213,39 @@ test('full sync diff & merges are strictly non-destructive (zero delete, zero ov
     const defaults = createDefaultSettings();
     assert.equal(defaults.bridgeSettings.autoConnect, true);
     assert.equal(defaults.bridgeSettings.autoSync, true);
+});
+
+// ─── BUDGETED TASK: sync must never wedge on hung host-store IPC ──────────────
+test('createBudgetedTask: hung run never blocks beyond its budget; dedup + cooldown + force', async () => {
+    // hung run — simulates a wedged loadMediaFromStore inside the media-id scan
+    let started = 0;
+    const logs = [];
+    const ensure = createBudgetedTask(
+        () => new Promise(() => { started += 1; }),
+        { budgetMs: 250, cooldownMs: 10_000, label: 'test-scan', onLog: (t) => logs.push(t) },
+    );
+    const t0 = Date.now();
+    assert.equal(await ensure(), false, 'hung run must report timeout');
+    assert.ok(Date.now() - t0 < 2000, 'caller must return within budget+slop');
+    assert.ok(logs.some((l) => l.includes('test-scan')), 'timeout logged for observability');
+
+    // concurrent callers join the SAME in-flight run (no duplicate scans)
+    const p1 = ensure();
+    const p2 = ensure();
+    await p1;
+    await p2;
+    assert.equal(started, 1, 'in-flight run must be deduped');
+
+    // completing run: returns true, cooldown skips re-runs, force bypasses
+    let calls = 0;
+    const ensure2 = createBudgetedTask(async () => { calls += 1; }, { budgetMs: 250, cooldownMs: 60_000 });
+    assert.equal(await ensure2(), true);
+    assert.equal(await ensure2(), true);
+    assert.equal(calls, 1, 'cooldown must skip the second call');
+    assert.equal(await ensure2({ force: true }), true);
+    assert.equal(calls, 2, 'force must bypass cooldown');
+
+    // run errors are swallowed (best-effort) and the caller still completes
+    const ensure3 = createBudgetedTask(async () => { throw new Error('boom'); }, { budgetMs: 250, cooldownMs: 0 });
+    assert.equal(await ensure3(), true, 'run errors must not wedge the caller');
 });

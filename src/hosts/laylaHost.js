@@ -72,6 +72,7 @@ import {
     buildFullSyncManifest,
     chunkSyncDeltaPayload,
     computeMediaIdFromDataUrl,
+    createBudgetedTask,
     diffFullSyncManifests,
     isValidMediaId,
     mergeCharactersNonDestructive,
@@ -1158,27 +1159,35 @@ export function createLaylaHost() {
         return '';
     };
 
-    const ensureAllLocalMediaIds = async () => {
-        const inspectMsgs = async (msgs) => {
-            for (const m of Array.isArray(msgs) ? msgs : []) {
-                if (!m || typeof m !== 'object') continue;
-                if (m.imageDataUrl && String(m.imageDataUrl).startsWith('data:image/')) {
-                    if (!isValidMediaId(m.mediaId)) {
-                        const mid = await computeMediaIdFromDataUrl(m.imageDataUrl);
-                        if (mid) m.mediaId = mid;
+    // 2027-01-01 memories-drop fix: this scan is best-effort bookkeeping and
+    // must NEVER block sync. One slow/hung host-store IPC here used to wedge
+    // the SYNC_MANIFEST handler forever — the phone advertised 1395 memories
+    // but never sent them (silently). Budgeted: callers return within ≤4s
+    // regardless; the scan itself finishes idempotently in the background.
+    const ensureAllLocalMediaIds = createBudgetedTask(
+        async () => {
+            const inspectMsgs = async (msgs) => {
+                for (const m of Array.isArray(msgs) ? msgs : []) {
+                    if (!m || typeof m !== 'object') continue;
+                    if (m.imageDataUrl && String(m.imageDataUrl).startsWith('data:image/')) {
+                        if (!isValidMediaId(m.mediaId)) {
+                            const mid = await computeMediaIdFromDataUrl(m.imageDataUrl);
+                            if (mid) m.mediaId = mid;
+                        }
+                        if (isValidMediaId(m.mediaId)) {
+                            await saveMediaToStore(m.mediaId, m.imageDataUrl);
+                        }
+                    } else if (isValidMediaId(m.mediaId) && !mediaCache.has(m.mediaId)) {
+                        const loaded = await loadMediaFromStore(m.mediaId);
+                        if (loaded) m.imageDataUrl = loaded;
                     }
-                    if (isValidMediaId(m.mediaId)) {
-                        await saveMediaToStore(m.mediaId, m.imageDataUrl);
-                    }
-                } else if (isValidMediaId(m.mediaId) && !mediaCache.has(m.mediaId)) {
-                    const loaded = await loadMediaFromStore(m.mediaId);
-                    if (loaded) m.imageDataUrl = loaded;
                 }
-            }
-        };
-        for (const t of state.threads) await inspectMsgs(t.messages);
-        for (const g of state.groups) await inspectMsgs(g.messages);
-    };
+            };
+            for (const t of state.threads) await inspectMsgs(t.messages);
+            for (const g of state.groups) await inspectMsgs(g.messages);
+        },
+        { budgetMs: 4000, cooldownMs: 30_000, label: 'Media-id scan', onLog: (t) => logBridge(t) },
+    );
 
     const hydrateMessageImagesById = (mediaId, dataUrl) => {
         let updated = false;

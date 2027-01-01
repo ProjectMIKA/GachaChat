@@ -1235,3 +1235,33 @@ export function chunkSyncDeltaPayload(payload = {}, maxBytes = MAX_SYNC_DELTA_BY
     flush();
     return chunks;
 }
+
+// ─── BUDGETED BACKGROUND TASK (2027-01-01 memories-drop root cause fix) ──────
+// The phone's media-id scan (ensureAllLocalMediaIds) walks every message of
+// every thread/group with one awaited host-store round-trip per image. One
+// slow or hung loadMediaFromStore wedged the whole SYNC_MANIFEST handler
+// forever: the phone advertised 1395 memories, the Den requested them, and
+// the delta never went out — no error, no reply manifest, total silence
+// (only one SYNC_MANIFEST line per sync ever reached the Den's debug log).
+// Sync must never block on best-effort bookkeeping: the task runs in the
+// background and callers always return within the budget.
+export function createBudgetedTask(runFn, { budgetMs = 4000, cooldownMs = 30_000, label = 'task', onLog = null } = {}) {
+    let inFlight = null;
+    let lastDoneAt = 0;
+    const start = () => {
+        inFlight = (async () => {
+            try { await runFn(); } catch { /* best-effort: never break sync */ }
+            finally { inFlight = null; lastDoneAt = Date.now(); }
+        })();
+        return inFlight;
+    };
+    return async ({ budgetMs: requestedBudget, force = false } = {}) => {
+        const budget = Math.max(250, Number(requestedBudget) || Number(budgetMs) || 4000);
+        if (!force && lastDoneAt && Date.now() - lastDoneAt < cooldownMs) return true;
+        const p = inFlight || start();
+        let timedOut = false;
+        await Promise.race([p, new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(); }, budget))]);
+        if (timedOut && typeof onLog === 'function') onLog(`${label} still running after ${budget}ms — sync continuing without it (background scan unaffected).`);
+        return !timedOut;
+    };
+}
