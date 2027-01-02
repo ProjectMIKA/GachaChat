@@ -1,5 +1,7 @@
 // ✨ GACHACHAT KV-CACHE-SAFE ANCHORED COMPACTOR ENGINE ✨
 
+import { extractForgivingJsonObject, isRefusalText, stripReasoningBlocks } from './oobJsonRepair.js';
+
 export function estimateTokens(text = '') {
     const s = String(text || '');
     return s ? Math.max(1, Math.ceil(s.length / 4)) : 0;
@@ -161,24 +163,25 @@ export function buildFirstPersonMemoryPrompt({ characterName = 'Character', user
 }
 
 export function parseFirstPersonMemoryResponse(raw = '') {
-    try {
-        const match = String(raw || '').match(/\{[\s\S]*\}/);
-        if (!match) return null;
-        const parsed = JSON.parse(match[0]);
-        if (parsed?.skip === true) return { skipped: true };
-        const rawText = String(parsed?.text ?? parsed?.memory ?? '').trim();
-        if (rawText.toUpperCase() === 'NONE') return { skipped: true };
-        const text = trimToCleanBoundary(rawText, MAX_MEMORY_FACT_CHARS);
-        if (!text) return null;
-        const rawLoc = String(parsed?.location ?? '').replace(/\s+/g, ' ').trim();
-        const location = (rawLoc && rawLoc.toUpperCase() !== 'NONE' && rawLoc.split(/\s+/).length <= 5)
-            ? rawLoc.replace(/[.,;:!?]+$/, '').slice(0, 48).trim()
-            : '';
-        const keywords = Array.isArray(parsed.keywords)
-            ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
-            : [];
-        return { text, location, keywords };
-    } catch {
-        return null;
+    const parsed = extractForgivingJsonObject(raw);
+    if (!parsed) {
+        // Non-JSON plain-text 1st-person fallback when clearly not empty or a refusal
+        const bare = stripReasoningBlocks(raw).replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/i, '').trim();
+        if (!bare || bare.length < 18 || isRefusalText(bare) || /[{}\[\]]/.test(bare)) return null;
+        if (bare.toUpperCase() === 'NONE') return { skipped: true };
+        return { text: trimToCleanBoundary(bare, MAX_MEMORY_FACT_CHARS), location: '', keywords: [] };
     }
+    if (parsed?.skip === true || String(parsed?.skip || '').toLowerCase() === 'true') return { skipped: true };
+    const rawText = String(parsed?.text ?? parsed?.memory ?? parsed?.fact ?? '').trim();
+    if (rawText.toUpperCase() === 'NONE') return { skipped: true };
+    const text = trimToCleanBoundary(rawText, MAX_MEMORY_FACT_CHARS);
+    if (!text) return null;
+    const rawLoc = String(parsed?.location ?? '').replace(/\s+/g, ' ').trim();
+    const location = (rawLoc && rawLoc.toUpperCase() !== 'NONE' && rawLoc.split(/\s+/).length <= 5)
+        ? rawLoc.replace(/[.,;:!?]+$/, '').slice(0, 48).trim()
+        : '';
+    const keywords = Array.isArray(parsed.keywords)
+        ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
+        : [];
+    return { text, location, keywords };
 }

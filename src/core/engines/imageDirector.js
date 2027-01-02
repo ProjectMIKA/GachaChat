@@ -2,6 +2,13 @@
 // Full GachaSwipe parity (per-model deepPromptPrefs schema matches VS Code Den's denImageEngine.js).
 // Deliberately excludes the experimental POV Positions Engine / Pose Packs.
 
+import {
+    coerceTagString,
+    extractForgivingJsonObject,
+    extractLabeledTextFields,
+    isRefusalText,
+} from './oobJsonRepair.js';
+
 export const PROMPTING_STYLES = Object.freeze({
     DANBOORU: 'danbooru',
     FLUX: 'flux',
@@ -836,16 +843,83 @@ export function extractPhotoEnvelope(rawText = '') {
     };
 }
 
-export function decideSendsPhoto({ userText = '', envelopeWantsPhoto = false, selfieAutonomy = true, proactiveSelfies = false } = {}) {
-    if (isPhotoRequestMessage(userText)) return { send: true, reason: 'user_request' };
-    if (envelopeWantsPhoto) {
-        if (!selfieAutonomy) return { send: false, reason: 'autonomy_disabled' };
-        return { send: true, reason: 'character_envelope' };
+const PHOTO_NOUN_RE_STR = String.raw`(?:\bpics?(?:tures?)?\b|\bphotos?\b|\bimages?\b|\bselfies?\b|\bsnapshots?\b)`;
+const CAMERA_DEVICE_RE_STR = String.raw`(?:\bshutters?\b|\bcameras?\b|\bphones?\b|\bselfies?\b|\bphotos?\b|\bpics?(?:tures?)?\b|\bsnapshots?\b)`;
+const CAMERA_ACTION_RE_STR = String.raw`(?:\bclicks?\b|\bsnaps?\b|\btakes?\b|\btaking\b|\bsnapping\b|\bholds?\b|\bholding\b|\bpoints?\b|\bpointing\b|\baims?\b|\baiming\b|\bpositions?\b|\bposing\b|\bflashes?\b|\bflashing\b|\bsends?\b|\bsending\b|\battaches?\b|\battaching\b|\battached\b)`;
+
+export const PHOTO_VERBAL_REFUSAL_RE = /\b(?:no\s+(?:way|chance|pics?|photos?|selfies?)|not\s+(?:gonna|going\s+to|taking|sending)|won'?t\s+(?:take|send)|can'?t\s+(?:take|send)|refuse\b|never\b|in\s+your\s+dreams|as\s+if)\b/i;
+export const PHOTO_VERBAL_CONCESSION_RE = /\b(?:ok\s*fine|okay\s*fine|\.\.\.fine|just\s+this\s+once|just\s+for\s+you|you\s+win|if\s+you\s+insist|sending!|retries?\s+sending|here\s+(?:you\s+go|it\s+is|'s\s+the\s+(?:pic|photo|selfie)))\b/i;
+export const PHOTO_CAMERA_ASTERISK_RE = new RegExp(
+    `(?:\\*[^*\\n]*${CAMERA_DEVICE_RE_STR}[^*\\n]*${CAMERA_ACTION_RE_STR}[^*\\n]*\\*)|(?:\\*[^*\\n]*${CAMERA_ACTION_RE_STR}[^*\\n]*${CAMERA_DEVICE_RE_STR}[^*\\n]*\\*)|\\*\\s*(?:click|shutter\\s*clicks?)\\s*[.!]?\\s*\\*`,
+    'i',
+);
+export const PHOTO_CAMERA_PLAIN_RE = /(?:shutter\s*clicks?|camera\s*clicks?|positions?\s*phone|holding\s*(?:up\s*)?phone)/i;
+export const PHOTO_SEND_CONFIRMATION_RE = new RegExp(`(?:${[
+    `here(?:'s| is)\\s+(?:the|my|a|an|another|one|this)?\\s*${PHOTO_NOUN_RE_STR}`,
+    `here\\s+(?:you\\s+go|it\\s+is)`,
+    `attaching\\s+(?:the|a|my|another)?\\s*${PHOTO_NOUN_RE_STR}`,
+    `sent\\s+(?:you\\s+)?(?:a|the|another|it)?\\s*${PHOTO_NOUN_RE_STR}`,
+    `sending\\s+(?:you\\s+)?(?:a|the|it|another|one|my|this)?\\s*${PHOTO_NOUN_RE_STR}`,
+    `sending\\s*(?:it\\s+)?(?:now|again|over|!|right\\s+now)`,
+    `(?:try|trying|retrying|let\\s+me)\\s+(?:to\\s+)?(?:send(?:ing)?|resend|re-send|take)\\s+(?:it\\s+)?(?:again|another\\s+(?:one|pics?|photos?|selfies?)|one|${PHOTO_NOUN_RE_STR})`,
+    `(?:re-?sending|re-?send)\\s*(?:it|now|again)?`,
+    `take\\s+another\\s+(?:one|pics?|photos?|selfies?)`,
+    `check\\s+(?:out\\s+)?this\\s+${PHOTO_NOUN_RE_STR}`,
+].join('|')})`, 'i');
+
+export function decideGenuineRefusal(text) {
+    const t = String(text || '');
+    const refusal = PHOTO_VERBAL_REFUSAL_RE.test(t);
+    const concession = PHOTO_VERBAL_CONCESSION_RE.test(t);
+    return { refusal, concession, genuine: refusal && !concession };
+}
+
+export function decideSendsPhoto({
+    userText = '',
+    envelopeWantsPhoto = false,
+    sendImageVerdict = '',
+    messageText = '',
+    imagePromptText = '',
+    userAskedForPhoto = undefined,
+    selfieAutonomy = true,
+    proactiveSelfies = false,
+    cameraDenied = false,
+} = {}) {
+    if (cameraDenied) return { send: false, reason: 'camera_denied', narrationTriggered: false, explicitTags: false };
+    const asked = userAskedForPhoto !== undefined ? Boolean(userAskedForPhoto) : isPhotoRequestMessage(userText);
+    const verdict = String(sendImageVerdict || '').trim();
+    const aiAgreedXML = /^(?:true|yes|1)\b/i.test(verdict) || (!verdict && Boolean(envelopeWantsPhoto));
+    const aiRefusedXML = /^(?:false|no|0)\b/i.test(verdict);
+    const hasExplicitImagePrompt = Boolean(imagePromptText && String(imagePromptText).trim().length > 2);
+    const { genuine: isGenuineRefusal, concession: isConcession } = decideGenuineRefusal(messageText);
+    const asteriskAction = PHOTO_CAMERA_ASTERISK_RE.test(messageText);
+    const plainAction = PHOTO_CAMERA_PLAIN_RE.test(messageText);
+    const aiActionTakingPhoto = asteriskAction || (plainAction && !isGenuineRefusal);
+    const aiSendingConfirmation = PHOTO_SEND_CONFIRMATION_RE.test(messageText);
+    const narrationTriggered = aiSendingConfirmation || asteriskAction || plainAction;
+
+    if (aiRefusedXML) {
+        const send = (hasExplicitImagePrompt || aiSendingConfirmation) && !isGenuineRefusal;
+        return { send, reason: send ? 'refused_overridden' : 'verdict_refused', narrationTriggered, explicitTags: hasExplicitImagePrompt };
     }
-    if (selfieAutonomy && proactiveSelfies && Math.random() < 0.08) {
-        return { send: true, reason: 'proactive' };
+    if (aiAgreedXML) {
+        if (!selfieAutonomy && !asked) {
+            return { send: false, reason: 'autonomy_disabled', narrationTriggered, explicitTags: hasExplicitImagePrompt };
+        }
+        const send = !isGenuineRefusal || isConcession || aiActionTakingPhoto || hasExplicitImagePrompt;
+        return { send, reason: send ? 'verdict_true' : 'verdict_true_refused_in_prose', narrationTriggered, explicitTags: hasExplicitImagePrompt };
     }
-    return { send: false, reason: 'none' };
+    if (selfieAutonomy) {
+        const send = hasExplicitImagePrompt || aiSendingConfirmation || aiActionTakingPhoto || (asked && !isGenuineRefusal);
+        if (send) return { send: true, reason: asked ? 'user_request' : 'heuristic', narrationTriggered, explicitTags: hasExplicitImagePrompt };
+        if (proactiveSelfies && Math.random() < 0.08) {
+            return { send: true, reason: 'proactive', narrationTriggered, explicitTags: hasExplicitImagePrompt };
+        }
+        return { send: false, reason: 'none', narrationTriggered, explicitTags: hasExplicitImagePrompt };
+    }
+    const aiOffered = hasExplicitImagePrompt || aiSendingConfirmation || (aiActionTakingPhoto && !isGenuineRefusal);
+    const send = (asked && !isGenuineRefusal) || aiOffered;
+    return { send, reason: send ? 'asked_or_offered' : 'none', narrationTriggered, explicitTags: hasExplicitImagePrompt };
 }
 
 const IDENTITY_DRIFT_RE = /\b(?:hair|eyes|iris|pupils|skin tone|chestnut|blonde|brunette|redhead|blue eyes|green eyes|brown eyes|amber eyes|purple eyes|red eyes|silver hair|black hair|white hair|pink hair)\b/i;
@@ -961,9 +1035,16 @@ export function scrubTags(rawTags, bannedTags = DEFAULT_BANNED_TAGS, { strictCen
 }
 
 export function formatRecentDialogueForDirector(messages = [], limit = 8) {
-    return (Array.isArray(messages) ? messages : [])
-        .slice(-Math.max(1, limit))
-        .map((m) => `${m.role === 'user' ? 'User' : (m.speakerName || 'Character')}: ${String(m.content || '').slice(0, 320)}`)
+    const slice = (Array.isArray(messages) ? messages : []).slice(-Math.max(1, limit));
+    return slice
+        .map((m, idx) => {
+            const raw = String(m.content || '').trim();
+            const isLast = idx === slice.length - 1;
+            const cap = isLast ? 800 : 260;
+            // Preserve the END of the latest reply where outfit changes & photo poses happen!
+            const snippet = raw.length > cap ? (isLast ? raw.slice(-cap) : raw.slice(0, cap)) : raw;
+            return `${m.role === 'user' ? 'User' : (m.speakerName || 'Character')}: ${snippet}`;
+        })
         .join('\n');
 }
 
@@ -1578,57 +1659,53 @@ export const GEOFENCE_JSON_SCHEMA = Object.freeze({
     additionalProperties: false,
 });
 
-function collectBalancedJsonObjectsLocal(text) {
-    const src = String(text || '');
-    const blocks = [];
-    let depth = 0;
-    let start = -1;
-    let inString = false;
-    let escaped = false;
-    for (let i = 0; i < src.length; i += 1) {
-        const ch = src[i];
-        if (inString) {
-            if (escaped) escaped = false;
-            else if (ch === '\\') escaped = true;
-            else if (ch === '"') inString = false;
-            continue;
-        }
-        if (ch === '"') {
-            if (depth > 0) inString = true;
-        } else if (ch === '{') {
-            if (depth === 0) start = i;
-            depth += 1;
-        } else if (ch === '}') {
-            if (depth > 0) {
-                depth -= 1;
-                if (depth === 0 && start !== -1) {
-                    blocks.push(src.slice(start, i + 1));
-                    start = -1;
-                }
-            }
-        }
-    }
-    return blocks;
+function extractDirectorJsonObject(raw) {
+    return extractForgivingJsonObject(raw, { rejectSkewOnly: true });
 }
 
-function extractDirectorJsonObject(raw) {
-    const cleaned = String(raw || '')
-        .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thought|reasoning)>/gi, '')
-        .trim();
-    if (!cleaned) return null;
-    const stripped = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    try {
-        const direct = JSON.parse(stripped);
-        if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
-    } catch { /* scan */ }
-    const blocks = collectBalancedJsonObjectsLocal(stripped);
-    for (let i = blocks.length - 1; i >= 0; i -= 1) {
-        try {
-            const parsed = JSON.parse(blocks[i]);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-        } catch { /* continue */ }
+const SWIMWEAR_REQ_RE = /\b(?:bikini|swimsuit|swimwear|one[- ]piece|beachwear)\b/i;
+const SLEEPWEAR_REQ_RE = /\b(?:pajamas?|pj'?s|sleepwear|nightgown|comfy(?:\s+clothes)?|change\s+into\s+(?:something\s+)?comfy|oversized\s+(?:shirt|tee|t-shirt|hoodie))\b/i;
+const DIALOGUE_VENUE_RE = /\b(forest\s+campsite|campsite|campground|forest|woods|beach|bedroom|kitchen|cafe|coffee\s+shop|rooftop|arcade|park|library|office|bathroom|shower|living\s+room|couch|balcony|courtyard|garden|alley|street|temple|shrine|classroom|pool|hot\s+spring)\b/i;
+
+export function resolveSceneAttireFromContext({ recentText = '', character = null, defaultWearing = '', explicitMode = 0 } = {}) {
+    const txt = String(recentText || '').slice(-1000);
+    if (explicitMode >= 2 && MIKA_NUDE_REQ_RE.test(txt)) return 'nude';
+    if (SWIMWEAR_REQ_RE.test(txt)) return 'bikini';
+    if (explicitMode >= 1 && MIKA_UNDERGARMENT_REQ_RE.test(txt)) return 'panties, bra';
+    if (SLEEPWEAR_REQ_RE.test(txt)) {
+        const sleepOpt = character?.meowRoutine?.outfits?.sleep || '';
+        const firstSleep = String(sleepOpt).split(/[|,]/).map((s) => s.trim()).filter(Boolean)[0];
+        if (firstSleep) return firstSleep;
+        if (/\boversized\s+(?:shirt|tee|t-shirt)\b/i.test(txt)) return 'oversized shirt, shorts';
+        if (/\boversized\s+hoodie\b/i.test(txt)) return 'oversized hoodie, shorts';
+        return 'pajamas';
     }
-    return null;
+    return String(defaultWearing || '').trim();
+}
+
+export function extractDialogueVenueFallback(recentText = '') {
+    const m = String(recentText || '').slice(-1000).match(DIALOGUE_VENUE_RE);
+    return m ? m[1].toLowerCase().trim() : '';
+}
+
+function autoBucketFlatTags(tagList) {
+    const outfit = [];
+    const env = [];
+    const pose = [];
+    for (const tag of tagList) {
+        if (MIKA_NUDE_REQ_RE.test(tag) || MIKA_UNDERGARMENT_REQ_RE.test(tag) || MIKA_CLOTHING_TAG_RE.test(tag)) {
+            outfit.push(tag);
+        } else if (ENV_PRIORITY_HINT_RE.test(tag) || /\b(?:outdoors|indoors|day|daylight|night|sunset|sunrise|sunny|rain|snow|grass|trees|sky|warm\s+tones|lighting|glow)\b/i.test(tag)) {
+            env.push(tag);
+        } else {
+            pose.push(tag);
+        }
+    }
+    return {
+        outfit: outfit.join(', '),
+        pose: pose.join(', '),
+        environment: env.join(', '),
+    };
 }
 
 export function buildOobPhotoTagsAsk({
@@ -1676,8 +1753,8 @@ export function buildOobPhotoTagsAsk({
             : 'MANDATORY BASELINE: EXTREME. Depict bold, explicit NSFW nudity, poses, and expressions matching the scene.';
     }
 
-    const excerptCap = nativeOob ? 450 : 900;
-    const rawDialogue = String(recentExcerpt || '').trim() || formatRecentDialogueForDirector(recentMessages, nativeOob ? 3 : 6);
+    const excerptCap = nativeOob ? 900 : 1100;
+    const rawDialogue = String(recentExcerpt || '').trim() || formatRecentDialogueForDirector(recentMessages, nativeOob ? 4 : 6);
     const dialogueBlock = rawDialogue.length > excerptCap ? rawDialogue.slice(-excerptCap) : rawDialogue;
     const undress = resolveSceneUndressState({
         recentText: `${dialogueBlock} ${hint || ''}`,
@@ -1783,9 +1860,7 @@ export function buildOobPhotoTagsAsk({
         `Attire rule: ${attireRule}`,
         dialogueBlock ? `Recent dialogue:\n${dialogueBlock}` : '',
         wantFlux ? `FLUX / PROSE DIRECTIVE:\n${fluxAsk}` : '',
-        nativeOob
-            ? `Reply ONLY with JSON matching the schema.`
-            : `Reply ONLY with valid JSON matching:\n${JSON.stringify(schemaShape)}`,
+        `Reply ONLY with valid JSON matching:\n${JSON.stringify(schemaShape)}`,
     ].filter(Boolean).join('\n\n');
 
     const jsonSchema = {
@@ -1829,30 +1904,90 @@ export function buildOobPhotoTagsAsk({
 }
 
 export function parseOobPhotoTagsResponse(raw) {
-    const obj = extractDirectorJsonObject(raw);
+    if (!raw || typeof raw !== 'string' || !raw.trim()) return null;
+    if (isRefusalText(raw)) return null;
+
+    const sanitizePart = (v) => {
+        const s = coerceTagString(v);
+        if (!s) return '';
+        return sanitizeLlmImageTags(s, { bannedTags: [], stripIdentity: true }).join(', ');
+    };
+
+    let obj = extractDirectorJsonObject(raw);
+    if (!obj) {
+        // Never fall back to text/tag rescue when the input IS a JSON object (e.g. rejected skew-only JSON)!
+        if (/\{[\s\S]*\}/.test(String(raw))) return null;
+        // Non-JSON labeled fallback: Outfit: ... / Pose: ... / Environment: ...
+        const labeled = extractLabeledTextFields(raw, {
+            outfit: ['clothing', 'clothes', 'attire', 'wardrobe'],
+            pose_and_expression: ['pose', 'pose_expression', 'action', 'expression', 'framing'],
+            environment: ['env', 'setting', 'background', 'scene', 'location'],
+            flux_prompt: ['fluxPrompt', 'natural_prompt', 'prose_prompt'],
+            tags: ['image_tags', 'danbooru_tags'],
+        });
+        if (labeled) {
+            obj = labeled;
+        } else {
+            // Bare comma-separated Danbooru tag list rescue (>= 3 clean tags, no prose sentences or braces)
+            const bareClean = String(raw)
+                .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thought|reasoning)\s*>/gi, '')
+                .replace(/^```[a-z]*\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .trim();
+            if (bareClean && bareClean.includes(',') && !/[{}[\]]/.test(bareClean) && !/[.?!]\s+[A-Z]/.test(bareClean)) {
+                const list = sanitizeLlmImageTags(bareClean, { bannedTags: [], stripIdentity: true });
+                if (list.length >= 3) {
+                    const b = autoBucketFlatTags(list);
+                    if (b.outfit || b.pose || b.environment) {
+                        return { outfit: b.outfit, pose: b.pose, environment: b.environment, deep: null, skew: null, presence: null, fluxPrompt: '' };
+                    }
+                }
+            }
+            return null;
+        }
+    }
+
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
     if (
-        typeof obj.outfit === 'number' ||
-        typeof obj.pose === 'number' ||
-        typeof obj.env === 'number' ||
-        typeof obj.deep === 'number'
+        typeof obj.outfit === 'number'
+        || typeof obj.pose === 'number'
+        || typeof obj.env === 'number'
+        || typeof obj.deep === 'number'
     ) {
         return null;
     }
-    const sanitizePart = (v) => (typeof v === 'string'
-        ? sanitizeLlmImageTags(v, { bannedTags: [], stripIdentity: true }).join(', ')
-        : '');
-    const outfit = sanitizePart(obj.outfit);
-    const pose = sanitizePart(
-        typeof obj.pose_and_expression === 'string' ? obj.pose_and_expression : obj.pose,
+
+    let outfit = sanitizePart(obj.outfit ?? obj.clothing ?? obj.clothes ?? obj.attire ?? obj.wardrobe);
+    let pose = sanitizePart(
+        obj.pose_and_expression ?? obj.pose ?? obj.pose_expression ?? obj.action ?? obj.expression ?? obj.framing,
     );
-    const environment = sanitizePart(
-        typeof obj.environment === 'string' ? obj.environment : obj.env,
+    let environment = sanitizePart(
+        obj.environment ?? obj.env ?? obj.setting ?? obj.background ?? obj.scene ?? obj.location,
     );
-    const rawFlux = typeof obj.flux_prompt === 'string'
-        ? obj.flux_prompt.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+    const rawFluxCandidate = coerceTagString(
+        obj.flux_prompt ?? obj.fluxPrompt ?? obj.natural_prompt ?? obj.prose_prompt
+        ?? ((typeof obj.prompt === 'string' && !obj.prompt.includes(',')) ? obj.prompt : '')
+        ?? ((typeof obj.description === 'string' && obj.description.split(/\s+/).length >= 6) ? obj.description : ''),
+    );
+    const rawFlux = rawFluxCandidate
+        ? rawFluxCandidate.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
         : '';
     const fluxPrompt = (rawFlux.length >= 12 && !/<[^>]+>/.test(rawFlux)) ? rawFlux : '';
+
+    // Flat-tags auto-bucketing rescue (e.g. {"tags": "outdoors, forest, oversized shirt, selfie", "rating": "safe"})
+    if (!outfit && !pose && !environment) {
+        const flatRaw = coerceTagString(obj.tags ?? obj.image_tags ?? obj.danbooru_tags ?? (typeof obj.prompt === 'string' && obj.prompt.includes(',') ? obj.prompt : ''));
+        if (flatRaw) {
+            const list = sanitizeLlmImageTags(flatRaw, { bannedTags: [], stripIdentity: true });
+            if (list.length > 0) {
+                const bucketed = autoBucketFlatTags(list);
+                outfit = bucketed.outfit;
+                pose = bucketed.pose;
+                environment = bucketed.environment;
+            }
+        }
+    }
+
     if (!outfit && !pose && !environment && !fluxPrompt) return null;
 
     let deep = null;
@@ -1860,7 +1995,7 @@ export function parseOobPhotoTagsResponse(raw) {
         const d = {
             camera: sanitizePart(obj.deep.camera),
             lighting: sanitizePart(obj.deep.lighting),
-            ambience: sanitizePart(obj.deep.ambience),
+            ambience: sanitizePart(obj.deep.ambience ?? obj.deep.atmosphere),
             mood: sanitizePart(obj.deep.mood),
         };
         if (d.camera || d.lighting || d.ambience || d.mood) deep = d;
@@ -1928,12 +2063,13 @@ export function buildOobSceneBuildAsk({
 }
 
 export function parseOobSceneBuildResponse(raw, { bannedTags = DEFAULT_BANNED_TAGS } = {}) {
-    const obj = extractDirectorJsonObject(raw);
+    const obj = extractForgivingJsonObject(raw);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    const clean = (v, max) => (typeof v === 'string'
-        ? sanitizeLlmImageTags(v, { bannedTags }).slice(0, max)
-        : []);
-    const venue = clean(obj.venue, 3);
+    const clean = (v, max) => {
+        const s = coerceTagString(v);
+        return s ? sanitizeLlmImageTags(s, { bannedTags }).slice(0, max) : [];
+    };
+    const venue = clean(obj.venue ?? obj.place ?? obj.setting, 3);
     if (venue.length === 0) return null;
     const indoor = isIndoorVenue(venue);
     return {
@@ -1942,7 +2078,7 @@ export function parseOobSceneBuildResponse(raw, { bannedTags = DEFAULT_BANNED_TA
         time: indoor ? [] : clean(obj.time_of_day ?? obj.time, 2),
         weather: indoor ? [] : clean(obj.weather, 2),
         lighting: clean(obj.lighting, 3),
-        atmosphere: clean(obj.atmosphere, 3),
+        atmosphere: clean(obj.atmosphere ?? obj.ambience, 3),
         palette: clean(obj.palette, 2),
     };
 }
@@ -2088,14 +2224,16 @@ export function assembleImagePrompt({
         poseList = dropPrefixDupes(sanitizeLlmImageTags(structuredTags.pose || '', { bannedTags: banned })).slice(0, budgets.pose);
         envList = dropPrefixDupes(sanitizeLlmImageTags(structuredTags.environment || '', { bannedTags: banned })).slice(0, budgets.env);
         if (outfitList.length === 0 && !undress.isNude) {
-            effectiveWearingList = String(wearing || '').split(',').map((s) => s.trim()).filter(Boolean);
+            const fallbackAttire = resolveSceneAttireFromContext({ recentText, character, defaultWearing: wearing, explicitMode: effectiveExp });
+            effectiveWearingList = fallbackAttire.split(',').map((s) => s.trim()).filter(Boolean);
         }
         sceneTagList = [...outfitList, ...poseList, ...envList];
     } else {
         sceneTagList = String(sceneTags || '').split(',').map((s) => s.trim()).filter(Boolean);
         const sceneAlreadySpecifiesClothing = sceneTagList.some((t) => MIKA_CLOTHING_TAG_RE.test(t) || MIKA_NUDE_REQ_RE.test(t) || MIKA_UNDERGARMENT_REQ_RE.test(t));
         if (!sceneAlreadySpecifiesClothing && !undress.isNude) {
-            effectiveWearingList = String(wearing || '').split(',').map((s) => s.trim()).filter(Boolean);
+            const fallbackAttire = resolveSceneAttireFromContext({ recentText, character, defaultWearing: wearing, explicitMode: effectiveExp });
+            effectiveWearingList = fallbackAttire.split(',').map((s) => s.trim()).filter(Boolean);
         }
         outfitList = effectiveWearingList.slice();
         poseList = sceneTagList.filter((t) => categorizeDynamicTag(t) === 'pose');
@@ -2173,7 +2311,7 @@ export function assembleImagePrompt({
     if (structuredTags && resolvedScene && Array.isArray(resolvedScene.venue) && resolvedScene.venue.length > 0) {
         envList = mergeSceneIntoEnv(envList, resolvedScene, budgets.env);
     }
-    const cleanLoc = String(location || '').trim();
+    const cleanLoc = String(location || '').trim() || extractDialogueVenueFallback(recentText);
     if (structuredTags && cleanLoc && !envList.some((t) => ENV_PRIORITY_HINT_RE.test(t)) && envList.length < budgets.env) {
         envList.push(cleanLoc.toLowerCase());
     }

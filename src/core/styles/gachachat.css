@@ -829,7 +829,9 @@ body.gc-stream-freeze .gc-hud-gem-btn svg {
     animation: none !important;
 }
 body.gc-stream-freeze .gc-chat-hud,
-body.gc-stream-freeze .gc-composer-area {
+body.gc-stream-freeze .gc-composer-area,
+body.gc-scroll-budget .gc-chat-hud,
+body.gc-scroll-budget .gc-composer-area {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: rgba(5, 8, 6, 0.92);

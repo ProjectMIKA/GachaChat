@@ -145,6 +145,12 @@ export default function ChatCanvas({
     const [showScrollBottom, setShowScrollBottom] = useState(false);
     const [nowTick, setNowTick] = useState(Date.now());
     const feedRef = useRef(null);
+    const scrollBudgetTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (scrollBudgetTimerRef.current) clearTimeout(scrollBudgetTimerRef.current);
+        if (typeof document !== 'undefined') document.body?.classList?.remove('gc-scroll-budget');
+    }, []);
 
     useEffect(() => {
         if (!streamTelemetry?.active && !oobActivity?.active) return undefined;
@@ -466,6 +472,14 @@ export default function ChatCanvas({
                 onScroll={(e) => {
                     const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
                     setShowScrollBottom(scrollHeight - scrollTop - clientHeight > 80);
+                    if (typeof document !== 'undefined' && document.body?.classList) {
+                        document.body.classList.add('gc-scroll-budget');
+                        if (scrollBudgetTimerRef.current) clearTimeout(scrollBudgetTimerRef.current);
+                        scrollBudgetTimerRef.current = setTimeout(() => {
+                            scrollBudgetTimerRef.current = null;
+                            document.body?.classList?.remove('gc-scroll-budget');
+                        }, 250);
+                    }
                 }}
             >
                 {messages.map((msg) => {

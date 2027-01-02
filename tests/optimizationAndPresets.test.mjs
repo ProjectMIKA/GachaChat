@@ -14,7 +14,16 @@ import {
     probeDecisionModel,
 } from '../src/core/engines/decisionChannel.js';
 import { findDuplicateMemories } from '../src/core/engines/memoryHygiene.js';
-import { buildOobPhotoTagsAsk } from '../src/core/engines/imageDirector.js';
+import {
+    buildOobPhotoTagsAsk,
+    decideSendsPhoto,
+    formatRecentDialogueForDirector,
+    parseOobPhotoTagsResponse,
+    resolveSceneAttireFromContext,
+} from '../src/core/engines/imageDirector.js';
+import { parseGeofenceJudgeResponse } from '../src/core/engines/meowEngine.js';
+import { parseFirstPersonMemoryResponse } from '../src/core/engines/compactorEngine.js';
+import { withRetry, isBridgeDeadError, describeSaveError } from '../src/core/engines/dbResilience.js';
 
 test('pickDailyClosetItem selects one deterministic item and eliminates pipe dumps', () => {
     const raw = 'purple_spaghetti_strap_top | oversized_white_hoodie | black_cropped_tee | cozy_mint_knit_sweater';
@@ -116,8 +125,8 @@ test('memoryHygiene findDuplicateMemories keeps oldest and flags newer duplicate
     assert.equal(res.groups[0].keep.id, 10);
 });
 
-test('imageDirector buildOobPhotoTagsAsk trims excerpt and omits JSON example when nativeOob=true', () => {
-    const longExcerpt = 'A'.repeat(850);
+test('imageDirector buildOobPhotoTagsAsk always embeds inline JSON keys even when nativeOob=true', () => {
+    const longExcerpt = 'A'.repeat(1050);
     const nativeAsk = buildOobPhotoTagsAsk({
         character: { name: 'Mika' },
         recentExcerpt: longExcerpt,
@@ -128,5 +137,84 @@ test('imageDirector buildOobPhotoTagsAsk trims excerpt and omits JSON example wh
         recentExcerpt: longExcerpt,
         nativeOob: false,
     });
+    assert.ok(nativeAsk.message.includes('"outfit"'));
+    assert.ok(nativeAsk.message.includes('"pose_and_expression"'));
+    assert.ok(nativeAsk.message.includes('"environment"'));
     assert.ok(nativeAsk.message.length < statelessAsk.message.length);
+});
+
+test('parseOobPhotoTagsResponse rescues screenshot flat-tags JSON, arrays, aliases, trailing commas, and labeled text while failing closed', () => {
+    // Exact screenshot payload wrapped in markdown fence
+    const screenshotPayload = '```json\n{\n  "tags": "outdoors, forest, campsite, grass, day, oversized shirt, shorts, lying on top, looking up, smug, grin, selfie pose",\n  "rating": "safe",\n  "send_image": true\n}\n```';
+    const shot = parseOobPhotoTagsResponse(screenshotPayload);
+    assert.ok(shot);
+    assert.ok(shot.outfit.includes('oversized shirt'));
+    assert.ok(shot.environment.includes('campsite'));
+    assert.ok(shot.pose.includes('selfie pose'));
+
+    // Arrays + key aliases + trailing comma + unclosed think tag
+    const messy = '<think>hmm\n{"clothing": ["black hoodie", "pleated skirt",], "action": ["peace sign", "wink"], "setting": "rooftop, sunset",}';
+    const messyRes = parseOobPhotoTagsResponse(messy);
+    assert.ok(messyRes);
+    assert.ok(messyRes.outfit.includes('black hoodie'));
+    assert.ok(messyRes.pose.includes('peace sign'));
+    assert.ok(messyRes.environment.includes('rooftop'));
+
+    // Labeled non-JSON fallback
+    const labeled = 'Outfit: oversized white tee, black shorts\nPose: selfie, grin\nEnvironment: forest campsite, golden hour';
+    const labRes = parseOobPhotoTagsResponse(labeled);
+    assert.ok(labRes);
+    assert.ok(labRes.outfit.includes('oversized white tee'));
+    assert.ok(labRes.pose.includes('selfie'));
+
+    // Fail-closed on refusals and numeric skew-only objects
+    assert.equal(parseOobPhotoTagsResponse("I'm sorry, I can't generate that image description."), null);
+    assert.equal(parseOobPhotoTagsResponse('{"outfit":1,"pose":1,"env":1,"deep":1}'), null);
+    assert.equal(parseOobPhotoTagsResponse(''), null);
+});
+
+test('formatRecentDialogueForDirector preserves the trailing end of the latest multi-paragraph reply', () => {
+    const longReply = `${'intro chatter '.repeat(45)}*I pull off the work polo and slip into an oversized tee, snapping a selfie.*`;
+    const formatted = formatRecentDialogueForDirector([
+        { role: 'user', content: 'Get comfy and send a selfie!' },
+        { role: 'assistant', speakerName: 'Raevi', content: longReply },
+    ], 4);
+    assert.ok(formatted.includes('oversized tee'));
+    assert.ok(formatted.includes('snapping a selfie'));
+});
+
+test('forgiving geofence & memoryExtract parsers handle trailing commas and raw newlines', () => {
+    const geo = parseGeofenceJudgeResponse('{"moved": "true", "canonical_place": "Forest Campsite",}');
+    assert.deepEqual(geo, { moved: true, place: 'Forest Campsite' });
+
+    const mem = parseFirstPersonMemoryResponse('{"memory": "I laughed by the fire\nwith Master all night.", "location": "Campsite",}');
+    assert.ok(mem && !mem.skipped);
+    assert.ok(mem.text.includes('laughed by the fire'));
+    assert.equal(mem.location, 'Campsite');
+});
+
+test('verdict-first decideSendsPhoto triggers on *Click.* and honors explicit false & refusals', () => {
+    assert.equal(decideSendsPhoto({ messageText: '*Click.* There, happy?' }).send, true);
+    assert.equal(decideSendsPhoto({ sendImageVerdict: 'false', messageText: '*adjusts her phone* Not yet!' }).send, false);
+    assert.equal(decideSendsPhoto({ sendImageVerdict: 'true', messageText: 'No way, not sending a pic!' }).send, false);
+    assert.equal(decideSendsPhoto({ sendImageVerdict: 'true', messageText: 'No way... ok fine, just for you!' }).send, true);
+});
+
+test('resolveSceneAttireFromContext detects swimwear and comfy/sleepwear swaps', () => {
+    assert.equal(resolveSceneAttireFromContext({ recentText: 'Jumping into the pool in my bikini!' }), 'bikini');
+    assert.equal(resolveSceneAttireFromContext({ recentText: 'Changing into an oversized shirt and getting comfy' }), 'oversized shirt, shorts');
+});
+
+test('dbResilience retries transient failures and classifies dead bridge errors', async () => {
+    let calls = 0;
+    const val = await withRetry(async () => {
+        calls += 1;
+        if (calls < 3) throw new Error('NativeDatabase NullPointerException');
+        return 'ok';
+    }, { attempts: 3, delays: [0, 0] });
+    assert.equal(val, 'ok');
+    assert.equal(calls, 3);
+    assert.equal(isBridgeDeadError(new Error('Error processing Layla API message: NullPointerException')), true);
+    assert.equal(isBridgeDeadError(new Error('syntax error near SELECT')), false);
+    assert.ok(describeSaveError(new Error('NullPointerException')).includes('Fully close Layla'));
 });

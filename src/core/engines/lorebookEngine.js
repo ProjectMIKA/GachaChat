@@ -5,6 +5,8 @@
 // sticky/cooldown timers, bounded 1-hop recursion, linked NPC live resolution,
 // 2-tier Cast Sparks graduation, rolling NPC updates, and Episode Arc compilation.
 
+import { extractForgivingJsonObject } from './oobJsonRepair.js';
+
 export const LORE_CATEGORIES = Object.freeze(['canon', 'npc', 'location', 'episode']);
 
 export const LORE_DEFAULT_TIMERS = Object.freeze({
@@ -467,7 +469,7 @@ export function buildEpisodeCompilePrompt({
 }
 
 export function parseEpisodeCompileResponse(raw) {
-    const obj = rescueJsonObj(raw);
+    const obj = extractForgivingJsonObject(raw) || rescueJsonObj(raw);
     if (!obj) return null;
     if (obj.should_create !== true) {
         return { shouldCreate: false, name: '', keys: [], secondaryKeys: [], content: '', location: '', cast: [] };
@@ -513,7 +515,7 @@ export function buildCastAndLocationPrompt({
 }
 
 export function parseCastAndLocationResponse(raw) {
-    const obj = rescueJsonObj(raw);
+    const obj = extractForgivingJsonObject(raw) || rescueJsonObj(raw);
     if (!obj) return null;
     const rawNpcs = Array.isArray(obj.npcs) ? obj.npcs : [];
     const rawLocs = Array.isArray(obj.locations) ? obj.locations : [];

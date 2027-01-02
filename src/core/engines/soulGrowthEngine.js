@@ -3,6 +3,8 @@
 // judge-first milestone grading (importance 1-5) and extends it to GachaChat with
 // qualitative non-gamified Bond updates, growthTraits[], and Heart Page reflection.
 
+import { extractForgivingJsonObject } from './oobJsonRepair.js';
+
 export const SOUL_GROWTH_CADENCE = 10;
 export const SOUL_GROWTH_COOLDOWN_TURNS = 8;
 export const SOUL_EXPLICIT_COOLDOWN_TURNS = 3;
@@ -147,15 +149,7 @@ function extractEchoCandidate(obj) {
 }
 
 export function parseSoulGrowthResponse(raw) {
-    const cleaned = stripThink(raw)
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-    const first = cleaned.indexOf('{');
-    const last = cleaned.lastIndexOf('}');
-    if (first === -1 || last <= first) return null;
-    let obj = null;
-    try { obj = JSON.parse(cleaned.slice(first, last + 1)); } catch { return null; }
+    const obj = extractForgivingJsonObject(raw);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
 
     const imp = Number(obj.importance);

@@ -52,7 +52,6 @@ import {
     buildCompactionPrompt,
     buildFirstPersonMemoryPrompt,
     estimatePayloadAudit,
-    estimateTokens,
     formatCanonicalMemoryText,
     formatTimeGapCue,
     parseCompactionResponse,
@@ -61,9 +60,13 @@ import {
     shouldCompactThread,
 } from '../core/engines/compactorEngine.js';
 import {
+    describeSaveError,
+    isBridgeDeadError,
+    withRetry,
+} from '../core/engines/dbResilience.js';
+import {
     estimateCacheHit,
     getEffectiveNeuralLinkTier,
-    getModelCadenceProfile,
     getPrefillEstimate,
     recordLlmTelemetry,
 } from '../core/engines/neuralCadenceEngine.js';
@@ -463,17 +466,41 @@ export function createLaylaHost() {
         return dbReady;
     };
 
+    const safeExecuteSql = async (client, sql, params = [], { timeoutMs = 8000, retries = 2 } = {}) => {
+        if (!client?.db?.executeSql) throw new Error('Database bridge unavailable');
+        return withRetry(
+            () => Promise.race([
+                client.db.executeSql(sql, params),
+                new Promise((_, reject) => {
+                    const t = setTimeout(() => reject(new Error('SQL timeout — host database bridge unresponsive')), timeoutMs);
+                    t.unref?.();
+                }),
+            ]),
+            {
+                attempts: 1 + Math.max(0, retries),
+                delays: [350, 900],
+                onRetry: (done, total, _wait, err) => {
+                    console.warn(`[DB] executeSql retry ${done}/${total}: ${err?.message || err}`);
+                },
+            },
+        );
+    };
+
     const dbGet = async (client, key) => {
         if (!(await ensureDbTable(client))) return null;
         try {
-            const res = await client.db.executeSql(
+            const res = await safeExecuteSql(
+                client,
                 'SELECT value, updated_at FROM gc_kv WHERE key = ?',
                 [key],
             );
             const row = res?.rows?.[0];
             if (!row || typeof row.value !== 'string') return null;
             return { value: JSON.parse(row.value), updatedAt: Number(row.updated_at) || 0 };
-        } catch {
+        } catch (err) {
+            if (isBridgeDeadError(err)) {
+                console.warn(`[DB] Read bridge error (${key}): ${describeSaveError(err)}`);
+            }
             return null;
         }
     };
@@ -481,12 +508,24 @@ export function createLaylaHost() {
     const dbSet = async (client, key, obj) => {
         if (!(await ensureDbTable(client))) return false;
         try {
-            await client.db.executeSql(
+            await safeExecuteSql(
+                client,
                 'INSERT OR REPLACE INTO gc_kv (key, value, updated_at) VALUES (?, ?, ?)',
                 [key, JSON.stringify(obj), Date.now()],
             );
             return true;
-        } catch {
+        } catch (err) {
+            if (isBridgeDeadError(err)) {
+                const msg = describeSaveError(err);
+                console.warn(`[DB] Write bridge error (${key}): ${msg}`);
+                state.toast = msg;
+                if (typeof listeners !== 'undefined') {
+                    const snap = { ...state };
+                    for (const fn of listeners) {
+                        try { fn(snap); } catch { /* ignore */ }
+                    }
+                }
+            }
             return false;
         }
     };
@@ -1311,6 +1350,11 @@ export function createLaylaHost() {
                 ...(opts.signal ? { signal: opts.signal } : {}),
             },
         );
+        // Image-swap KV cache forensics: local diffusion swaps the LLM out of RAM and evicts its KV prefix cache!
+        if (warmCacheByThread.size > 0) {
+            warmCacheByThread.clear();
+            console.log('[CacheProbe] Local Layla image swap — KV prefix cache evicted');
+        }
         return typeof res === 'string' ? res : (res?.dataUrl || res?.url || res?.image || '');
     };
 
@@ -3425,7 +3469,10 @@ export function createLaylaHost() {
             const client = await ensureSdk();
             if (client?.db?.executeSql) {
                 try {
-                    const dbSettings = await dbGet(client, 'settings');
+                    const dbSettings = await withRetry(
+                        () => dbGet(client, 'settings'),
+                        { attempts: 4, onRetry: (d, t, w) => console.log(`[Boot] DB settings retry ${d}/${t} in ${w}ms`) },
+                    );
                     if (dbSettings?.value && typeof dbSettings.value === 'object' && !settingsMutatedBeforeHydrate) {
                         state.settings = createDefaultSettings(dbSettings.value);
                         saveSettingsLocal(state.settings);
@@ -4578,6 +4625,9 @@ export function createLaylaHost() {
                 : decideSendsPhoto({
                     userText: text,
                     envelopeWantsPhoto: env.wantsPhoto,
+                    sendImageVerdict: env.sendImageVerdict || '',
+                    messageText: finalScrubbed.clean || moodInfo.cleanText,
+                    imagePromptText: env.hint || '',
                     selfieAutonomy: state.settings.imageSettings?.selfieAutonomy !== false,
                     proactiveSelfies: Boolean(state.settings.imageSettings?.proactiveSelfies),
                 });

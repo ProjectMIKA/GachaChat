@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.7.2';
-export const GC_TUTORIAL_VERSION = 10;
+export const GACHACHAT_VERSION = '1.7.3';
+export const GC_TUTORIAL_VERSION = 11;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.7.3',
+        date: '2027-01-02',
+        icon: '🛡️',
+        color: '#00FF41',
+        title: 'THE_FORGIVING_CHANNEL',
+        body: "Killed OOB `invalid_format` errors and ported 5 battle-tested GachaSwipe survival systems! Fixed `nativeOob: true` omitting JSON key names (all OOB asks now restate the exact inline JSON keys alongside `jsonSchema`). Added `oobJsonRepair.js` so `photoTags`, `sceneBuild`, `geofence`, `memoryExtract`, `soulGrowth`, and `castExtract` gracefully repair trailing commas, raw newlines, smart quotes, comments, unclosed `<think>` tags, and truncated closing braces — plus accept tag arrays, key aliases, flat `{\"tags\": \"...\"}` auto-bucketing, and labeled `Outfit:/Pose:/Environment:` text while staying fail-closed on refusals and numeric skew junk. Fixed `formatRecentDialogueForDirector` to preserve the latest 800 trailing chars so outfit changes & poses are never chopped off mid-reply! Ported GachaSwipe's **Verdict-First Photo Consent** (`*Click.*` & camera-action narration + refusal/concession law), **context-aware blind-path attire/venue fallbacks** (swimwear/sleepwear/comfy), **DB Bridge Vital Signs & Boot Retry** (`dbResilience.js`), **250ms Scroll-Time Render Budget** (`gc-scroll-budget`), and **Image-Swap KV Cache Forensics**. Mirrored to MIKA's Den v0.44.3! > MIKA // unbreakable wire, zero wasted retries. 🐾",
+    },
     {
         version: '1.7.2',
         date: '2027-01-01',

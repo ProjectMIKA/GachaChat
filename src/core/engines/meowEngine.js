@@ -6,6 +6,8 @@
 //     3) Explicit Geofence Judge OOB confirmation (`source: 'geofence'`)
 //   Casual dialogue words (like "grass"!) are NEVER regex-scraped into fake GPS pings.
 
+import { extractForgivingJsonObject } from './oobJsonRepair.js';
+
 export const MEOW_PERIODS = Object.freeze([
     'early_morning',
     'morning',
@@ -431,15 +433,12 @@ export function buildGeofenceJudgePrompt({ characterName, scheduledPlace, curren
 }
 
 export function parseGeofenceJudgeResponse(raw = '') {
-    try {
-        const match = String(raw || '').match(/\{[\s\S]*\}/);
-        if (!match) return { moved: false, place: '' };
-        const parsed = JSON.parse(match[0]);
-        const place = String(parsed.place || '').trim().slice(0, 100);
-        return { moved: Boolean(parsed.moved && place), place: parsed.moved ? place : '' };
-    } catch {
-        return { moved: false, place: '' };
-    }
+    const parsed = extractForgivingJsonObject(raw);
+    if (!parsed) return { moved: false, place: '' };
+    const movedRaw = parsed.moved;
+    const moved = movedRaw === true || String(movedRaw || '').trim().toLowerCase() === 'true';
+    const place = String(parsed.place ?? parsed.canonical_place ?? parsed.location ?? '').trim().slice(0, 100);
+    return { moved: Boolean(moved && place), place: moved ? place : '' };
 }
 
 export const MEOW_STATIC_PROMPT_RULE = [
