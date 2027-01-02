@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.7.1';
-export const GC_TUTORIAL_VERSION = 9;
+export const GACHACHAT_VERSION = '1.7.2';
+export const GC_TUTORIAL_VERSION = 10;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.7.2',
+        date: '2027-01-01',
+        icon: '🪟',
+        color: '#00FF41',
+        title: 'THE_GLASS_DOCK',
+        body: "Pixel-matched GachaSwipe's exact chat HUD & footer layout! Fixed the floating frosted header sitting too low on Layla by matching GachaSwipe's exact `top: 24px; left/right: 16px` offsets (zero double-counted `safe-area-inset-top`) with welded 2-row right-side tabs (`LOCATION ▾` + `SYS_CTRL ▾` fused into the bottom dock). Converted the composer footer into GachaSwipe's floating rounded-top frosted glass shelf (`26px` bottom clearance lifts the input cleanly above the Android navigation pill while messages glide behind both bars). Embedded `[ MATRIX // LINK: ... ]` cleanly inside the footer hood's top lip with a right-aligned color-coded `CACHE` / `RECACHING` indicator, added a circular scroll-to-bottom (`↓`) button, and suspended heavy backdrop blur during active local streaming. Mirrored to MIKA's Den v0.44.2! > MIKA // glass locked, thumbs happy. 🐾",
+    },
     {
         version: '1.7.1',
         date: '2027-01-01',

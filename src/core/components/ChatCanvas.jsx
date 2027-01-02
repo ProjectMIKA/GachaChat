@@ -142,6 +142,7 @@ export default function ChatCanvas({
     const [editingMsgId, setEditingMsgId] = useState('');
     const [editDraft, setEditDraft] = useState('');
     const [isSpeaking, setIsSpeaking] = useState(false);
+    const [showScrollBottom, setShowScrollBottom] = useState(false);
     const [nowTick, setNowTick] = useState(Date.now());
     const feedRef = useRef(null);
 
@@ -167,19 +168,24 @@ export default function ChatCanvas({
                 return `MATRIX // LINK: ${nameUpper} • PREFILL ${pct}%${totalTok ? ` • ${totalTok}` : ''}`;
             }
             const tps = Number(streamTelemetry.liveTokPerSec || 0);
-            const verdict = streamTelemetry.cacheVerdict ? ` • ${streamTelemetry.cacheVerdict}` : '';
-            return `MATRIX // LINK: ${nameUpper} • ${tps > 0 ? `${tps.toFixed(1)} T/S` : 'STREAMING'}${verdict}${totalTok ? ` • ${totalTok}` : ''}`;
+            return `MATRIX // LINK: ${nameUpper} • ${tps > 0 ? `${tps.toFixed(1)} T/S` : 'STREAMING'}${totalTok ? ` • ${totalTok}` : ''}`;
         }
         if (oobActivity?.active) {
             const label = String(oobActivity.label || oobActivity.kind || 'OOB').toUpperCase();
             return `MATRIX // OOB: ${label}${totalTok ? ` • ${totalTok}` : ''}`;
         }
         if (totalTok) {
-            const verdict = kvAudit?.cacheVerdict ? ` • ${kvAudit.cacheVerdict}` : '';
-            return `MATRIX // LINK: ${nameUpper}${verdict} • ${totalTok}`;
+            return `MATRIX // LINK: ${nameUpper} • ${totalTok}`;
         }
         return '';
     }, [displayName, kvAudit, streamTelemetry, oobActivity, nowTick]);
+
+    const cacheVerdictRaw = String(streamTelemetry?.cacheVerdict || kvAudit?.cacheVerdict || '').toUpperCase();
+    const cacheBadge = cacheVerdictRaw === 'HIT'
+        ? { label: 'CACHE', cls: 'hit' }
+        : ((cacheVerdictRaw === 'BUST' || cacheVerdictRaw === 'COLD')
+            ? { label: 'RECACHING', cls: 'cold' }
+            : null);
 
     const charThreadCount = useMemo(
         () => (character ? threads.filter((t) => t.characterId === character.id).length : 0),
@@ -454,7 +460,14 @@ export default function ChatCanvas({
             </div>
 
             {/* Message Feed */}
-            <div ref={feedRef} className="gc-messages gc-scroll">
+            <div
+                ref={feedRef}
+                className="gc-messages gc-scroll"
+                onScroll={(e) => {
+                    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+                    setShowScrollBottom(scrollHeight - scrollTop - clientHeight > 80);
+                }}
+            >
                 {messages.map((msg) => {
                     const isUser = msg.role === 'user';
                     const isThoughtOpen = Boolean(expandedThoughts[msg.id]);
@@ -685,8 +698,39 @@ export default function ChatCanvas({
                 )}
             </div>
 
-            {/* Bottom Glass Composer */}
+            {/* Floating Scroll-to-Bottom Pill */}
+            {showScrollBottom && (
+                <button
+                    type="button"
+                    className="gc-scroll-bottom-btn"
+                    title="Jump to latest"
+                    aria-label="Scroll to bottom"
+                    onClick={() => {
+                        if (feedRef.current) {
+                            feedRef.current.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+                        }
+                    }}
+                >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <polyline points="19 12 12 19 5 12" />
+                    </svg>
+                </button>
+            )}
+
+            {/* Bottom Floating Rounded-Top Glass Composer */}
             <div className="gc-composer-area">
+                {matrixLinkText && (
+                    <div className={`gc-matrix-link gc-mono ${streamTelemetry?.active ? 'active' : ''} ${oobActivity?.active ? 'oob' : ''}`}>
+                        <span className="gc-matrix-link-main">
+                            <span className="gc-matrix-dot" aria-hidden="true" />
+                            <span>[ {matrixLinkText} ]</span>
+                        </span>
+                        {cacheBadge && (
+                            <span className={`gc-matrix-link-badge ${cacheBadge.cls}`}>{cacheBadge.label}</span>
+                        )}
+                    </div>
+                )}
                 {isGroup && (activeTypingList.length > 0 || groupIsSpooling || groupQueueCount > 0) && (
                     <div className="gc-typing-bar gc-mono">
                         <div className="gc-typing-left">
@@ -747,13 +791,6 @@ export default function ChatCanvas({
                         >
                             RESET ENGINE
                         </button>
-                    </div>
-                )}
-
-                {matrixLinkText && (
-                    <div className={`gc-matrix-link gc-mono ${streamTelemetry?.active ? 'active' : ''} ${oobActivity?.active ? 'oob' : ''}`}>
-                        <span className="gc-matrix-dot" aria-hidden="true" />
-                        <span>[ {matrixLinkText} ]</span>
                     </div>
                 )}
 

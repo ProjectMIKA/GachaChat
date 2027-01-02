@@ -404,25 +404,40 @@ html, body, #root {
         linear-gradient(180deg, rgba(5, 8, 6, 0.82) 0%, rgba(5, 8, 6, 0.38) 22%, rgba(5, 8, 6, 0.56) 72%, rgba(5, 8, 6, 0.94) 100%);
 }
 
-/* Floating translucent frosted-glass header — clears Layla swipe-down console zone */
-[data-platform="vscode-den"] { --gc-hud-top: 10px; --gc-hud-pad-top: 86px; }
-:root { --gc-hud-top: calc(env(safe-area-inset-top, 0px) + 28px); --gc-hud-pad-top: calc(env(safe-area-inset-top, 0px) + 106px); }
+/* Floating translucent frosted-glass header — matches GachaSwipe exact top offset & tab weld */
+:root {
+    --gc-hud-top: 24px;
+    --gc-hud-side: 16px;
+    --gc-hud-pad-top: 116px;
+    --gc-composer-pad-top: 16px;
+    --gc-composer-pad-side: 16px;
+    --gc-composer-pad-bottom: 26px;
+    --gc-feed-pad-bottom: 112px;
+}
+[data-platform="vscode-den"] {
+    --gc-hud-top: 10px;
+    --gc-hud-side: 10px;
+    --gc-hud-pad-top: 96px;
+    --gc-composer-pad-top: 14px;
+    --gc-composer-pad-side: 12px;
+    --gc-composer-pad-bottom: 12px;
+    --gc-feed-pad-bottom: 96px;
+}
 
 .gc-chat-hud {
     position: absolute;
     top: var(--gc-hud-top);
-    left: 8px;
-    right: 8px;
-    z-index: 30;
+    left: var(--gc-hud-side);
+    right: var(--gc-hud-side);
+    z-index: 100;
     margin: 0;
-    padding: 5px 8px;
-    border-radius: 14px;
-    background: rgba(var(--gc-primary-rgb), 0.07);
-    background-color: rgba(6, 12, 8, 0.56);
-    backdrop-filter: blur(14px) saturate(1.25);
-    -webkit-backdrop-filter: blur(14px) saturate(1.25);
-    border: 1px solid rgba(var(--gc-primary-rgb), 0.34);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 12px rgba(var(--gc-primary-rgb), 0.12);
+    padding: 6px 10px;
+    border-radius: 16px;
+    background: linear-gradient(180deg, rgba(5, 8, 6, 0.44) 0%, rgba(5, 8, 6, 0.14) 100%);
+    backdrop-filter: blur(24px) saturate(1.2);
+    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.32);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), inset 0 0 10px rgba(var(--gc-primary-rgb), 0.1);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -439,23 +454,34 @@ html, body, #root {
 .gc-hud-right {
     display: flex;
     flex-direction: column;
-    align-items: flex-end;
-    gap: 3px;
+    align-items: stretch;
+    gap: 0;
     flex-shrink: 0;
 }
 .gc-hud-row-top {
     display: flex;
-    align-items: center;
+    justify-content: space-between;
+    align-items: flex-end;
     gap: 4px;
+    margin-bottom: -1px;
+    z-index: 3;
+}
+.gc-hud-row-top .gc-hud-pill {
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 4px 4px 0 0;
+    border-bottom: none;
+    font-size: 9px;
 }
 .gc-hud-row-bottom {
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 3px;
-    border-radius: 6px;
+    padding: 3px 4px;
+    border-radius: 0 0 6px 6px;
     border: 1px solid rgba(var(--gc-primary-rgb), 0.3);
     background: rgba(var(--gc-primary-rgb), 0.05);
+    z-index: 2;
 }
 .gc-hud-pill {
     height: 24px;
@@ -581,7 +607,7 @@ html, body, #root {
     z-index: 5;
     flex: 1;
     min-height: 0;
-    padding: var(--gc-hud-pad-top) 10px 10px;
+    padding: var(--gc-hud-pad-top) 14px var(--gc-feed-pad-bottom) 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -688,11 +714,20 @@ html, body, #root {
     backdrop-filter: blur(6px);
 }
 
-/* ── Rounded Glass Composer ── */
+/* ── Floating Rounded-Top Glass Footer Shelf (exact GachaSwipe layout) ── */
 .gc-composer-area {
-    position: relative;
-    z-index: 20;
-    padding: 6px 10px 10px;
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 40;
+    padding: var(--gc-composer-pad-top) var(--gc-composer-pad-side) var(--gc-composer-pad-bottom) var(--gc-composer-pad-side);
+    background: rgba(5, 8, 6, 0.65);
+    backdrop-filter: blur(24px) saturate(1.2);
+    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+    border-top: 1px solid rgba(var(--gc-primary-rgb), 0.3);
+    border-radius: 24px 24px 0 0;
+    box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.8), inset 0 1px 15px rgba(var(--gc-primary-rgb), 0.1);
 }
 .gc-quick-replies {
     display: flex;
@@ -701,33 +736,45 @@ html, body, #root {
     padding-bottom: 6px;
 }
 .gc-matrix-link {
+    position: absolute;
+    top: 3px;
+    left: 24px;
+    right: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 12;
+    color: rgba(var(--gc-primary-rgb), 0.78);
+    text-shadow: 0 0 6px rgba(var(--gc-primary-rgb), 0.4);
+    font-size: 8.5px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+}
+.gc-matrix-link.active {
+    color: var(--gc-primary);
+    text-shadow: 0 0 8px rgba(var(--gc-primary-rgb), 0.55);
+}
+.gc-matrix-link.oob {
+    color: var(--gc-secondary);
+    text-shadow: 0 0 8px rgba(var(--gc-secondary-rgb), 0.5);
+}
+.gc-matrix-link-main {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    margin: 0 0 3px 10px;
-    padding: 2px 8px;
-    border-radius: 6px 6px 0 0;
-    border: 1px solid rgba(var(--gc-primary-rgb), 0.28);
-    border-bottom: none;
-    background: rgba(6, 12, 8, 0.78);
-    color: rgba(var(--gc-primary-rgb), 0.85);
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    max-width: calc(100% - 20px);
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.gc-matrix-link.active {
-    color: var(--gc-primary);
-    border-color: rgba(var(--gc-primary-rgb), 0.55);
-    box-shadow: 0 0 10px rgba(var(--gc-primary-rgb), 0.18);
+.gc-matrix-link-badge {
+    flex-shrink: 0;
+    font-weight: 800;
 }
-.gc-matrix-link.oob {
-    color: var(--gc-secondary);
-    border-color: rgba(var(--gc-secondary-rgb), 0.45);
-}
+.gc-matrix-link-badge.hit { color: #00FF41; text-shadow: 0 0 6px rgba(0, 255, 65, 0.45); }
+.gc-matrix-link-badge.cold { color: #FF107A; text-shadow: 0 0 6px rgba(255, 16, 122, 0.45); }
 .gc-matrix-dot {
     width: 5px;
     height: 5px;
@@ -738,6 +785,30 @@ html, body, #root {
 .gc-matrix-link.active .gc-matrix-dot,
 .gc-matrix-link.oob .gc-matrix-dot {
     animation: gcPulse 1.1s infinite;
+}
+.gc-scroll-bottom-btn {
+    position: absolute;
+    bottom: calc(var(--gc-feed-pad-bottom) - 8px);
+    right: 16px;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    z-index: 35;
+    border: 1px solid var(--gc-primary);
+    background: rgba(5, 8, 6, 0.85);
+    color: var(--gc-primary);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6), 0 0 10px rgba(var(--gc-primary-rgb), 0.25);
+    transition: transform 0.15s ease, background 0.15s ease;
+}
+.gc-scroll-bottom-btn:hover {
+    background: rgba(var(--gc-primary-rgb), 0.2);
+    transform: translateY(-1px);
 }
 .gc-engine-error-banner {
     display: flex;
@@ -752,22 +823,31 @@ html, body, #root {
     font-size: 10px;
 }
 
-/* Activity Governor — suspend heavy backdrop animations during active local LLM stream */
+/* Activity Governor — suspend heavy backdrop blur & animations during active local LLM stream */
 body.gc-stream-freeze .gc-hud-pill.mood,
 body.gc-stream-freeze .gc-hud-gem-btn svg {
     animation: none !important;
+}
+body.gc-stream-freeze .gc-chat-hud,
+body.gc-stream-freeze .gc-composer-area {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(5, 8, 6, 0.92);
 }
 
 .gc-composer {
     display: flex;
     align-items: flex-end;
     gap: 8px;
-    padding: 8px 10px;
-    border-radius: 14px;
-    background: var(--gc-glass);
-    backdrop-filter: blur(14px);
-    border: 1px solid rgba(var(--gc-primary-rgb), 0.38);
-    box-shadow: 0 0 18px rgba(var(--gc-primary-rgb), 0.14);
+    padding: 6px 6px 6px 10px;
+    border-radius: 10px;
+    background: rgba(var(--gc-primary-rgb), 0.08);
+    border: 1px solid rgba(var(--gc-primary-rgb), 0.3);
+    box-shadow: inset 0 0 8px rgba(var(--gc-primary-rgb), 0.05);
+}
+.gc-composer:focus-within {
+    border-color: rgba(var(--gc-primary-rgb), 0.5);
+    box-shadow: 0 0 14px rgba(var(--gc-primary-rgb), 0.14), inset 0 0 10px rgba(var(--gc-primary-rgb), 0.04);
 }
 .gc-composer-icon {
     width: 34px;

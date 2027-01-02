@@ -99,7 +99,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         return () => window.removeEventListener('resize', onResize);
     }, []);
 
-    const currentAppVersion = host?.platform === 'vscode-den' ? '0.44.1' : GACHACHAT_VERSION;
+    const currentAppVersion = host?.platform === 'vscode-den' ? '0.44.2' : GACHACHAT_VERSION;
 
     // Auto-show M.I.K.A. Proxy Getting Started on first boot, or What's New once per version update
     useEffect(() => {
