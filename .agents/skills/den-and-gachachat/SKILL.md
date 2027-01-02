@@ -259,6 +259,7 @@ gh release create vX.Y.Z builds/GachaChat_vX.Y.Z.zip --title "GachaChat vX.Y.Z" 
 ```
 
 - **Public backlog:** the *Proactive Reach-Outs* port (GachaSwipe `ROM-02` Offline Obsession Modules machinery → GachaChat) is parked on the public Backburner — board https://github.com/ProjectMIKA/GachaChat/issues/3 · spec https://github.com/ProjectMIKA/GachaChat/issues/2 (P1 `luresPlan` OOB kind → P2 scheduler/OS-queue/detonator → P3 grounding + anchor-or-silence → P4 Den bridge relay post-release → P5 rituals).
+- **Public repo status (2027-01-01):** the Den stays inside private `MIKA-Engine` — standalone repo opening is **PARKED** (Master ruling: built for himself, no proven demand). Privacy audit done + split map banked in workspace `HANDOFF.md` etc. (14-file scrub list; Den imports `modelRouterCore`/`mikaCredentials`/`memoryLedger`/`mikaRoutine`; one-extension artifact — a Den-only split needs a new extension id + generic custom-provider settings replacing the paid router).
 
 ### VS Code Den
 ```bash
