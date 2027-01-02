@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { buildNpcPortraitPrompt, SOUL_BIRTH_PHASES } from '../engines/soulBirthEngine.js';
 import { CloseIcon, RefreshIcon, SoulGemIcon } from './Icons.jsx';
+import TagAutocompleteField from './TagAutocompleteField.jsx';
 
 export default function SoulBirthModal({
     open,
@@ -244,8 +245,8 @@ export default function SoulBirthModal({
                             </div>
                             <div style={{ flex: 1, minWidth: 220, display: 'flex', flexDirection: 'column', gap: 8 }}>
                                 <label style={{ fontSize: 11, letterSpacing: '0.1em', color: accent }}>PORTRAIT PROMPT</label>
-                                <textarea
-                                    className="gc-textarea"
+                                <TagAutocompleteField
+                                    multiline
                                     rows={4}
                                     value={prompt}
                                     onChange={(e) => setPrompt(e.target.value)}

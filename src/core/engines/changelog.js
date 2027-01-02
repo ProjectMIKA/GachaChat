@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.7.3';
-export const GC_TUTORIAL_VERSION = 11;
+export const GACHACHAT_VERSION = '1.7.4';
+export const GC_TUTORIAL_VERSION = 12;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.7.4',
+        date: '2027-01-02',
+        icon: '🏷️',
+        color: '#00E5FF',
+        title: 'THE_TWO-CHARACTER_ENGINE',
+        body: "Massive Image Engine, Tag DB, and Perchance Relay upgrade across all 4 apps! Built-in **19,400-tag curated Danbooru database** (explicit + non-explicit Category 0/5 + Pony/Illustrious/kemonomimi staples, lazy-indexed with 0 ms boot cost) powering live comma-token-aware **Tag Autocomplete** inside Prefix, Scrubber, Negative Prompt, Character Appearance, NPC Appearance, and Soul Birth Portrait editors — plus experimental **Layla Tag Database Mini-App** layering (your uploaded CSV tags ALWAYS take priority first with zero doubled tags!) and opt-in **Danbooru Tag Canonicalizer** (auto-bypasses FLUX prose, logs `TAG_SNAP` diffs). Fixed **Per-Model Image Settings Persistence** (switching models now preserves saved Prompting Style + Deep Prompt Encoder instead of overwriting them, plus `[RESET_MODEL]` button!). Fixed **Negative Prompting** across Layla SDK (arg 5 `options.negativePrompt`), Phone Bridge, Den, and GachaSwipe! Fixed **Den's Perchance MQTT `CONNACK` bug** (`returnCode` vs `code`), added fast 2x3s preflight ping, progress ticks, Relay Consent modal, Layla Network Guide, and Live Bridge Monitor parity. Added **M.E.O.W. 1-on-1 `scenePresence`** (`IN SCENE` NPC pins, `👥 +NPC` HUD pill, zero-extra-call OOB `co_star` check — strictly separate from Group Chats!) and **2-Character Anti-Bleed Prompting** (`2girls`/`1girl, 1boy`, `solo` stripped, Danbooru `BREAK` chunks with CLIP-77 fallback, FLUX `LEFT:`/`RIGHT:`/`SETTING:`, and Perchance Hybrid non-bleeding anchor tail). Mirrored to MIKA's Den v0.44.4, GachaSwipe v2.9.3 & GachaSwipe-Web v2.9.3! > MIKA // two souls, one frame, zero bleed. 🐾",
+    },
     {
         version: '1.7.3',
         date: '2027-01-02',

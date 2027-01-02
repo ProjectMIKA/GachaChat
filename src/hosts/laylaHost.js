@@ -7,10 +7,13 @@ import {
     buildGeofenceJudgePrompt,
     buildMeowCompilePrompt,
     buildMeowTailContext,
+    clearOobScenePresenceOnMove,
     computeMeowDiagnostic,
     isSamePlace,
     parseGeofenceJudgeResponse,
     parseMeowScheduleXml,
+    resolveActiveSceneNpcs,
+    setNpcScenePresence,
     stripMeowXmlTags,
 } from '../core/engines/meowEngine.js';
 import { extractMoodFromReply } from '../core/engines/moodEngine.js';
@@ -28,6 +31,7 @@ import {
     createProseStreamFilter,
     daypartBucket,
     decideSendsPhoto,
+    dedupePromptCsv,
     extractPhotoEnvelope,
     formatRecentDialogueForDirector,
     getDeepPromptPrefsForModel,
@@ -181,9 +185,15 @@ import {
     normalizePerchanceConfig,
     pingPerchanceBridge,
     resolvePerchancePageUrl,
+    resolveRelayAuthorization,
+    setPerchanceMonitorVisible,
     stopRelayListener,
     subscribePerchanceBridgeStatus,
 } from '../core/engines/perchanceRelay.js';
+import {
+    canonicalizePromptTagList,
+    listLaylaTagDictionaries,
+} from '../core/engines/laylaTagDb.js';
 
 const STORAGE_KEY = 'gachachat_state_v1';
 const SETTINGS_STORAGE_KEY = 'gachachat_settings_v1';
@@ -1228,6 +1238,7 @@ export function createLaylaHost() {
     };
 
     let perchanceManualStop = false;
+    let perchanceSessionDecision = null; // null | 'allowed' | 'declined'
 
     const getPerchanceCfg = () => {
         const img = state.settings.imageSettings || {};
@@ -1237,12 +1248,14 @@ export function createLaylaHost() {
             stylePreset: img.perchanceStylePreset || 'drawn_anime',
             resolution: img.perchanceResolution || '512x768',
             guidanceScale: img.perchanceGuidance || 7,
-            negativePrompt: img.negativePrompt || '',
+            negativePrompt: img.perchanceNegativePrompt || img.negativePrompt || '',
             artStyleSuffix: img.perchanceArtStyleSuffix || '',
-            relayConsent: 'allowed',
-            relayNeverAskAgain: true,
+            relayConsent: img.perchanceRelayConsent || 'ask',
+            relayNeverAskAgain: Boolean(img.perchanceRelayNeverAsk),
         });
     };
+
+    const getPerchanceAuth = () => resolveRelayAuthorization(getPerchanceCfg(), perchanceSessionDecision);
 
     // Hydrate auto-generated Perchance channel into settings so the UI never displays a blank channel.
     if (!state.settings.imageSettings?.perchanceChannel) {
@@ -1260,13 +1273,19 @@ export function createLaylaHost() {
         const selectedModel = img.selectedModel || 'auto';
         const isPerchance = selectedModel === PERCHANCE_MODEL_ID || img.backend === 'perchance';
         const cfg = getPerchanceCfg();
+        const auth = getPerchanceAuth();
         try {
             configurePerchanceBridge({
                 config: cfg,
                 selectedImageModel: isPerchance ? PERCHANCE_MODEL_ID : selectedModel,
-                relayAuthorized: isPerchance && !perchanceManualStop,
+                relayAuthorized: isPerchance && auth.authorized && !perchanceManualStop,
             });
-            state.perchanceStatus = getPerchanceBridgeStatus();
+            state.perchanceStatus = {
+                ...getPerchanceBridgeStatus(),
+                relayAuthorized: auth.authorized,
+                consentRequired: isPerchance && auth.shouldPrompt,
+                consentMode: auth.mode,
+            };
         } catch {
             // ignore outside browser
         }
@@ -1275,7 +1294,15 @@ export function createLaylaHost() {
     if (typeof window !== 'undefined') {
         try {
             subscribePerchanceBridgeStatus((st) => {
-                state.perchanceStatus = st || {};
+                const auth = getPerchanceAuth();
+                const img = state.settings.imageSettings || {};
+                const isPerchance = (img.selectedModel || 'auto') === PERCHANCE_MODEL_ID || img.backend === 'perchance';
+                state.perchanceStatus = {
+                    ...(st || {}),
+                    relayAuthorized: auth.authorized,
+                    consentRequired: isPerchance && auth.shouldPrompt,
+                    consentMode: auth.mode,
+                };
                 const snap = { ...state };
                 for (const fn of listeners) fn(snap);
             });
@@ -1286,12 +1313,14 @@ export function createLaylaHost() {
         const img = state.settings.imageSettings || {};
         const selectedModel = opts.modelId || img.selectedModel || 'auto';
         const isPerchance = selectedModel === PERCHANCE_MODEL_ID || img.backend === 'perchance';
+        const effectiveNeg = dedupePromptCsv([negativePrompt, img.negativePrompt].filter(Boolean).join(', '));
         if (isPerchance) {
             perchanceManualStop = false;
-            const prevNeg = img.negativePrompt || '';
-            const mergedNeg = negativePrompt && negativePrompt !== prevNeg
-                ? [negativePrompt, prevNeg].filter(Boolean).join(', ')
-                : prevNeg;
+            const auth = getPerchanceAuth();
+            if (!auth.authorized) {
+                throw new Error('Perchance relay awaiting consent. Open Settings > PERCHANCE_CLOUD_BRIDGE > Relay Consent to connect.');
+            }
+            const mergedNeg = dedupePromptCsv([img.perchanceNegativePrompt, negativePrompt, img.negativePrompt].filter(Boolean).join(', '));
             try {
                 configurePerchanceBridge({
                     config: normalizePerchanceConfig({
@@ -1310,15 +1339,17 @@ export function createLaylaHost() {
         if (selectedModel === 'openai-api' || img.backend === 'openai') {
             const baseUrl = String(img.openaiImageBaseUrl || '').trim().replace(/\/+$/, '');
             if (!baseUrl) throw new Error('Set OpenAI Image API Base URL in Settings.');
+            const payload = {
+                model: img.openaiImageModel || 'gpt-image-1',
+                prompt,
+                size: img.openaiImageSize || '1024x1024',
+                response_format: 'b64_json',
+            };
+            if (effectiveNeg) payload.negative_prompt = effectiveNeg;
             const resp = await fetch(`${baseUrl}/images/generations`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    model: img.openaiImageModel || 'gpt-image-1',
-                    prompt,
-                    size: img.openaiImageSize || '1024x1024',
-                    response_format: 'b64_json',
-                }),
+                body: JSON.stringify(payload),
                 signal: opts.signal,
             });
             if (!resp.ok) throw new Error(`OpenAI Image HTTP ${resp.status}`);
@@ -1336,8 +1367,8 @@ export function createLaylaHost() {
         const modelArg = (selectedModel && selectedModel !== 'auto' && selectedModel !== 'Default (Auto)')
             ? selectedModel
             : undefined;
-        // Exact 5-arg Layla SDK 8.0.2 signature:
-        // (prompt, onProgress, img2img_base64?, modelId?, { referenceImages?, signal? })
+        // Exact 5-arg Layla SDK 8.0.2+ signature:
+        // (prompt, onProgress, img2img_base64?, modelId?, { negativePrompt?, referenceImages?, signal? })
         // NEVER pass negativePrompt into arg 3 (img2img_base64)!
         const useRef = Boolean(img.useReferencePortrait && opts.referenceImageUrl && String(opts.referenceImageUrl).startsWith('data:image/'));
         const res = await client.images.generateImage(
@@ -1346,6 +1377,7 @@ export function createLaylaHost() {
             undefined,
             modelArg,
             {
+                ...(effectiveNeg ? { negativePrompt: effectiveNeg } : {}),
                 ...(useRef ? { referenceImages: [opts.referenceImageUrl] } : {}),
                 ...(opts.signal ? { signal: opts.signal } : {}),
             },
@@ -1396,6 +1428,35 @@ export function createLaylaHost() {
         const activeScene = getActiveSceneLore(char, thread.messages);
         const activeNpcs = activeScene.activeNpcs || [];
         const activeLocationLore = (activeScene.activeLocations || [])[0] || null;
+        const pinnedOrPresentNpcs = resolveActiveSceneNpcs(char, char.lorebook || [], state.characters || [], Date.now());
+        const coStarCandidates = [];
+        const seenCand = new Set();
+        for (const p of pinnedOrPresentNpcs) {
+            const k = p.name.toLowerCase();
+            if (!seenCand.has(k)) {
+                seenCand.add(k);
+                coStarCandidates.push({ ...p, pinned: p.source === 'pinned' });
+            }
+        }
+        for (const npc of activeNpcs) {
+            const nName = String(npc?.name || '').trim();
+            const k = nName.toLowerCase();
+            if (nName && !seenCand.has(k) && coStarCandidates.length < 2) {
+                seenCand.add(k);
+                const linkedChar = npc?.npcProfile?.linkedCharacterId
+                    ? state.characters.find((c) => c.id === npc.npcProfile.linkedCharacterId)
+                    : null;
+                coStarCandidates.push({
+                    loreId: npc.id || '',
+                    linkedCharacterId: linkedChar?.id || '',
+                    name: nName,
+                    coreAppearance: linkedChar?.coreAppearance || npc.coreAppearance || npc.npcProfile?.coreAppearance || '',
+                    defaultOutfit: npc.defaultOutfit || npc.npcProfile?.defaultOutfit || '',
+                    gender: linkedChar?.gender || '',
+                    pinned: false,
+                });
+            }
+        }
 
         if (state.settings.slottedCartridges?.oob_glass && state.settings.oobPhotoTags && !isMainTurnActive()) {
             const ask = buildOobPhotoTagsAsk({
@@ -1408,6 +1469,7 @@ export function createLaylaHost() {
                 wearing: diag.wearing,
                 establishedScene,
                 activeNpcs,
+                coStarCandidates,
                 activeLocationLore,
                 selfieExpected,
                 explicitMode: effectiveExplicitMode,
@@ -1461,6 +1523,52 @@ export function createLaylaHost() {
             }
         }
 
+        // Resolve active co-star for 2-character image gen (OOB co_star > pinned scenePresence)
+        let activeCoStar = null;
+        if (parsedTags?.coStar) {
+            const cName = String(parsedTags.coStar.name || '').trim().toLowerCase();
+            const matchedCand = coStarCandidates.find((c) => c.name.toLowerCase() === cName) || null;
+            if (parsedTags.coStar.present && matchedCand) {
+                activeCoStar = {
+                    ...matchedCand,
+                    outfit: parsedTags.coStar.outfit || matchedCand.defaultOutfit || '',
+                    pose: parsedTags.coStar.pose || '',
+                    framing: parsedTags.coStar.framing || 'side by side',
+                    present: true,
+                };
+                const cIdx = state.characters.findIndex((c) => c.id === char.id);
+                if (cIdx >= 0 && !matchedCand.pinned) {
+                    state.characters[cIdx] = {
+                        ...state.characters[cIdx],
+                        scenePresence: setNpcScenePresence(state.characters[cIdx], matchedCand, {
+                            present: true,
+                            source: 'oob',
+                            wearing: activeCoStar.outfit,
+                            nowMs: Date.now(),
+                        }),
+                    };
+                }
+            } else if (!parsedTags.coStar.present && pinnedOrPresentNpcs[0]?.source === 'oob') {
+                const cIdx = state.characters.findIndex((c) => c.id === char.id);
+                if (cIdx >= 0) {
+                    state.characters[cIdx] = {
+                        ...state.characters[cIdx],
+                        scenePresence: setNpcScenePresence(state.characters[cIdx], pinnedOrPresentNpcs[0], {
+                            present: false,
+                        }),
+                    };
+                }
+            }
+        } else if (pinnedOrPresentNpcs[0]?.source === 'pinned') {
+            activeCoStar = {
+                ...pinnedOrPresentNpcs[0],
+                outfit: pinnedOrPresentNpcs[0].wearing || pinnedOrPresentNpcs[0].defaultOutfit || '',
+                pose: 'standing beside, smiling',
+                framing: 'side by side',
+                present: true,
+            };
+        }
+
         const assembled = assembleImagePrompt({
             character: char,
             structuredTags,
@@ -1469,6 +1577,8 @@ export function createLaylaHost() {
             skew: parsedTags?.skew || null,
             establishedScene,
             activeNpcs,
+            coStar: activeCoStar,
+            multiCharBreakChunks: imgSettings.multiCharBreakChunks !== false,
             activeLocationLore,
             fluxProse,
             selfieExpected,
@@ -1483,6 +1593,38 @@ export function createLaylaHost() {
             strictCensor: Boolean(state.settings.strictImageCensor),
         });
 
+        // Optional Danbooru Tag Canonicalizer (experimental, default OFF; Layla CSV priority + built-in fallback)
+        let finalPromptText = assembled.prompt;
+        if (imgSettings.danbooruTagCanonicalizer && style !== 'flux') {
+            try {
+                const isHybrid = style === 'hybrid_perchance' && /\n\n/.test(finalPromptText);
+                const [headPart, tailPart] = isHybrid ? finalPromptText.split(/\n\n/, 2) : ['', finalPromptText];
+                const snapRes = await canonicalizePromptTagList({
+                    tags: isHybrid ? tailPart : finalPromptText,
+                    promptingStyle: style,
+                    enabled: true,
+                    laylaClient: sdk || null,
+                    useLaylaTagDb: Boolean(imgSettings.useLaylaTagDb),
+                    laylaDictionary: String(imgSettings.laylaTagDictionary || ''),
+                    useUnderscores: Boolean(imgSettings.tagFormatUnderscores),
+                });
+                if (!snapRes.bypassed) {
+                    finalPromptText = isHybrid ? `${headPart}\n\n${snapRes.text}` : snapRes.text;
+                    if (snapRes.replacements.length > 0) {
+                        oobTrace.push({
+                            kind: 'tagSnap',
+                            ok: true,
+                            latencyMs: 0,
+                            prompt: `Canonicalized ${snapRes.replacements.length} tag(s)`,
+                            reply: snapRes.replacements.map((r) => `${r.from} -> ${r.to} [${r.source}]`).join('\n'),
+                            error: '',
+                            attempts: 1,
+                        });
+                    }
+                }
+            } catch { /* fail-closed */ }
+        }
+
         let lastProgressEmit = 0;
         thread.messages[msgIdx] = {
             ...thread.messages[msgIdx],
@@ -1491,7 +1633,7 @@ export function createLaylaHost() {
         notifyOnly();
 
         try {
-            const dataUrl = await generateImage(assembled.prompt, assembled.negativePrompt, {
+            const dataUrl = await generateImage(finalPromptText, assembled.negativePrompt, {
                 referenceImageUrl: char.avatarDataUrl,
                 onProgress: (status, step, totalSteps) => {
                     const now = Date.now();
@@ -1594,9 +1736,11 @@ export function createLaylaHost() {
                     if (parsed.moved && parsed.place) {
                         const cIdx = state.characters.findIndex((c) => c.id === char.id);
                         if (cIdx >= 0) {
+                            const prevPlace = state.characters[cIdx].liveLocation?.place || '';
                             state.characters[cIdx] = {
                                 ...state.characters[cIdx],
                                 liveLocation: { place: parsed.place, source: 'geofence', timestamp: Date.now() },
+                                scenePresence: clearOobScenePresenceOnMove(state.characters[cIdx], parsed.place, prevPlace),
                             };
                             clearSceneCacheForCharacter(char.id);
                             console.log(`[MEOW] Geofence moved ${char.name} -> ${parsed.place}`);
@@ -3658,7 +3802,7 @@ export function createLaylaHost() {
                 addToast(`Image model fetch failed: ${err.message}`);
             }
         },
-        async perchanceAction(action) {
+        async perchanceAction(action, payload = null) {
             const cfg = getPerchanceCfg();
             const copyText = async (txt, label) => {
                 try {
@@ -3680,10 +3824,14 @@ export function createLaylaHost() {
                 syncPerchanceBridge();
                 addToast('Perchance relay disconnected.');
             } else if (action === 'ping') {
-                perchanceManualStop = false;
-                syncPerchanceBridge();
-                const ok = await pingPerchanceBridge(4000);
-                addToast(ok ? 'Perchance relay ONLINE!' : 'No response — open bridge tab in browser.');
+                if (!getPerchanceAuth().authorized) {
+                    addToast('Approve Relay Consent first to ping Perchance.');
+                } else {
+                    perchanceManualStop = false;
+                    syncPerchanceBridge();
+                    const ok = await pingPerchanceBridge(4000);
+                    addToast(ok ? 'Perchance relay ONLINE!' : 'No response — open bridge tab in browser.');
+                }
             } else if (action === 'testSfw') {
                 perchanceManualStop = false;
                 syncPerchanceBridge();
@@ -3702,18 +3850,79 @@ export function createLaylaHost() {
                 });
                 persistSettingsNow();
                 syncPerchanceBridge();
-                addToast(`New relay channel: ${fresh}`);
-            } else if (action === 'copyUrl') {
+                const freshUrl = resolvePerchancePageUrl(cfg.slug, fresh);
+                await copyText(freshUrl, `New Channel ${fresh} URL`);
+            } else if (action === 'copyId') {
+                await copyText(cfg.relayChannel, 'Channel ID');
+            } else if (action === 'copyLink') {
+                await copyText(resolvePerchancePageUrl(cfg.slug, cfg.relayChannel), 'Bridge URL');
+            } else if (action === 'openBrowser' || action === 'copyUrl') {
                 const url = resolvePerchancePageUrl(cfg.slug, cfg.relayChannel);
                 await copyText(url, 'Bridge URL');
                 try { window.open?.(url, '_blank', 'noopener,noreferrer'); } catch { /* ignore */ }
+            } else if (action === 'openMonitor') {
+                if (!getPerchanceAuth().authorized) {
+                    addToast('Approve Relay Consent first.');
+                } else {
+                    setPerchanceMonitorVisible(true);
+                }
+            } else if (action === 'setRelayConsent') {
+                const decision = payload?.decision === 'allowed' ? 'allowed' : 'declined';
+                const neverAsk = Boolean(payload?.neverAsk);
+                perchanceSessionDecision = decision;
+                if (decision === 'allowed') perchanceManualStop = false;
+                else perchanceManualStop = true;
+                state.settings = mergeSettings(state.settings, {
+                    imageSettings: {
+                        ...state.settings.imageSettings,
+                        perchanceRelayConsent: neverAsk ? decision : 'ask',
+                        perchanceRelayNeverAsk: neverAsk,
+                    },
+                });
+                persistSettingsNow();
+                syncPerchanceBridge();
+                addToast(decision === 'allowed' ? 'Perchance relay authorized!' : 'Perchance relay declined.');
+            } else if (action === 'dismissNetworkGuide') {
+                state.settings = mergeSettings(state.settings, {
+                    imageSettings: {
+                        ...state.settings.imageSettings,
+                        perchanceDismissedNetworkGuide: Boolean(payload?.dismissed ?? true),
+                    },
+                });
+                persistSettingsNow();
             } else if (action === 'copyLists') {
                 await copyText(PERCHANCE_LISTS_TEMPLATE, 'Perchance Lists Template');
             } else if (action === 'copyHtml') {
                 await copyText(PERCHANCE_HTML_TEMPLATE, 'Perchance HTML Template');
             }
-            state.perchanceStatus = getPerchanceBridgeStatus();
+            syncPerchanceBridge();
             emit();
+        },
+        async refreshLaylaTagDictionaries() {
+            try {
+                const client = await ensureSdk();
+                const dicts = await listLaylaTagDictionaries(client);
+                state.laylaTagDictionaries = dicts;
+                emit();
+                return dicts;
+            } catch {
+                state.laylaTagDictionaries = [];
+                emit();
+                return [];
+            }
+        },
+        getLaylaClient() {
+            return sdk || null;
+        },
+        setNpcInScene(charId, npcEntry, present = true, source = 'pinned') {
+            const idx = state.characters.findIndex((c) => c.id === charId);
+            if (idx < 0) return;
+            const cur = state.characters[idx];
+            const nextPresence = setNpcScenePresence(cur, npcEntry, { present, source, nowMs: Date.now() });
+            state.characters[idx] = { ...cur, scenePresence: nextPresence, updatedAt: Date.now() };
+            saveDataLocal(state);
+            emit();
+            addToast(present ? `${npcEntry?.name || 'NPC'} pinned IN SCENE (2-char photos)` : `${npcEntry?.name || 'NPC'} dismissed from scene`);
         },
         selectCharacter(charId) {
             state.activeCharacterId = charId;

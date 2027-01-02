@@ -8,7 +8,7 @@ import {
 } from '../engines/meowEngine.js';
 import { CalendarIcon, CloseIcon, RefreshIcon, ShirtIcon } from './Icons.jsx';
 
-export default function MeowDiagnosticModal({ character, meowCompiling = false, host, onClose }) {
+export default function MeowDiagnosticModal({ character, lorebook = [], meowCompiling = false, host, onClose }) {
     const [tab, setTab] = useState('diagnostic');
     const [pinInput, setPinInput] = useState('');
     const [closetInput, setClosetInput] = useState(character?.meowClosetOverride || '');
@@ -231,6 +231,46 @@ export default function MeowDiagnosticModal({ character, meowCompiling = false, 
                                 <span>// {diag.dayType} · {diag.periodLabel}</span>
                                 <span>{isCompiling ? 'RECALIBRATING...' : diag.activity.toUpperCase()}</span>
                             </div>
+
+                            {(() => {
+                                const npcList = (Array.isArray(lorebook) && lorebook.length > 0 ? lorebook : (Array.isArray(character?.lorebook) ? character.lorebook : []))
+                                    .filter((l) => l && l.category === 'npc');
+                                const presentList = Array.isArray(character?.scenePresence?.presentNpcs) ? character.scenePresence.presentNpcs : [];
+                                if (npcList.length === 0 && presentList.length === 0) return null;
+                                return (
+                                    <div style={{ background: 'rgba(0, 229, 255, 0.05)', border: '1px solid rgba(0, 229, 255, 0.34)', borderRadius: 10, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                        <div className="gc-mono" style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.1em', color: '#00E5FF' }}>
+                                            &gt; IN_SCENE_CO-STARS (2-CHAR PHOTO)
+                                        </div>
+                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-text-dim)', lineHeight: 1.4 }}>
+                                            Pin a recurring NPC into the current 1-on-1 scene for 2-character photos (keeps 1-on-1 chat separate from Group Chats).
+                                        </div>
+                                        {npcList.map((npc) => {
+                                            const low = String(npc.name || '').trim().toLowerCase();
+                                            const activeEntry = presentList.find((p) => (p.loreId && p.loreId === npc.id) || (low && String(p.name || '').toLowerCase() === low));
+                                            const inScene = Boolean(activeEntry);
+                                            return (
+                                                <div key={npc.id || npc.name} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '5px 8px', borderRadius: 6, background: 'rgba(0,0,0,0.28)', border: `1px solid ${inScene ? 'rgba(0,229,255,0.5)' : 'rgba(255,255,255,0.08)'}` }}>
+                                                    <div className="gc-mono" style={{ minWidth: 0, overflow: 'hidden' }}>
+                                                        <div style={{ fontSize: 10.5, fontWeight: 700, color: inScene ? '#00E5FF' : '#ECFDF0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                            {npc.name}{activeEntry?.source === 'oob' ? ' [AUTO]' : (activeEntry?.source === 'pinned' ? ' [PINNED]' : '')}
+                                                        </div>
+                                                        {npc.npcProfile?.role && <div style={{ fontSize: 9, opacity: 0.65 }}>{npc.npcProfile.role}</div>}
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className={`gc-btn ${inScene ? '' : 'gc-btn-ghost'}`}
+                                                        style={{ fontSize: 9, padding: '3px 8px', flexShrink: 0, borderColor: 'rgba(0,229,255,0.5)', color: '#00E5FF' }}
+                                                        onClick={() => host.setNpcInScene?.(character.id, npc, !inScene, 'pinned')}
+                                                    >
+                                                        {inScene ? 'DISMISS' : '+ IN SCENE'}
+                                                    </button>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })()}
                         </>
                     ) : (
                         <>

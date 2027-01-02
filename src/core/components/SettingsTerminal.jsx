@@ -37,9 +37,12 @@ import {
     PERCHANCE_MODEL_ID,
     PERCHANCE_MODEL_OPTION,
     PERCHANCE_STYLE_PRESETS,
+    DEFAULT_PERCHANCE_SLUG,
     VALID_PERCHANCE_RESOLUTIONS,
     getPerchanceStylePreset,
+    resolveRelayAuthorization,
 } from '../engines/perchanceRelay.js';
+import { getBuiltInDanbooruStats } from '../engines/danbooruTagDb.js';
 import { parsePresetPayload } from '../engines/presetEngine.js';
 import {
     buildPairingUri,
@@ -58,6 +61,7 @@ import { BackIcon, BridgeBoltIcon, QrIcon, RefreshIcon, RomChipIcon, TrashIcon, 
 import CyberDropdown from './CyberDropdown.jsx';
 import QrCodeSvg from './QrCodeSvg.jsx';
 import QrScannerModal from './QrScannerModal.jsx';
+import TagAutocompleteField from './TagAutocompleteField.jsx';
 
 function ToggleRow({ label, desc, checked, onChange }) {
     return (
@@ -113,8 +117,28 @@ export default function SettingsTerminal({
     const [showOffloadLanes, setShowOffloadLanes] = useState(false);
     const [channelDraft, setChannelDraft] = useState(String(settings.imageSettings?.perchanceChannel || ''));
     const [showPerchanceGuide, setShowPerchanceGuide] = useState(false);
+    const [showRelayConsentModal, setShowRelayConsentModal] = useState(false);
+    const [relayConsentNeverAsk, setRelayConsentNeverAsk] = useState(Boolean(settings.imageSettings?.perchanceRelayNeverAsk));
+    const [laylaTagDicts, setLaylaTagDicts] = useState([]);
     const [customGroupCtxInput, setCustomGroupCtxInput] = useState('');
     const presetFileRef = useRef(null);
+    const laylaClientRef = caps.hasLaylaRuntime && typeof host?.getLaylaClient === 'function' ? host.getLaylaClient() : null;
+    const tagDbStats = getBuiltInDanbooruStats();
+    const imgSettingsForTag = settings.imageSettings || {};
+    const tagFieldProps = {
+        laylaClient: laylaClientRef,
+        useLaylaTagDb: Boolean(imgSettingsForTag.useLaylaTagDb),
+        laylaDictionary: String(imgSettingsForTag.laylaTagDictionary || ''),
+        useUnderscores: Boolean(imgSettingsForTag.tagFormatUnderscores),
+    };
+
+    React.useEffect(() => {
+        if (caps.hasLaylaRuntime && typeof host?.refreshLaylaTagDictionaries === 'function') {
+            host.refreshLaylaTagDictionaries().then((list) => {
+                if (Array.isArray(list)) setLaylaTagDicts(list);
+            }).catch(() => {});
+        }
+    }, [caps.hasLaylaRuntime, host]);
 
     React.useEffect(() => {
         setChannelDraft(String(settings.imageSettings?.perchanceChannel || ''));
@@ -1522,6 +1546,8 @@ export default function SettingsTerminal({
                                                         setPatch({ imageSettings: tuned.imageSettings });
                                                         if (tuned.applied) {
                                                             onToast?.(`Auto-tuned: ${tuned.recommended.promptingStyle.toUpperCase()} // ${tuned.recommended.tokenBudget} tok`);
+                                                        } else if (tuned.restored) {
+                                                            onToast?.(`Restored saved setup for ${entry?.name || modelId}`);
                                                         }
                                                     }}
                                                 />
@@ -1530,8 +1556,23 @@ export default function SettingsTerminal({
                                                 <RefreshIcon size={12} />
                                             </button>
                                         </div>
-                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '3px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
-                                            DETECTED: {rec.label}
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                            <div className="gc-mono" style={{ flex: 1, fontSize: 9.5, color: 'var(--gc-primary)', padding: '3px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                                DETECTED: {rec.label}
+                                            </div>
+                                            <button
+                                                type="button"
+                                                className="gc-btn gc-btn-ghost"
+                                                style={{ fontSize: 8.5, padding: '3px 7px', flexShrink: 0 }}
+                                                title="Reset this model back to recommended style & token budget"
+                                                onClick={() => {
+                                                    const tuned = applyAutoEngineTuning(imgSettings, imgSettings.selectedModel || 'auto', selectedOpt?.name || '', { force: true });
+                                                    setPatch({ imageSettings: tuned.imageSettings });
+                                                    onToast?.(`Reset model to ${tuned.recommended.promptingStyle.toUpperCase()} // ${tuned.recommended.tokenBudget} tok`);
+                                                }}
+                                            >
+                                                [RESET_MODEL]
+                                            </button>
                                         </div>
                                     </>
                                 );
@@ -1554,7 +1595,11 @@ export default function SettingsTerminal({
                                                 { value: 'openai', label: 'OpenAI-Compatible Image API' },
                                             ]}
                                             onChange={(v) => {
-                                                const mapped = v === 'perchance' ? PERCHANCE_MODEL_ID : (v === 'openai' ? 'openai-api' : 'auto');
+                                                const mapped = v === 'perchance'
+                                                    ? PERCHANCE_MODEL_ID
+                                                    : (v === 'openai'
+                                                        ? 'openai-api'
+                                                        : (imgSettings.lastPhoneImageModel || 'auto'));
                                                 const tuned = applyAutoEngineTuning({ ...imgSettings, backend: v }, mapped, '');
                                                 setPatch({ imageSettings: { ...tuned.imageSettings, backend: v } });
                                             }}
@@ -1581,11 +1626,28 @@ export default function SettingsTerminal({
                                                 setPatch({ imageSettings: { ...tuned.imageSettings, backend: nextBackend } });
                                                 if (tuned.applied) {
                                                     onToast?.(`Auto-tuned: ${tuned.recommended.promptingStyle.toUpperCase()} // ${tuned.recommended.tokenBudget} tok`);
+                                                } else if (tuned.restored) {
+                                                    onToast?.(`Restored saved setup for ${entry?.name || modelId}`);
                                                 }
                                             }}
                                         />
-                                        <div className="gc-mono" style={{ fontSize: 9.5, color: 'var(--gc-primary)', padding: '3px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
-                                            DETECTED: {rec.label}
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                            <div className="gc-mono" style={{ flex: 1, fontSize: 9.5, color: 'var(--gc-primary)', padding: '3px 7px', borderRadius: 4, border: '1px solid rgba(var(--gc-primary-rgb), 0.28)', background: 'rgba(var(--gc-primary-rgb), 0.06)' }}>
+                                                DETECTED: {rec.label}
+                                            </div>
+                                            <button
+                                                type="button"
+                                                className="gc-btn gc-btn-ghost"
+                                                style={{ fontSize: 8.5, padding: '3px 7px', flexShrink: 0 }}
+                                                title="Reset this model back to recommended style & token budget"
+                                                onClick={() => {
+                                                    const tuned = applyAutoEngineTuning(imgSettings, imgSettings.selectedModel || 'auto', selectedOpt?.name || '', { force: true });
+                                                    setPatch({ imageSettings: { ...tuned.imageSettings, backend: imgSettings.backend || 'auto' } });
+                                                    onToast?.(`Reset model to ${tuned.recommended.promptingStyle.toUpperCase()} // ${tuned.recommended.tokenBudget} tok`);
+                                                }}
+                                            >
+                                                [RESET_MODEL]
+                                            </button>
                                         </div>
                                         <div className="gc-mono" style={{ fontSize: 9.5, color: bridgeStatus?.connected ? 'var(--gc-primary)' : 'var(--gc-text-dim)' }}>
                                             {bridgeStatus?.connected
@@ -1861,13 +1923,14 @@ export default function SettingsTerminal({
                                                             : '[!] Keep under 10 tags on CLIP-77. Enable Deep Prompt Encoder to wake DORMANT tags.'}
                                                     </div>
                                                 )}
-                                                <textarea
-                                                    className="gc-textarea"
+                                                <TagAutocompleteField
+                                                    multiline
                                                     rows={2}
                                                     disabled={Boolean(imgSettings.useLocalDreamPrefix)}
                                                     value={imgSettings.imagePrefix ?? DEFAULT_IMAGE_PREFIX}
                                                     onChange={(e) => setImg({ imagePrefix: e.target.value })}
                                                     placeholder="masterpiece, best quality, ultra-detailed"
+                                                    {...tagFieldProps}
                                                 />
                                                 {imagePrefixTagList.length > 0 && (
                                                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -1960,24 +2023,101 @@ export default function SettingsTerminal({
                                                     </div>
                                                 )}
                                                 <div style={{ display: 'flex', gap: 5 }}>
-                                                    <input
-                                                        className="gc-input"
-                                                        value={bannedInput}
-                                                        onChange={(e) => setBannedInput(e.target.value)}
-                                                        onKeyDown={(e) => {
-                                                            if (e.key === 'Enter' && bannedInput.trim()) {
-                                                                e.preventDefault();
-                                                                addBannedTags(bannedInput);
-                                                            }
-                                                        }}
-                                                        placeholder="add_word_to_shred... (comma-separated)"
-                                                    />
+                                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                                        <TagAutocompleteField
+                                                            value={bannedInput}
+                                                            onChange={(e) => setBannedInput(e.target.value)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter' && bannedInput.trim()) {
+                                                                    e.preventDefault();
+                                                                    addBannedTags(bannedInput);
+                                                                }
+                                                            }}
+                                                            placeholder="add_word_to_shred... (comma-separated)"
+                                                            appendCommaOnSelect={false}
+                                                            {...tagFieldProps}
+                                                        />
+                                                    </div>
                                                     <button type="button" className="gc-btn" disabled={!bannedInput.trim()} onClick={() => addBannedTags(bannedInput)}>+</button>
                                                 </div>
                                             </div>
 
-                                            <div className="gc-micro-label">&gt; NEGATIVE_PROMPT</div>
-                                            <textarea className="gc-textarea" rows={2} value={imgSettings.negativePrompt || ''} onChange={(e) => setImg({ negativePrompt: e.target.value })} />
+                                            <div className="gc-micro-label">&gt; NEGATIVE_PROMPT (GLOBAL · SENT TO LAYLA / BRIDGE / PERCHANCE)</div>
+                                            <TagAutocompleteField
+                                                multiline
+                                                rows={2}
+                                                value={imgSettings.negativePrompt || ''}
+                                                onChange={(e) => setImg({ negativePrompt: e.target.value })}
+                                                placeholder="Leave blank to use host/model default negative prompt..."
+                                                {...tagFieldProps}
+                                            />
+                                        </div>
+
+                                        {/* ─── > TAG_DATABASE_&_AUTOCOMPLETE ─── */}
+                                        <div style={{ marginTop: 4, padding: 10, borderRadius: 8, border: '1px solid rgba(0, 229, 255, 0.25)', background: 'rgba(0, 229, 255, 0.03)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                <span className="gc-mono" style={{ fontSize: 10.2, fontWeight: 800, color: '#00E5FF' }}>&gt; TAG_DATABASE_&amp;_AUTOCOMPLETE</span>
+                                                <span className="gc-mono" style={{ fontSize: 8.5, fontWeight: 800, padding: '2px 6px', borderRadius: 999, color: '#00FF41', border: '1px solid rgba(0,255,65,0.4)', background: 'rgba(0,255,65,0.08)' }}>
+                                                    {`● BUILT-IN · ${tagDbStats.totalTags.toLocaleString()} TAGS`}
+                                                </span>
+                                            </div>
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                                <span className="gc-mono" style={{ fontSize: 9.8, color: 'var(--gc-text-dim)' }}>Tag Separator Style</span>
+                                                <div style={{ display: 'flex', gap: 4 }}>
+                                                    <button type="button" className={`gc-btn ${!imgSettings.tagFormatUnderscores ? '' : 'gc-btn-ghost'}`} style={{ fontSize: 9, padding: '3px 8px' }} onClick={() => setImg({ tagFormatUnderscores: false })}>SPACES</button>
+                                                    <button type="button" className={`gc-btn ${imgSettings.tagFormatUnderscores ? '' : 'gc-btn-ghost'}`} style={{ fontSize: 9, padding: '3px 8px' }} onClick={() => setImg({ tagFormatUnderscores: true })}>UNDERSCORES</button>
+                                                </div>
+                                            </div>
+                                            <ToggleRow
+                                                label="Use BREAK Chunks (Multi-Char Danbooru)"
+                                                desc="Isolates Character A & Character B into separate CLIP chunks on 2-character photos to cut attribute bleed."
+                                                checked={imgSettings.multiCharBreakChunks !== false}
+                                                onChange={(v) => setImg({ multiCharBreakChunks: v })}
+                                            />
+                                            <ToggleRow
+                                                label="Danbooru Tag Canonicalizer [EXPERIMENTAL]"
+                                                desc="Safely snaps OOB Danbooru aliases/typos to canonical tags (auto-bypasses FLUX prose). Deduplicates automatically."
+                                                checked={Boolean(imgSettings.danbooruTagCanonicalizer)}
+                                                onChange={(v) => setImg({ danbooruTagCanonicalizer: v })}
+                                            />
+                                            {caps.hasLaylaRuntime && (
+                                                <div style={{ borderTop: '1px dashed rgba(255,215,0,0.28)', paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                                    <ToggleRow
+                                                        label="Layla Tag Database Mini-App [EXPERIMENTAL]"
+                                                        desc="Prioritizes your uploaded Layla CSV tags FIRST ahead of built-in tags with zero duplicates."
+                                                        checked={Boolean(imgSettings.useLaylaTagDb)}
+                                                        onChange={(v) => setImg({ useLaylaTagDb: v })}
+                                                    />
+                                                    {imgSettings.useLaylaTagDb && (
+                                                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                                <CyberDropdown
+                                                                    value={imgSettings.laylaTagDictionary || ''}
+                                                                    options={[
+                                                                        { value: '', label: laylaTagDicts.length > 0 ? 'Select uploaded CSV dictionary...' : 'No CSV dictionaries found in Layla' },
+                                                                        ...laylaTagDicts.map((d) => ({ value: d, label: d })),
+                                                                    ]}
+                                                                    onChange={(v) => setImg({ laylaTagDictionary: v })}
+                                                                />
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                className="gc-btn"
+                                                                title="Refresh Layla Tag Dictionaries"
+                                                                onClick={async () => {
+                                                                    const list = await host.refreshLaylaTagDictionaries?.();
+                                                                    if (Array.isArray(list)) {
+                                                                        setLaylaTagDicts(list);
+                                                                        onToast?.(`Found ${list.length} Layla tag dictionary(ies)`);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                <RefreshIcon size={12} />
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                     </>
                                 );
@@ -1985,18 +2125,27 @@ export default function SettingsTerminal({
 
                             {(imgSettings.selectedModel === PERCHANCE_MODEL_ID || imgSettings.backend === 'perchance') && (() => {
                                 const activePreset = getPerchanceStylePreset(imgSettings.perchanceStylePreset || 'drawn_anime');
+                                const auth = resolveRelayAuthorization({
+                                    relayConsent: imgSettings.perchanceRelayConsent || 'ask',
+                                    relayNeverAskAgain: Boolean(imgSettings.perchanceRelayNeverAsk),
+                                }, perchanceStatus?.relayAuthorized ? 'allowed' : null);
+                                const isAuthorized = perchanceStatus?.relayAuthorized !== undefined
+                                    ? Boolean(perchanceStatus.relayAuthorized)
+                                    : auth.authorized;
                                 const online = Boolean(perchanceStatus?.ready);
                                 const stale = Boolean(perchanceStatus?.relayStale);
                                 const wsUp = Boolean(perchanceStatus?.relayConnected);
                                 const netErr = Boolean(perchanceStatus?.hasNetworkError);
-                                const badgeLabel = netErr
-                                    ? '⛔ NETWORK BLOCKED'
-                                    : (online
-                                        ? '● RELAY ONLINE'
-                                        : (stale
-                                            ? '⚠ STALE // RE-SYNC'
-                                            : (wsUp ? '◌ WAITING FOR TAB' : '○ STANDBY')));
-                                const badgeColor = netErr || stale
+                                const badgeLabel = !isAuthorized
+                                    ? (auth.mode?.startsWith('declined') ? '⛔ RELAY DECLINED' : '🔐 CONSENT REQUIRED')
+                                    : (netErr
+                                        ? '⛔ NETWORK BLOCKED'
+                                        : (online
+                                            ? `● RELAY ONLINE${perchanceStatus?.pendingCount > 0 ? ` (${perchanceStatus.pendingCount})` : ''}`
+                                            : (stale
+                                                ? '⚠ STALE // RE-SYNC'
+                                                : (wsUp ? '◌ WAITING FOR TAB' : '○ STANDBY / OPEN BROWSER'))));
+                                const badgeColor = !isAuthorized || netErr || stale
                                     ? '#FF5577'
                                     : (online ? 'var(--gc-primary)' : '#FFB000');
                                 const commitChannel = () => {
@@ -2011,7 +2160,17 @@ export default function SettingsTerminal({
                                             <span className="gc-mono" style={{ fontSize: 10, fontWeight: 800, color: 'var(--gc-primary)' }}>
                                                 &gt; PERCHANCE_CLOUD_BRIDGE
                                             </span>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                                {caps.hasLaylaRuntime && imgSettings.perchanceDismissedNetworkGuide && (
+                                                    <button
+                                                        type="button"
+                                                        className="gc-btn gc-btn-ghost"
+                                                        style={{ fontSize: 8.5, padding: '2px 6px', color: '#00E5FF', borderColor: 'rgba(0,229,255,0.4)' }}
+                                                        onClick={() => setImg({ perchanceDismissedNetworkGuide: false })}
+                                                    >
+                                                        🔓 Layla Network Guide
+                                                    </button>
+                                                )}
                                                 <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 8.5, padding: '2px 6px' }} onClick={() => setShowDiffusionTroubleshoot(true)}>
                                                     [?] TROUBLESHOOT
                                                 </button>
@@ -2020,10 +2179,29 @@ export default function SettingsTerminal({
                                                 </span>
                                             </div>
                                         </div>
-                                        <div style={{ display: 'flex', gap: 6 }}>
+
+                                        {caps.hasLaylaRuntime && !imgSettings.perchanceDismissedNetworkGuide && (
+                                            <div className="gc-mono" style={{ padding: 8, borderRadius: 6, border: '1px solid rgba(0,229,255,0.4)', background: 'rgba(0,229,255,0.08)', fontSize: 9.2, lineHeight: 1.45, color: 'rgba(255,255,255,0.88)' }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
+                                                    <strong style={{ color: '#00E5FF' }}>🔓 ONE-TIME LAYLA NETWORK SETUP</strong>
+                                                    <button
+                                                        type="button"
+                                                        className="gc-btn gc-btn-ghost"
+                                                        style={{ fontSize: 8.5, padding: '2px 6px', color: '#00FF41', borderColor: 'rgba(0,255,65,0.45)' }}
+                                                        onClick={() => setImg({ perchanceDismissedNetworkGuide: true })}
+                                                    >
+                                                        ✓ Got It
+                                                    </button>
+                                                </div>
+                                                Add <code style={{ color: '#00FF41' }}>*</code> (or <code style={{ color: '#00FF41' }}>broker.emqx.io</code> &amp; <code style={{ color: '#00FF41' }}>broker.hivemq.com</code>) under Layla <b>Settings ▸ Mini-app Settings ▸ Allowed URLs</b>. Whitelist both brokers in AdGuard/Pi-hole/NextDNS if active.
+                                            </div>
+                                        )}
+
+                                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                                             <input
                                                 className="gc-input"
-                                                placeholder="gs-mika-xxxxxx (press Enter or SAVE)"
+                                                style={{ flex: '1 1 140px' }}
+                                                placeholder="gs-mika-xxxxxx (Enter or SAVE)"
                                                 value={channelDraft}
                                                 onChange={(e) => setChannelDraft(e.target.value)}
                                                 onBlur={commitChannel}
@@ -2036,43 +2214,78 @@ export default function SettingsTerminal({
                                                 }}
                                             />
                                             <button type="button" className="gc-btn gc-btn-secondary" onClick={() => { commitChannel(); onToast?.('Perchance channel saved.'); }}>SAVE</button>
-                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.('randomizeChannel')}>RND</button>
+                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.('randomizeChannel')}>⟳ RND</button>
                                         </div>
-                                        <input className="gc-input" placeholder="Perchance slug (default: gachaswipe-bridge)" value={imgSettings.perchanceSlug || 'gachaswipe-bridge'} onChange={(e) => setImg({ perchanceSlug: e.target.value })} />
-                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
-                                            <button type="button" className="gc-btn" onClick={() => host.perchanceAction?.(online || wsUp ? 'disconnect' : 'connect')}>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2 }} onClick={() => host.perchanceAction?.('copyId')}>📋 COPY ID</button>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2 }} onClick={() => host.perchanceAction?.('copyLink')}>📋 COPY LINK</button>
+                                            <button type="button" className="gc-btn" style={{ fontSize: 9.2 }} onClick={() => host.perchanceAction?.('openBrowser')}>↗ OPEN TAB</button>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: 5 }}>
+                                            <input className="gc-input" style={{ flex: 1 }} placeholder="Perchance slug (default: gachaswipe-bridge)" value={imgSettings.perchanceSlug || DEFAULT_PERCHANCE_SLUG} onChange={(e) => setImg({ perchanceSlug: e.target.value })} />
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9 }} onClick={() => setImg({ perchanceSlug: DEFAULT_PERCHANCE_SLUG })}>Default</button>
+                                        </div>
+                                        <div style={{ display: 'grid', gridTemplateColumns: caps.hasLaylaRuntime ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)', gap: 5 }}>
+                                            <button type="button" className="gc-btn" onClick={() => {
+                                                if (!isAuthorized && !(online || wsUp)) {
+                                                    setRelayConsentNeverAsk(Boolean(imgSettings.perchanceRelayNeverAsk));
+                                                    setShowRelayConsentModal(true);
+                                                    return;
+                                                }
+                                                host.perchanceAction?.(online || wsUp ? 'disconnect' : 'connect');
+                                            }}>
                                                 {online || wsUp ? 'STOP' : 'CONNECT'}
                                             </button>
-                                            <button type="button" className="gc-btn gc-btn-secondary" onClick={() => host.perchanceAction?.('ping')}>PING</button>
+                                            <button type="button" className="gc-btn gc-btn-secondary" onClick={() => {
+                                                if (!isAuthorized) {
+                                                    setRelayConsentNeverAsk(Boolean(imgSettings.perchanceRelayNeverAsk));
+                                                    setShowRelayConsentModal(true);
+                                                    return;
+                                                }
+                                                host.perchanceAction?.('ping');
+                                            }}>⚡ PING</button>
+                                            {caps.hasLaylaRuntime && (
+                                                <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2 }} onClick={() => {
+                                                    if (!isAuthorized) {
+                                                        setRelayConsentNeverAsk(Boolean(imgSettings.perchanceRelayNeverAsk));
+                                                        setShowRelayConsentModal(true);
+                                                        return;
+                                                    }
+                                                    host.perchanceAction?.('openMonitor');
+                                                }}>🌐 MONITOR</button>
+                                            )}
                                             <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.perchanceAction?.('testSfw')}>TEST</button>
-                                            <button type="button" className="gc-btn gc-btn-ghost" onClick={() => host.perchanceAction?.('copyUrl')}>OPEN URL</button>
                                         </div>
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={() => host.perchanceAction?.('copyLists')}>COPY LISTS</button>
-                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.5 }} onClick={() => host.perchanceAction?.('copyHtml')}>COPY HTML</button>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2, borderColor: 'rgba(255,16,122,0.45)', color: '#FF70AD' }} onClick={() => {
+                                                setRelayConsentNeverAsk(Boolean(imgSettings.perchanceRelayNeverAsk));
+                                                setShowRelayConsentModal(true);
+                                            }}>🛡️ RELAY CONSENT</button>
+                                            <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2 }} onClick={() => setShowPerchanceGuide((v) => !v)}>
+                                                {showPerchanceGuide ? '▼ HIDE SETUP CODE' : '📋 SETUP CODE'}
+                                            </button>
                                         </div>
-                                        <button
-                                            type="button"
-                                            className="gc-btn gc-btn-ghost"
-                                            style={{ fontSize: 9, padding: '3px 8px' }}
-                                            onClick={() => setShowPerchanceGuide((v) => !v)}
-                                        >
-                                            {showPerchanceGuide ? '▼ HIDE 30s SETUP GUIDE' : '▶ SHOW 30s SETUP GUIDE'}
-                                        </button>
                                         {showPerchanceGuide && (
-                                            <div className="gc-mono" style={{ fontSize: 9.2, color: 'var(--gc-text-dim)', lineHeight: 1.5, padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.32)', border: '1px solid rgba(var(--gc-primary-rgb),0.2)' }}>
-                                                <div>1. On <b style={{ color: 'var(--gc-primary)' }}>perchance.org</b>, create a generator (slug above).</div>
-                                                <div>2. Tap <b>COPY LISTS</b> → paste into Lists panel.</div>
-                                                <div>3. Tap <b>COPY HTML</b> → paste into HTML panel &amp; Save.</div>
-                                                <div>4. Tap <b>OPEN URL</b>, hit <b>▶ START RELAY</b> (and <b>VERIFY 18+</b> once if needed), then tap <b>PING</b> here!</div>
+                                            <div className="gc-mono" style={{ fontSize: 9.2, color: 'var(--gc-text-dim)', lineHeight: 1.5, padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.32)', border: '1px solid rgba(var(--gc-primary-rgb),0.2)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                                <div>1. On <b style={{ color: 'var(--gc-primary)' }}>perchance.org/minimal#edit</b>, create a generator (slug above).</div>
+                                                <div>2. Tap <b>COPY LISTS</b> → paste into left Lists panel.</div>
+                                                <div>3. Tap <b>COPY HTML</b> → paste into bottom-right HTML panel &amp; Save.</div>
+                                                <div>4. Tap <b>OPEN TAB</b>, hit <b>▶ START RELAY</b> (and <b>VERIFY 18+</b> once), then tap <b>PING</b>!</div>
+                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                                                    <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2 }} onClick={() => host.perchanceAction?.('copyLists')}>COPY LISTS</button>
+                                                    <button type="button" className="gc-btn gc-btn-ghost" style={{ fontSize: 9.2 }} onClick={() => host.perchanceAction?.('copyHtml')}>COPY HTML</button>
+                                                </div>
                                             </div>
                                         )}
                                         <div className="gc-micro-label">STYLE PRESET ({activePreset.badge})</div>
                                         <CyberDropdown
                                             value={imgSettings.perchanceStylePreset || 'drawn_anime'}
-                                            options={PERCHANCE_STYLE_PRESETS.map((p) => ({ value: p.id, label: `[${p.badge}] ${p.name}` }))}
+                                            options={PERCHANCE_STYLE_PRESETS.map((p) => ({ value: p.id, label: `${p.icon || ''} [${p.badge}] ${p.name}`.trim() }))}
                                             onChange={(v) => setImg({ perchanceStylePreset: v })}
                                         />
+                                        {activePreset.description && (
+                                            <div className="gc-mono" style={{ fontSize: 9, color: 'var(--gc-text-dim)' }}>{activePreset.description}</div>
+                                        )}
                                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                                             <CyberDropdown
                                                 value={imgSettings.perchanceResolution || '512x768'}
@@ -2085,6 +2298,13 @@ export default function SettingsTerminal({
                                             </label>
                                         </div>
                                         <input className="gc-input" placeholder="Art style / quality suffix..." value={imgSettings.perchanceArtStyleSuffix || ''} onChange={(e) => setImg({ perchanceArtStyleSuffix: e.target.value })} />
+                                        <div className="gc-micro-label">PERCHANCE NEGATIVE PROMPT (MERGED WITH PRESET)</div>
+                                        <TagAutocompleteField
+                                            value={imgSettings.perchanceNegativePrompt || ''}
+                                            onChange={(e) => setImg({ perchanceNegativePrompt: e.target.value })}
+                                            placeholder="blurry, low quality, deformed, bad anatomy..."
+                                            {...tagFieldProps}
+                                        />
                                     </div>
                                 );
                             })()}
@@ -2691,6 +2911,45 @@ export default function SettingsTerminal({
                                 <div style={{ color: '#c084fc', fontWeight: 800, marginBottom: 3 }}>&gt; 05 // PROMPTING_STYLE GUIDE</div>
                                 Use <b>Natural Language/Danbooru</b> (512 tok) for Perchance Cloud, <b>Flux / Natural Language</b> (256+) for FLUX/Chroma, and <b>Danbooru Tags</b> (77) for SD1.5/SDXL/Pony.
                             </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {showRelayConsentModal && (
+                <div onClick={() => setShowRelayConsentModal(false)} style={{ position: 'fixed', inset: 0, zIndex: 10004, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(2, 8, 12, 0.88)', backdropFilter: 'blur(8px)', padding: 14 }}>
+                    <div onClick={(e) => e.stopPropagation()} className="gc-mono" style={{ background: '#041014', border: '1px solid #FF107A', borderRadius: 12, boxShadow: '0 0 30px rgba(255,16,122,0.3)', maxWidth: 400, width: '100%', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div style={{ color: '#FF70AD', fontWeight: 800, fontSize: 12.5 }}>🛡️ PERCHANCE CLOUD RELAY CONSENT</div>
+                        <div style={{ fontSize: 10, color: 'rgba(235,244,250,0.88)', lineHeight: 1.5 }}>
+                            Connecting to Perchance Cloud Relay opens an encrypted WebSocket (WSS) session to <code style={{ color: '#00FF41' }}>broker.emqx.io</code> / <code style={{ color: '#00FF41' }}>broker.hivemq.com</code> on your private channel ID so your browser tab can render images with 0 MB phone RAM.
+                        </div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 10, color: 'var(--gc-text-dim)', cursor: 'pointer' }}>
+                            <input type="checkbox" checked={relayConsentNeverAsk} onChange={(e) => setRelayConsentNeverAsk(e.target.checked)} />
+                            Remember my choice — don&apos;t ask again
+                        </label>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                            <button
+                                type="button"
+                                className="gc-btn gc-btn-danger"
+                                style={{ flex: 1 }}
+                                onClick={() => {
+                                    host.perchanceAction?.('setRelayConsent', { decision: 'declined', neverAsk: relayConsentNeverAsk });
+                                    setShowRelayConsentModal(false);
+                                }}
+                            >
+                                DECLINE
+                            </button>
+                            <button
+                                type="button"
+                                className="gc-btn"
+                                style={{ flex: 1 }}
+                                onClick={() => {
+                                    host.perchanceAction?.('setRelayConsent', { decision: 'allowed', neverAsk: relayConsentNeverAsk });
+                                    setShowRelayConsentModal(false);
+                                }}
+                            >
+                                ALLOW RELAY
+                            </button>
                         </div>
                     </div>
                 </div>

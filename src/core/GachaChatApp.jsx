@@ -501,6 +501,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
             {meowChar && (
                 <MeowDiagnosticModal
                     character={state.characters.find((c) => c.id === meowChar.id) || meowChar}
+                    lorebook={state.lorebookByChar?.[meowChar.id] || []}
                     meowCompiling={Boolean(state.meowCompiling)}
                     host={host}
                     onClose={() => setMeowChar(null)}

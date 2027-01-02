@@ -464,3 +464,136 @@ export function buildMeowTailContext(character, date = new Date(), nowMs = Date.
     }
     return `[STATUS: ${parts.join(' | ')}]`;
 }
+
+// ─── M.E.O.W. 1-on-1 Scene Presence (Co-Starring NPCs for 2-Char Photo Gen) ─────
+// Strictly separate from Group Chats: tracks physical NPC co-location ONLY (no extra
+// speech bubbles, no group queues). Capped at 1 active co-star (2 characters total).
+export const SCENE_PRESENCE_TTL_MS = 2 * 60 * 60 * 1000;
+
+export function inferSubjectGender(coreAppearance = '', genderHint = '') {
+    const hay = `${genderHint || ''} ${coreAppearance || ''}`.toLowerCase();
+    if (!hay.trim()) return 'female';
+    if (/\b(?:futanari|futa)\b/.test(hay)) return 'futa';
+    if (/\b(?:androgynous|non[\s-]?binary|enby|genderless)\b/.test(hay)) return 'androgynous';
+    const hasMale = /\b(?:1boy|male|man|boy|guy|masculine|bearded|mustache)\b/.test(hay);
+    const hasFemale = /\b(?:1girl|female|woman|girl|lady|feminine|breasts|busty|curvy)\b/.test(hay);
+    if (hasMale && !hasFemale) return 'male';
+    return 'female';
+}
+
+export function normalizePresentNpc(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const name = String(raw.name || '').trim().slice(0, 60);
+    if (!name) return null;
+    return {
+        loreId: String(raw.loreId || '').trim().slice(0, 120),
+        linkedCharacterId: String(raw.linkedCharacterId || '').trim().slice(0, 120),
+        name,
+        gender: ['female', 'male', 'androgynous', 'futa'].includes(raw.gender)
+            ? raw.gender
+            : inferSubjectGender(raw.coreAppearance || '', raw.gender || ''),
+        wearing: String(raw.wearing || '').trim().slice(0, 260),
+        sinceTs: Number.isFinite(Number(raw.sinceTs)) ? Number(raw.sinceTs) : Date.now(),
+        source: raw.source === 'pinned' ? 'pinned' : 'oob',
+    };
+}
+
+export function resolveActiveSceneNpcs(character, allLoreEntries = [], allCharacters = [], nowMs = Date.now()) {
+    const rawList = Array.isArray(character?.scenePresence?.presentNpcs)
+        ? character.scenePresence.presentNpcs
+        : [];
+    const lorePool = Array.isArray(allLoreEntries) && allLoreEntries.length > 0
+        ? allLoreEntries
+        : (Array.isArray(character?.lorebook) ? character.lorebook : []);
+    const charPool = Array.isArray(allCharacters) ? allCharacters : [];
+
+    const resolved = [];
+    const seenNames = new Set();
+    for (const item of rawList) {
+        const entry = normalizePresentNpc(item);
+        if (!entry) continue;
+        if (entry.source !== 'pinned' && nowMs - entry.sinceTs > SCENE_PRESENCE_TTL_MS) continue;
+        const lowName = entry.name.toLowerCase();
+        if (seenNames.has(lowName)) continue;
+        seenNames.add(lowName);
+
+        const loreEntry = lorePool.find((l) => (
+            l && l.category === 'npc'
+            && ((entry.loreId && l.id === entry.loreId) || String(l.name || '').trim().toLowerCase() === lowName)
+        )) || null;
+        const linkedId = entry.linkedCharacterId || String(loreEntry?.npcProfile?.linkedCharacterId || '').trim();
+        const linkedChar = linkedId ? charPool.find((c) => c && c.id === linkedId) : null;
+
+        let coreAppearance = String(linkedChar?.coreAppearance || loreEntry?.npcProfile?.coreAppearance || '').trim();
+        let defaultOutfit = String(entry.wearing || '').trim();
+        if (!defaultOutfit && linkedChar) {
+            const linkedDiag = computeMeowDiagnostic(linkedChar, new Date(nowMs), nowMs, { scrub: true });
+            defaultOutfit = String(linkedDiag.wearing || '').trim();
+        }
+        if (!defaultOutfit) {
+            defaultOutfit = String(loreEntry?.npcProfile?.defaultOutfit || '').trim();
+        }
+
+        const gender = inferSubjectGender(coreAppearance, linkedChar?.gender || entry.gender);
+        resolved.push({
+            ...entry,
+            linkedCharacterId: linkedId,
+            coreAppearance,
+            defaultOutfit,
+            wearing: defaultOutfit,
+            gender,
+            role: String(loreEntry?.npcProfile?.role || '').trim(),
+        });
+        if (resolved.length >= 1) break; // Cap at 1 active co-star (2 characters total)
+    }
+    return resolved;
+}
+
+export function setNpcScenePresence(character, npcEntry, {
+    present = true,
+    source = 'pinned',
+    wearing = '',
+    nowMs = Date.now(),
+} = {}) {
+    const existing = Array.isArray(character?.scenePresence?.presentNpcs)
+        ? character.scenePresence.presentNpcs.map(normalizePresentNpc).filter(Boolean)
+        : [];
+    const targetName = String(npcEntry?.name || '').trim();
+    const targetLoreId = String(npcEntry?.loreId || npcEntry?.id || '').trim();
+    if (!targetName && !targetLoreId) {
+        return { presentNpcs: existing };
+    }
+    const lowName = targetName.toLowerCase();
+    const filtered = existing.filter((e) => (
+        (!targetLoreId || e.loreId !== targetLoreId)
+        && (!lowName || e.name.toLowerCase() !== lowName)
+    ));
+    if (!present) {
+        return { presentNpcs: filtered };
+    }
+    const npcProfile = npcEntry?.npcProfile || {};
+    const nextItem = normalizePresentNpc({
+        loreId: targetLoreId,
+        linkedCharacterId: String(npcEntry?.linkedCharacterId || npcProfile.linkedCharacterId || '').trim(),
+        name: targetName || 'Companion',
+        coreAppearance: String(npcEntry?.coreAppearance || npcProfile.coreAppearance || '').trim(),
+        gender: npcEntry?.gender || inferSubjectGender(npcEntry?.coreAppearance || npcProfile.coreAppearance || ''),
+        wearing: String(wearing || npcEntry?.wearing || npcProfile.defaultOutfit || '').trim(),
+        sinceTs: nowMs,
+        source: source === 'pinned' ? 'pinned' : 'oob',
+    });
+    // Put newly pinned/detected co-star FIRST so it becomes the active 2-char partner.
+    return { presentNpcs: nextItem ? [nextItem, ...filtered].slice(0, 3) : filtered };
+}
+
+export function clearOobScenePresenceOnMove(character, newPlace = '', oldPlace = '') {
+    const existing = Array.isArray(character?.scenePresence?.presentNpcs)
+        ? character.scenePresence.presentNpcs.map(normalizePresentNpc).filter(Boolean)
+        : [];
+    if (existing.length === 0) return { presentNpcs: [] };
+    if (!newPlace || !oldPlace || isSamePlace(oldPlace, newPlace)) {
+        return { presentNpcs: existing };
+    }
+    // Pinned co-stars travel with you until explicitly dismissed; OOB ones stay behind.
+    return { presentNpcs: existing.filter((e) => e.source === 'pinned') };
+}

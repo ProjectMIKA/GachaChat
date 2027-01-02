@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getMoodMeta } from '../engines/moodEngine.js';
 import { expandCharacterMacros } from '../engines/characterSafety.js';
 import { resolveLaylaCharacterId } from '../engines/laylaMemorySync.js';
-import { computeMeowDiagnostic } from '../engines/meowEngine.js';
+import { computeMeowDiagnostic, resolveActiveSceneNpcs } from '../engines/meowEngine.js';
 import {
     BackIcon,
     CopyIcon,
@@ -354,6 +354,22 @@ export default function ChatCanvas({
                                 <LocationPinIcon size={10} /> {isGroup ? 'LOCATIONS ▾' : 'LOCATION ▾'}
                             </button>
                         )}
+                        {!isGroup && character && (() => {
+                            const activeNpcsNow = resolveActiveSceneNpcs(character, character.lorebook || [], [], Date.now());
+                            const coStar = activeNpcsNow[0];
+                            if (!coStar) return null;
+                            return (
+                                <button
+                                    type="button"
+                                    className="gc-hud-pill"
+                                    title={`${coStar.name} is in-scene for 2-character photos (tap to manage / dismiss)`}
+                                    style={{ borderColor: 'rgba(0,229,255,0.55)', color: '#00E5FF', background: 'rgba(0,229,255,0.12)' }}
+                                    onClick={() => onOpenMeow?.(character)}
+                                >
+                                    👥 +{coStar.name}
+                                </button>
+                            );
+                        })()}
                         <button type="button" className="gc-hud-pill" onClick={() => setSysMenuOpen((v) => !v)}>
                             SYS_CTRL ▾
                         </button>

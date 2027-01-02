@@ -17,6 +17,7 @@ import {
     ZoomOutIcon,
 } from './Icons.jsx';
 import SoulBirthModal from './SoulBirthModal.jsx';
+import TagAutocompleteField from './TagAutocompleteField.jsx';
 
 const CX = 500;
 const CY = 360;
@@ -1210,7 +1211,31 @@ export default function SoulGemView({
                                             )}
                                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                                                 {openedNode.category === 'npc' && (
-                                                    openedNode.linkedCharacterId ? (
+                                                    <>
+                                                        {(() => {
+                                                            const presentList = Array.isArray(character?.scenePresence?.presentNpcs) ? character.scenePresence.presentNpcs : [];
+                                                            const npcNameLow = String(openedNode.label || openedNode.name || '').trim().toLowerCase();
+                                                            const isInScene = presentList.some((p) => (p.loreId && p.loreId === openedNode.rawId) || (npcNameLow && String(p.name || '').toLowerCase() === npcNameLow));
+                                                            return (
+                                                                <button
+                                                                    type="button"
+                                                                    className={`gc-btn ${isInScene ? '' : 'gc-btn-ghost'}`}
+                                                                    style={isInScene ? { borderColor: '#00E5FF', color: '#00E5FF', background: 'rgba(0,229,255,0.14)' } : { borderColor: 'rgba(0,229,255,0.45)', color: '#00E5FF' }}
+                                                                    onClick={() => {
+                                                                        const rawList = lorebookByChar[character.id] || [];
+                                                                        const full = rawList.find((l) => l.id === (openedNode.rawId || openedNode.id)) || {
+                                                                            id: openedNode.rawId,
+                                                                            name: openedNode.label,
+                                                                            npcProfile: openedNode.npcProfile,
+                                                                        };
+                                                                        host.setNpcInScene?.(character.id, full, !isInScene, 'pinned');
+                                                                    }}
+                                                                >
+                                                                    {isInScene ? '👥 IN SCENE (DISMISS)' : '👥 + IN SCENE'}
+                                                                </button>
+                                                            );
+                                                        })()}
+                                                        {openedNode.linkedCharacterId ? (
                                                         <button
                                                             type="button"
                                                             className="gc-btn"
@@ -1228,7 +1253,8 @@ export default function SoulGemView({
                                                         >
                                                             <SoulGemIcon size={11} color={graph.soulColor} accent="#FFD54F" /> AWAKEN SOUL
                                                         </button>
-                                                    )
+                                                        )}
+                                                    </>
                                                 )}
                                                 <button type="button" className="gc-btn gc-btn-ghost" onClick={() => handleToggleLoreEnabled(openedNode)}>
                                                     {openedNode.enabled === false ? 'ENABLE' : 'DISABLE'}
@@ -1606,8 +1632,8 @@ export default function SoulGemView({
                                     </div>
                                     {loreCategory === 'npc' && (
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                                            <input className="gc-input" placeholder="NPC Core Appearance lock (optional tags)" value={loreCoreAppearance} onChange={(e) => setLoreCoreAppearance(e.target.value)} />
-                                            <input className="gc-input" placeholder="NPC Default Outfit (optional)" value={loreDefaultOutfit} onChange={(e) => setLoreDefaultOutfit(e.target.value)} />
+                                            <TagAutocompleteField placeholder="NPC Core Appearance lock (optional tags)" value={loreCoreAppearance} onChange={(e) => setLoreCoreAppearance(e.target.value)} />
+                                            <TagAutocompleteField placeholder="NPC Default Outfit (optional)" value={loreDefaultOutfit} onChange={(e) => setLoreDefaultOutfit(e.target.value)} />
                                         </div>
                                     )}
                                     {loreCategory === 'location' && (

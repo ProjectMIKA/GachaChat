@@ -8,6 +8,10 @@ import {
     extractLabeledTextFields,
     isRefusalText,
 } from './oobJsonRepair.js';
+import { dedupePromptCsv, normalizeTagKey } from './danbooruTagDb.js';
+import { inferSubjectGender } from './meowEngine.js';
+
+export { dedupePromptCsv };
 
 export const PROMPTING_STYLES = Object.freeze({
     DANBOORU: 'danbooru',
@@ -77,6 +81,7 @@ export const OOB_TRACE_KIND_LABELS = Object.freeze({
     photoTags: 'PHOTO TAG PASS',
     scene_build: 'SCENE BUILDER',
     sceneBuild: 'SET DRESSER',
+    tagSnap: 'TAG SNAPPER',
     flux_rewrite: 'FLUX REWRITE',
     fluxConvert: 'FLUX REWRITE',
     memory_log: 'MEMORY LOG',
@@ -200,7 +205,7 @@ export function getRecommendedImageEngineProfile(modelId = '', modelName = '') {
     };
 }
 
-export function applyAutoEngineTuning(imageSettings = {}, modelId = 'auto', modelName = '') {
+export function applyAutoEngineTuning(imageSettings = {}, modelId = 'auto', modelName = '', { force = false } = {}) {
     const rec = getRecommendedImageEngineProfile(modelId, modelName);
     const base = { ...(imageSettings || {}) };
     const modelKey = String(modelId || DEEP_PROMPT_AUTO_KEY).trim() || DEEP_PROMPT_AUTO_KEY;
@@ -208,33 +213,61 @@ export function applyAutoEngineTuning(imageSettings = {}, modelId = 'auto', mode
         ...base,
         selectedModel: modelKey,
     };
-    if (modelKey === 'perchance-cloud') next.backend = 'perchance';
-    else if (modelKey === 'openai-api') next.backend = 'openai';
-    else if (modelKey && modelKey !== 'auto' && modelKey !== 'Default (Auto)') next.backend = 'layla';
-    else next.backend = 'auto';
+    if (modelKey === 'perchance-cloud') {
+        if (base.selectedModel && base.selectedModel !== 'perchance-cloud' && base.selectedModel !== 'openai-api' && base.selectedModel !== 'auto') {
+            next.lastPhoneImageModel = base.selectedModel;
+        }
+        next.backend = 'perchance';
+    } else if (modelKey === 'openai-api') {
+        if (base.selectedModel && base.selectedModel !== 'perchance-cloud' && base.selectedModel !== 'openai-api' && base.selectedModel !== 'auto') {
+            next.lastPhoneImageModel = base.selectedModel;
+        }
+        next.backend = 'openai';
+    } else if (modelKey && modelKey !== 'auto' && modelKey !== 'Default (Auto)') {
+        next.backend = 'layla';
+        next.lastPhoneImageModel = modelKey;
+    } else {
+        next.backend = 'auto';
+    }
 
-    if (base.autoTuneEnginePrefs !== false) {
-        const existingPrefs = getDeepPromptPrefsForModel(base.deepPromptPrefs, modelKey);
-        const prevMap = (base.deepPromptPrefs && typeof base.deepPromptPrefs === 'object' && !Array.isArray(base.deepPromptPrefs))
-            ? { ...base.deepPromptPrefs }
-            : {};
-        // Remove legacy flat keys only when migrating to per-model map is not destructive
-        next.promptingStylePrefs = {
-            ...(base.promptingStylePrefs || {}),
-            [modelKey]: rec.promptingStyle,
-        };
-        next.deepPromptPrefs = {
-            ...prevMap,
-            [modelKey]: {
+    const prevStyleMap = (base.promptingStylePrefs && typeof base.promptingStylePrefs === 'object' && !Array.isArray(base.promptingStylePrefs))
+        ? { ...base.promptingStylePrefs }
+        : {};
+    const prevDeepMap = (base.deepPromptPrefs && typeof base.deepPromptPrefs === 'object' && !Array.isArray(base.deepPromptPrefs))
+        ? { ...base.deepPromptPrefs }
+        : {};
+    const hasSavedStyle = Object.prototype.hasOwnProperty.call(prevStyleMap, modelKey) && Boolean(prevStyleMap[modelKey]);
+    const hasSavedDeep = Boolean(prevDeepMap[modelKey] && typeof prevDeepMap[modelKey] === 'object' && !Array.isArray(prevDeepMap[modelKey]));
+
+    let seededStyle = false;
+    let seededDeep = false;
+
+    if (force || base.autoTuneEnginePrefs !== false) {
+        if (force || !hasSavedStyle) {
+            prevStyleMap[modelKey] = rec.promptingStyle;
+            seededStyle = true;
+        }
+        if (force || !hasSavedDeep) {
+            const existingPrefs = getDeepPromptPrefsForModel(base.deepPromptPrefs, modelKey);
+            prevDeepMap[modelKey] = {
                 enabled: rec.deepEnabled,
                 budget: rec.tokenBudget,
-                style: existingPrefs.style,
-                sceneMode: existingPrefs.sceneMode,
-                alloc: existingPrefs.alloc,
-            },
-        };
+                style: force ? 'dynamic' : existingPrefs.style,
+                sceneMode: force ? 'smart' : existingPrefs.sceneMode,
+                alloc: force ? null : existingPrefs.alloc,
+            };
+            seededDeep = true;
+        }
+        next.promptingStylePrefs = prevStyleMap;
+        next.deepPromptPrefs = prevDeepMap;
     }
-    return { imageSettings: next, recommended: rec, applied: base.autoTuneEnginePrefs !== false };
+
+    return {
+        imageSettings: next,
+        recommended: rec,
+        applied: seededStyle || seededDeep,
+        restored: !force && (hasSavedStyle || hasSavedDeep),
+    };
 }
 
 // ─── Deep Prompt Encoder Tier & Allocation Math ───────────────────────────────
@@ -971,12 +1004,66 @@ function dedupeTagList(tags) {
     for (const raw of tags) {
         const clean = String(raw || '').replace(/\s+/g, ' ').trim();
         if (!clean) continue;
-        const key = clean.toLowerCase();
+        const key = normalizeTagKey(clean) || clean.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
         out.push(clean);
     }
     return out;
+}
+
+const SINGLE_SUBJECT_COUNT_RE = /^(?:1girl|1boy|solo|solo[\s_]+focus|2girls|2boys|2people|multiple[\s_]+girls|multiple[\s_]+boys)$/i;
+
+export function stripSingleSubjectCountTags(rawTags = '') {
+    const parts = Array.isArray(rawTags)
+        ? rawTags
+        : String(rawTags ?? '').split(',');
+    return parts
+        .map((t) => String(t ?? '').trim())
+        .filter((t) => t && !SINGLE_SUBJECT_COUNT_RE.test(t));
+}
+
+export function buildTwoCharacterSubjectCountTags(mainGender = 'female', coStarGender = 'female', { romantic = false } = {}) {
+    const a = String(mainGender || 'female').toLowerCase();
+    const b = String(coStarGender || 'female').toLowerCase();
+    const isFemale = (g) => g === 'female' || g === 'futa';
+    if (isFemale(a) && isFemale(b)) return ['2girls', 'multiple girls'];
+    if (a === 'male' && b === 'male') return ['2boys', 'multiple boys'];
+    if ((isFemale(a) && b === 'male') || (a === 'male' && isFemale(b))) {
+        return romantic ? ['1girl', '1boy', 'couple'] : ['1girl', '1boy'];
+    }
+    return ['2people'];
+}
+
+export function buildDeterministicTwoCharFluxPrompt({
+    mainGender = 'female',
+    mainCore = '',
+    mainOutfit = '',
+    mainPose = '',
+    coStarGender = 'female',
+    coStarCore = '',
+    coStarOutfit = '',
+    coStarPose = '',
+    setting = '',
+    framing = 'side by side',
+} = {}) {
+    const noun = (g) => (g === 'male' ? 'man' : g === 'androgynous' ? 'person' : 'woman');
+    const cleanJoin = (arr) => arr.map((s) => String(s || '').trim()).filter(Boolean).join(', ');
+    const leftTraits = cleanJoin(stripSingleSubjectCountTags(mainCore));
+    const rightTraits = cleanJoin(stripSingleSubjectCountTags(coStarCore));
+    const leftParts = [
+        `A ${noun(mainGender)}${leftTraits ? ` with ${leftTraits}` : ''}`,
+        mainOutfit ? `wearing ${mainOutfit}` : '',
+        mainPose ? `${mainPose}` : 'smiling naturally',
+    ].filter(Boolean).join(', ');
+    const rightParts = [
+        `A ${noun(coStarGender)}${rightTraits ? ` with ${rightTraits}` : ''}`,
+        coStarOutfit ? `wearing ${coStarOutfit}` : '',
+        coStarPose ? `${coStarPose}` : 'standing casually nearby',
+    ].filter(Boolean).join(', ');
+    const sceneLine = setting || 'a cozy, softly lit environment matching the scene';
+    const opening = `A candid medium shot of two characters ${framing} in ${sceneLine}.`;
+    return `${opening} LEFT: ${leftParts}. RIGHT: ${rightParts}. SETTING: ${sceneLine}.`.replace(/\s+/g, ' ').trim();
 }
 
 export function sanitizeLlmImageTags(rawTags, {
@@ -1719,6 +1806,7 @@ export function buildOobPhotoTagsAsk({
     undergarments = '',
     establishedScene = null,
     activeNpcs = [],
+    coStarCandidates = [],
     activeLocationLore = null,
     selfieExpected = false,
     explicitMode = 0,
@@ -1797,13 +1885,18 @@ export function buildOobPhotoTagsAsk({
         ].filter(Boolean).join(', ');
         anchorLines.push(`Established set dressing (match unless dialogue moved elsewhere): ${setParts.slice(0, 280)}`);
     }
-    if (Array.isArray(activeNpcs) && activeNpcs.length > 0) {
-        for (const npc of activeNpcs.slice(0, 2)) {
-            if (!npc?.name || (!npc.coreAppearance && !npc.defaultOutfit)) continue;
+    const effectiveCoStarCandidates = Array.isArray(coStarCandidates) && coStarCandidates.length > 0
+        ? coStarCandidates.slice(0, 2)
+        : (Array.isArray(activeNpcs) ? activeNpcs.slice(0, 2) : []);
+    if (effectiveCoStarCandidates.length > 0) {
+        for (const npc of effectiveCoStarCandidates) {
+            if (!npc?.name) continue;
             const bits = [npc.coreAppearance, npc.defaultOutfit ? `wearing ${npc.defaultOutfit}` : ''].filter(Boolean).join(', ');
-            anchorLines.push(`CO-STAR APPEARANCE LOCK (${npc.name} — if visible, match exactly using LEFT:/RIGHT: separation in FLUX): ${bits.slice(0, 260)}`);
+            const pinNote = npc.pinned ? ' [PINNED IN SCENE]' : '';
+            anchorLines.push(`CO-STAR APPEARANCE LOCK${pinNote} (${npc.name}): ${bits ? bits.slice(0, 240) : 'recurring companion'}`);
         }
     }
+    const wantCoStarCheck = effectiveCoStarCandidates.length > 0;
 
     const outfitDesc = (level >= 2 && undress.isNude)
         ? 'nude (completely nude — NO clothing tags)'
@@ -1826,6 +1919,15 @@ export function buildOobPhotoTagsAsk({
         schemaShape.skew = { outfit: 1.0, pose: 1.0, env: 1.0, deep: 1.0 };
     }
     schemaShape.presence = 'together OR apart';
+    if (wantCoStarCheck) {
+        schemaShape.co_star = {
+            present: 'true ONLY if a listed CO-STAR CANDIDATE is physically in the same room/frame right now (NOT texted/remembered)',
+            name: 'exact candidate name or empty',
+            outfit: 'concise outfit tags for the co-star or empty',
+            pose: 'concise pose/expression tags for the co-star or empty',
+            framing: 'side by side OR facing each other OR sitting together',
+        };
+    }
 
     const fluxSentenceTarget = (Number(fluxTokenBudget) || 256) >= 256
         ? '2-3 vivid natural-language sentences'
@@ -1855,6 +1957,9 @@ export function buildOobPhotoTagsAsk({
             ? `Translate the live scene above between ${name} and ${userName} into accurate image tags.`
             : `You are the OOB Photo Director translating the live scene between ${name} and ${userName} into an accurate image prompt.`,
         'IDENTITY LOCK: NEVER output hair color, eye color, species ears/tail, face shape, stock filler, phones (unless posed), or 1girl/1boy in tag fields.',
+        wantCoStarCheck
+            ? 'OPTIONAL CO-STAR CHECK: Set co_star.present=true ONLY when a CO-STAR CANDIDATE is physically present in the same scene/frame right now (NEVER for remote text mentions or memories). Otherwise set co_star.present=false.'
+            : '',
         guidance.depthRule || '',
         anchorLines.length > 0 ? `Scene anchors:\n${anchorLines.join('\n')}` : '',
         `Attire rule: ${attireRule}`,
@@ -1895,6 +2000,19 @@ export function buildOobPhotoTagsAsk({
             } : {}),
             ...(wantFlux ? { flux_prompt: { type: 'string' } } : {}),
             presence: { type: 'string', enum: ['together', 'apart'] },
+            ...(wantCoStarCheck ? {
+                co_star: {
+                    type: 'object',
+                    properties: {
+                        present: { type: 'boolean' },
+                        name: { type: 'string' },
+                        outfit: { type: 'string' },
+                        pose: { type: 'string' },
+                        framing: { type: 'string' },
+                    },
+                    additionalProperties: false,
+                },
+            } : {}),
         },
         required: ['outfit', 'pose_and_expression', 'environment'],
         additionalProperties: false,
@@ -2018,7 +2136,21 @@ export function parseOobPhotoTagsResponse(raw) {
     const rawPresence = typeof obj.presence === 'string' ? obj.presence.trim().toLowerCase() : '';
     const presence = rawPresence === 'together' || rawPresence === 'apart' ? rawPresence : null;
 
-    return { outfit, pose, environment, deep, skew, presence, fluxPrompt };
+    let coStar = null;
+    if (obj.co_star && typeof obj.co_star === 'object' && !Array.isArray(obj.co_star)) {
+        const presentRaw = obj.co_star.present;
+        const presentBool = presentRaw === true || String(presentRaw || '').trim().toLowerCase() === 'true';
+        const cName = String(obj.co_star.name || '').trim().slice(0, 60);
+        coStar = {
+            present: Boolean(presentBool && cName),
+            name: cName,
+            outfit: sanitizePart(obj.co_star.outfit),
+            pose: sanitizePart(obj.co_star.pose),
+            framing: String(obj.co_star.framing || 'side by side').trim().slice(0, 48) || 'side by side',
+        };
+    }
+
+    return { outfit, pose, environment, deep, skew, presence, fluxPrompt, coStar };
 }
 
 export function buildOobSceneBuildAsk({
@@ -2154,6 +2286,8 @@ export function assembleImagePrompt({
     skew = null,
     establishedScene = null,
     activeNpcs = [],
+    coStar = null,
+    multiCharBreakChunks = undefined,
     activeLocationLore = null,
     fluxProse = '',
     selfieExpected = false,
@@ -2384,8 +2518,135 @@ export function assembleImagePrompt({
         Math.max(budgets.dynamic, budgets.outfit + budgets.pose + budgets.env + budgets.deep),
     );
     const allDanbooruTags = dedupeTagList([...prefixParts, ...coreTags, ...bodyTags]);
-    const danbooruPrompt = allDanbooruTags.join(', ');
-    const summaryTags = allDanbooruTags.slice(0, 16).join(', ');
+    let danbooruPrompt = allDanbooruTags.join(', ');
+    let summaryTags = allDanbooruTags.slice(0, 16).join(', ');
+    const effectiveNeg = dedupePromptCsv(String(imageSettings.negativePrompt || '').trim());
+
+    // ─── TWO-CHARACTER ANTI-BLEED ASSEMBLY (1-on-1 Main Char + Present NPC) ───
+    const hasCoStar = Boolean(coStar && coStar.present !== false && (coStar.name || coStar.coreAppearance));
+    if (hasCoStar) {
+        const mainGender = inferSubjectGender(coreAppearance, character?.gender || '');
+        const coStarGender = inferSubjectGender(coStar.coreAppearance || '', coStar.gender || '');
+        const isRomantic = /\b(?:kiss|hug|embrace|cuddle|blush|hand[\s_]?hold|affection|romantic)\b/i.test(`${recentText} ${poseList.join(' ')}`);
+        const countTags = buildTwoCharacterSubjectCountTags(mainGender, coStarGender, { romantic: isRomantic });
+        const framingTag = String(coStar.framing || 'side by side').trim().toLowerCase() || 'side by side';
+        const leftNoun = mainGender === 'male' ? '1boy' : (mainGender === 'androgynous' ? '' : '1girl');
+        const rightNoun = coStarGender === 'male' ? '1boy' : (coStarGender === 'androgynous' ? '' : '1girl');
+        const useBreak = multiCharBreakChunks !== undefined
+            ? Boolean(multiCharBreakChunks)
+            : (imageSettings.multiCharBreakChunks !== false);
+        const allowBreakNow = useBreak && (Boolean(deepPrefs?.enabled) || budgets.tier > 77);
+
+        const cleanMainCore = stripSingleSubjectCountTags(coreTags);
+        const cleanMainOutfit = stripSingleSubjectCountTags(scrubTags(
+            (outfitList.length > 0 ? outfitList : effectiveWearingList),
+            banned,
+            { strictCensor: censorActive },
+        ));
+        const cleanMainPose = stripSingleSubjectCountTags(scrubTags(poseList, banned, { strictCensor: censorActive }));
+
+        const coStarCoreRaw = stripSingleSubjectCountTags(sanitizeLlmImageTags(coStar.coreAppearance || '', { bannedTags: banned, stripIdentity: false }));
+        const coStarOutfitRaw = stripSingleSubjectCountTags(sanitizeLlmImageTags(coStar.outfit || coStar.defaultOutfit || '', { bannedTags: banned, stripIdentity: false }));
+        const coStarPoseRaw = stripSingleSubjectCountTags(sanitizeLlmImageTags(coStar.pose || 'standing beside, smiling', { bannedTags: banned, stripIdentity: false }));
+
+        const sharedEnvTags = dedupeTagList(stripSingleSubjectCountTags(scrubTags(
+            [...(envList.length > 0 ? envList : (cleanLoc ? [cleanLoc.toLowerCase()] : [])), ...filteredDeep],
+            banned,
+            { strictCensor: censorActive },
+        )));
+
+        if (allowBreakNow) {
+            const headChunk = dedupeTagList([...prefixParts, ...countTags, 'two characters', framingTag, 'medium shot']).join(', ');
+            const leftChunk = dedupeTagList([leftNoun, 'standing on the left', ...cleanMainCore, ...cleanMainOutfit, ...cleanMainPose]).join(', ');
+            const rightChunk = dedupeTagList([rightNoun, 'standing on the right', ...coStarCoreRaw, ...coStarOutfitRaw, ...coStarPoseRaw]).join(', ');
+            const envChunk = sharedEnvTags.join(', ');
+            danbooruPrompt = [headChunk, leftChunk, rightChunk, envChunk].filter(Boolean).join(' BREAK ');
+        } else {
+            // Strict CLIP-77 / non-BREAK fallback: 50/50 split core+outfit with spatial anchors
+            const halfCore = cleanMainCore.slice(0, 6);
+            const halfOutfit = cleanMainOutfit.slice(0, 4);
+            const halfCoCore = coStarCoreRaw.slice(0, 6);
+            const halfCoOutfit = coStarOutfitRaw.slice(0, 4);
+            const compact = dedupeTagList([
+                ...prefixParts.slice(0, 4),
+                ...countTags,
+                framingTag,
+                'on the left',
+                ...halfCore,
+                ...halfOutfit,
+                ...cleanMainPose.slice(0, 3),
+                'on the right',
+                ...halfCoCore,
+                ...halfCoOutfit,
+                ...coStarPoseRaw.slice(0, 3),
+                ...sharedEnvTags.slice(0, 4),
+            ]);
+            danbooruPrompt = compact.join(', ');
+        }
+        summaryTags = dedupeTagList([...countTags, framingTag, ...sharedEnvTags.slice(0, 6)]).join(', ');
+
+        // FLUX / Hybrid Perchance spatial prose with zero interleaved attribute bleed
+        const twoCharProse = (fluxProse && /LEFT:/i.test(fluxProse) && /RIGHT:/i.test(fluxProse))
+            ? fluxProse.replace(/\s+/g, ' ').trim()
+            : buildDeterministicTwoCharFluxPrompt({
+                mainGender,
+                mainCore: cleanMainCore.join(', '),
+                mainOutfit: cleanMainOutfit.join(', '),
+                mainPose: cleanMainPose.join(', '),
+                coStarGender,
+                coStarCore: coStarCoreRaw.join(', '),
+                coStarOutfit: coStarOutfitRaw.join(', '),
+                coStarPose: coStarPoseRaw.join(', '),
+                setting: sharedEnvTags.join(', '),
+                framing: framingTag,
+            });
+
+        if (style === PROMPTING_STYLES.FLUX || style === PROMPTING_STYLES.CUSTOM) {
+            return {
+                style,
+                prompt: twoCharProse,
+                danbooruPrompt,
+                undressState: undress.state,
+                negativePrompt: effectiveNeg,
+                budgets,
+                summaryTags,
+                twoCharacter: true,
+                coStarName: coStar.name || '',
+            };
+        }
+        if (style === PROMPTING_STYLES.HYBRID_PERCHANCE) {
+            // Deliberately omit individual hair/eye/species tags from bottom block to prevent bleed!
+            const nonBleedingTail = dedupeTagList([
+                ...countTags,
+                framingTag,
+                'medium shot',
+                ...sharedEnvTags,
+                ...prefixParts,
+            ]).join(', ');
+            return {
+                style,
+                prompt: composeHybridPerchancePrompt(twoCharProse, nonBleedingTail),
+                danbooruPrompt,
+                undressState: undress.state,
+                negativePrompt: effectiveNeg,
+                budgets,
+                summaryTags,
+                twoCharacter: true,
+                coStarName: coStar.name || '',
+            };
+        }
+        return {
+            style,
+            prompt: danbooruPrompt,
+            danbooruPrompt,
+            undressState: undress.state,
+            negativePrompt: effectiveNeg,
+            budgets,
+            summaryTags,
+            twoCharacter: true,
+            coStarName: coStar.name || '',
+        };
+    }
 
     // Prudishness guard for natural-language prose (FLUX / Hybrid / Custom)
     let cleanRawProse = String(fluxProse || sceneTags || '').trim();
@@ -2420,7 +2681,7 @@ export function assembleImagePrompt({
             prompt: prose.replace(/\s+/g, ' ').trim(),
             danbooruPrompt,
             undressState: undress.state,
-            negativePrompt: String(imageSettings.negativePrompt || '').trim(),
+            negativePrompt: effectiveNeg,
             budgets,
             summaryTags,
         };
@@ -2433,7 +2694,7 @@ export function assembleImagePrompt({
             prompt: composeHybridPerchancePrompt(prose, danbooruPrompt),
             danbooruPrompt,
             undressState: undress.state,
-            negativePrompt: String(imageSettings.negativePrompt || '').trim(),
+            negativePrompt: effectiveNeg,
             budgets,
             summaryTags,
         };
@@ -2444,7 +2705,7 @@ export function assembleImagePrompt({
         prompt: danbooruPrompt,
         danbooruPrompt,
         undressState: undress.state,
-        negativePrompt: String(imageSettings.negativePrompt || '').trim(),
+        negativePrompt: effectiveNeg,
         budgets,
         summaryTags,
     };

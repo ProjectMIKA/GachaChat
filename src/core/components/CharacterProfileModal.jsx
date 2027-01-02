@@ -1,6 +1,7 @@
 // ✨ GACHACHAT CHARACTER PROFILE, CLINE LINK & MULTI-GREETING EDITOR MODAL ✨
 import React, { useEffect, useState } from 'react';
 import { CloseIcon, LinkIcon, LocationPinIcon, LockIcon, PlusIcon, SoulGemIcon, TrashIcon } from './Icons.jsx';
+import TagAutocompleteField from './TagAutocompleteField.jsx';
 import { isProtectedCharacter } from '../engines/characterSafety.js';
 import { resolveLaylaCharacterId } from '../engines/laylaMemorySync.js';
 
@@ -169,11 +170,21 @@ export default function CharacterProfileModal({
 
                     <div>
                         <div className="gc-micro-label" style={{ marginBottom: 4 }}>CORE APPEARANCE TAGS (IMAGE LOCK)</div>
-                        <textarea className="gc-textarea" rows={2} value={form.coreAppearance} onChange={(e) => setForm((f) => ({ ...f, coreAppearance: e.target.value }))} placeholder="hair color, eye color, species traits, build..." />
+                        <TagAutocompleteField
+                            multiline
+                            rows={2}
+                            value={form.coreAppearance}
+                            onChange={(e) => setForm((f) => ({ ...f, coreAppearance: e.target.value }))}
+                            placeholder="hair color, eye color, species traits, build..."
+                        />
                     </div>
                     <div>
                         <div className="gc-micro-label" style={{ marginBottom: 4 }}>M.E.O.W. CLOSET OVERRIDE</div>
-                        <input className="gc-input" value={form.meowClosetOverride} onChange={(e) => setForm((f) => ({ ...f, meowClosetOverride: e.target.value }))} placeholder="Optional pinned outfit tags..." />
+                        <TagAutocompleteField
+                            value={form.meowClosetOverride}
+                            onChange={(e) => setForm((f) => ({ ...f, meowClosetOverride: e.target.value }))}
+                            placeholder="Optional pinned outfit tags..."
+                        />
                     </div>
                     <div>
                         <div className="gc-micro-label" style={{ marginBottom: 4 }}>DESCRIPTION / BIO</div>
