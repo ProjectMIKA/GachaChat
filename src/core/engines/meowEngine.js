@@ -164,11 +164,27 @@ export function scrubWardrobeTags(raw) {
         .join(', ');
 }
 
+export function pickDailyClosetItem(raw, characterName = 'Character', date = new Date()) {
+    const str = String(raw || '').trim();
+    if (!str || str.toUpperCase() === 'NONE') return '';
+    const options = str.split(/\s*\|\s*|\r?\n+/).map((s) => s.trim()).filter((s) => s && s.toUpperCase() !== 'NONE');
+    if (options.length <= 1) return options[0] || '';
+    const d = date instanceof Date ? date : new Date(date);
+    const seedStr = `${characterName}|${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    let hash = 0;
+    for (let i = 0; i < seedStr.length; i += 1) {
+        hash = ((hash * 31) + seedStr.charCodeAt(i)) >>> 0;
+    }
+    return options[hash % options.length];
+}
+
 export function getDynamicOutfit(character, date = new Date(), { scrub = true } = {}) {
+    const charName = String(character?.name || 'Character');
     const override = String(character?.meowClosetOverride || '').trim();
     if (override) {
+        const picked = pickDailyClosetItem(override, charName, date) || override;
         return {
-            wearing: scrub ? scrubWardrobeTags(override) || override : override,
+            wearing: scrub ? scrubWardrobeTags(picked) || picked : picked,
             source: 'closet_override',
             activity: resolveScheduleActivity(character?.meowRoutine, date) || 'casual',
         };
@@ -176,16 +192,20 @@ export function getDynamicOutfit(character, date = new Date(), { scrub = true } 
     const routine = character?.meowRoutine;
     const activity = resolveScheduleActivity(routine, date) || 'casual';
     const w = routine?.wardrobe && typeof routine.wardrobe === 'object' ? routine.wardrobe : null;
+    const topPick = pickDailyClosetItem(w?.tops, charName, date);
+    const bottomPick = pickDailyClosetItem(w?.bottoms, charName, date);
     const wJoined = activity === 'work'
-        ? w?.work
+        ? pickDailyClosetItem(w?.work, charName, date)
         : (activity === 'sleep'
-            ? w?.sleepwear
-            : (w?.full_body && w.full_body !== 'NONE' ? w.full_body : [w?.tops, w?.bottoms].filter(Boolean).join(', ')));
-    const slotOutfit = String(routine?.outfits?.[activity] || wJoined || '').trim();
+            ? pickDailyClosetItem(w?.sleepwear, charName, date)
+            : (w?.full_body && w.full_body !== 'NONE'
+                ? pickDailyClosetItem(w.full_body, charName, date)
+                : [topPick, bottomPick].filter(Boolean).join(', ')));
+    const slotOutfit = pickDailyClosetItem(routine?.outfits?.[activity], charName, date) || wJoined || '';
     const fallbackOutfits = Array.isArray(character?.defaultOutfits)
         ? character.defaultOutfits.filter(Boolean)
         : [];
-    let chosen = slotOutfit || fallbackOutfits[0] || '';
+    let chosen = slotOutfit || '';
     if (!chosen && fallbackOutfits.length > 0) {
         chosen = fallbackOutfits[Math.abs(new Date(date).getDay()) % fallbackOutfits.length];
     }
@@ -422,19 +442,26 @@ export function parseGeofenceJudgeResponse(raw = '') {
     }
 }
 
-export function buildMeowTailContext(character, date = new Date(), nowMs = Date.now()) {
-    const diag = computeMeowDiagnostic(character, date, nowMs);
+export const MEOW_STATIC_PROMPT_RULE = [
+    '[M.E.O.W. RULE]',
+    'PRIORITY LAW: Live dialogue ALWAYS overrides your routine/baseline outfit.',
+    'TRACKING: Append <current_location>1-3 word physical place</current_location> (or NONE if no physical scene).',
+].join(' ');
+
+export function buildMeowTailContext(character, date = new Date(), nowMs = Date.now(), { scrub = true, prevWearing = '' } = {}) {
+    const diag = computeMeowDiagnostic(character, date, nowMs, { scrub });
     if (!diag.hasRoutine && !diag.liveLocation) return '';
-    return [
-        '[M.E.O.W. LIVING CONTEXT]',
-        'PRIORITY LAW: Live conversation/roleplay context ALWAYS overrides M.E.O.W. routine, time block, and baseline attire.',
-        `Time Block: ${diag.dayType} // ${diag.periodLabel}`,
-        `Occupation: ${diag.occupation}`,
-        `Scheduled Routine Baseline (habits only, NOT your current location): ${diag.expectedRoutine}`,
-        diag.deviationDetected && diag.liveLocation
-            ? `Active Override Location: ${diag.liveLocation.place} (${diag.liveLocation.source})`
-            : `Tracked Location: Unconfirmed (routine baseline: ${diag.scheduledPlace || 'schedule'} — follow the live scene if different)`,
-        `Baseline Outfit (fallback only — follow what the live scene describes wearing or removing): ${diag.wearing}`,
-        'LIVE TRACKING: At the end of every reply with a physical setting, append <current_location>1-3 word physical place of THIS scene</current_location> (the app tracks deviations or snaps back to schedule). Output <current_location>NONE</current_location> ONLY if there is no physical scene.',
-    ].join('\n');
+    const d = date instanceof Date ? date : new Date(date);
+    const shortDay = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] || '';
+    const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const loc = diag.deviationDetected && diag.liveLocation
+        ? `${diag.liveLocation.place} (${diag.liveLocation.source})`
+        : `${diag.scheduledPlace || 'Unconfirmed'}`;
+    const parts = [`${shortDay} ${hhmm}`, `Loc: ${loc}`];
+    const cleanPrev = String(prevWearing || '').trim().toLowerCase();
+    const cleanCur = String(diag.wearing || '').trim();
+    if (cleanCur && cleanCur.toLowerCase() !== cleanPrev) {
+        parts.push(`Wearing: ${cleanCur}`);
+    }
+    return `[STATUS: ${parts.join(' | ')}]`;
 }

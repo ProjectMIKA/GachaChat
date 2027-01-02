@@ -3,6 +3,7 @@
 import LaylaSDK from '@layla-network/sdk';
 import { createDefaultSettings, mergeSettings } from '../core/engines/cartridges.js';
 import {
+    MEOW_STATIC_PROMPT_RULE,
     buildGeofenceJudgePrompt,
     buildMeowCompilePrompt,
     buildMeowTailContext,
@@ -48,12 +49,35 @@ import {
     updateGroupTelemetry,
 } from '../core/engines/groupChatEngine.js';
 import {
+    buildCompactionPrompt,
     buildFirstPersonMemoryPrompt,
+    estimatePayloadAudit,
+    estimateTokens,
     formatCanonicalMemoryText,
     formatTimeGapCue,
+    parseCompactionResponse,
     parseFirstPersonMemoryResponse,
     resolveAnchoredStartIndex,
+    shouldCompactThread,
 } from '../core/engines/compactorEngine.js';
+import {
+    estimateCacheHit,
+    getEffectiveNeuralLinkTier,
+    getModelCadenceProfile,
+    getPrefillEstimate,
+    recordLlmTelemetry,
+} from '../core/engines/neuralCadenceEngine.js';
+import {
+    askDecision,
+    getDecisionStatus,
+    initDecisionCapability,
+    isDecisionAvailable,
+    probeDecisionModel,
+} from '../core/engines/decisionChannel.js';
+import {
+    purgeDuplicateMemories,
+    scanDuplicateMemories,
+} from '../core/engines/memoryHygiene.js';
 import {
     applyNonDestructiveCardSync,
     buildLaylaCardPayloadFromCharacter,
@@ -375,7 +399,45 @@ export function createLaylaHost() {
         },
         isStreaming: false,
         streamingText: '',
+        engineError: null,
+        streamTelemetry: null,
+        kvAudit: null,
+        oobActivity: null,
+        decisionStatus: getDecisionStatus(),
         toast: '',
+    };
+
+    const setStreamFreeze = (active) => {
+        if (typeof document === 'undefined' || !document.body?.classList) return;
+        try {
+            document.body.classList.toggle('gc-stream-freeze', Boolean(active));
+        } catch { /* ignore */ }
+    };
+
+    let executionContextInfo = null;
+    let oobInflightCount = 0;
+    const inFlightYieldControllers = new Set();
+    const sessionFrozenAnchors = new Map();
+    const lastSentWearingByThread = new Map();
+    const warmCacheByThread = new Map();
+    const lastSystemPromptHashByThread = new Map();
+    const hashPromptFast = (str = '') => {
+        let h = 2166136261;
+        const s = String(str || '');
+        for (let i = 0; i < s.length; i += 1) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(16);
+    };
+    const isLocalInferenceTier = () => {
+        const mode = state.settings.neuralLinkMode || 'auto';
+        const engine = state.settings.selectedLlmEngine || 'Default (Auto)';
+        if (mode === 'local') return true;
+        if (mode === 'cloud') return false;
+        if (executionContextInfo && typeof executionContextInfo.isLocal === 'boolean') return executionContextInfo.isLocal;
+        if (/local|gguf|q4|q5|q6|q8|llama|mistral|qwen|gemma|vulkan|opencl|cpu/i.test(engine)) return true;
+        return getEffectiveNeuralLinkTier(engine, mode) === 'local';
     };
 
     // Pooled Discord-style group chat runtime state
@@ -652,9 +714,15 @@ export function createLaylaHost() {
         if (!state.settings.ramReliefEnabled || !sdk?.utils?.unloadModel) return;
         ramReliefTimer = setTimeout(() => {
             ramReliefTimer = null;
-            if (!state.settings.ramReliefEnabled || isMainTurnActive() || state.isStreaming) return;
+            if (!state.settings.ramReliefEnabled || isMainTurnActive() || state.isStreaming || oobInflightCount > 0) {
+                console.log('[RAM] Deferred unloadModel (active turn or OOB in flight)');
+                return;
+            }
             if (groupSpooling.size > 0) return;
-            try { sdk?.utils?.unloadModel?.(); } catch { /* ignore */ }
+            try {
+                console.log('[RAM] Idle RAM relief: calling unloadModel()');
+                sdk?.utils?.unloadModel?.();
+            } catch { /* ignore */ }
         }, ramReliefMs);
         ramReliefTimer.unref?.();
     };
@@ -960,6 +1028,13 @@ export function createLaylaHost() {
 
     const holdOobLaneForMainTurn = () => {
         mainLaneBusyUntil = Date.now() + MAIN_TURN_HOLD_EXPIRE_MS;
+        if (inFlightYieldControllers.size > 0) {
+            console.log(`[OOB] YIELD TO MASTER — aborting ${inFlightYieldControllers.size} in-flight OOB task(s)`);
+            for (const ctrl of inFlightYieldControllers) {
+                try { ctrl.abort(); } catch { /* ignore */ }
+            }
+            inFlightYieldControllers.clear();
+        }
     };
 
     const releaseOobLaneForMainTurn = () => {
@@ -994,63 +1069,80 @@ export function createLaylaHost() {
                 return { ok: false, text: '', raw: '', error: 'yielded_to_main', latencyMs: Date.now() - startedOverall, attempts: [] };
             }
             oobLastRunAt.set(cdKey, Date.now());
+            oobInflightCount += 1;
+            state.oobActivity = { kind, active: true, startedAt: Date.now() };
+            notifyOnly();
             const attempts = [];
             let curPrompt = String(prompt || '');
             let curMaxTokens = Math.max(256, Number(maxTokens) || 768);
             let lastError = 'empty_reply';
             let lastRaw = '';
 
-            for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-                if (!OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive()) {
-                    lastError = 'yielded_to_main';
-                    break;
-                }
-                const t0 = Date.now();
-                const ctrl = new AbortController();
-                let timedOut = false;
-                const timer = setTimeout(() => {
-                    timedOut = true;
-                    try { ctrl.abort(); } catch { /* ignore */ }
-                }, effectiveTimeout);
-                timer.unref?.();
-
-                try {
-                    const raw = await callLlm([{ role: 'user', content: curPrompt }], {
-                        maxTokens: curMaxTokens,
-                        temperature,
-                        isOob: true,
-                        signal: ctrl.signal,
-                        jsonSchema,
-                    });
+            try {
+                for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
                     if (!OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive()) {
                         lastError = 'yielded_to_main';
-                        attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
                         break;
                     }
-                    lastRaw = String(raw || '');
-                    const cleaned = stripOobReasoning(lastRaw);
-                    const valid = Boolean(cleaned) && (typeof validate !== 'function' || Boolean(validate(cleaned)));
-                    const latencyMs = Date.now() - t0;
-                    if (valid) {
-                        attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: true, error: '', latencyMs });
-                        return { ok: true, text: cleaned, raw: lastRaw, error: '', latencyMs: Date.now() - startedOverall, attempts };
+                    const t0 = Date.now();
+                    const ctrl = new AbortController();
+                    const isYieldable = !OOB_PROTECTED_KINDS.has(kind);
+                    if (isYieldable) inFlightYieldControllers.add(ctrl);
+                    let timedOut = false;
+                    const timer = setTimeout(() => {
+                        timedOut = true;
+                        try { ctrl.abort(); } catch { /* ignore */ }
+                    }, effectiveTimeout);
+                    timer.unref?.();
+
+                    try {
+                        const raw = await callLlm([{ role: 'user', content: curPrompt }], {
+                            maxTokens: curMaxTokens,
+                            temperature,
+                            isOob: true,
+                            signal: ctrl.signal,
+                            jsonSchema,
+                        });
+                        if (isYieldable && isMainTurnActive()) {
+                            lastError = 'yielded_to_main';
+                            attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
+                            break;
+                        }
+                        lastRaw = String(raw || '');
+                        const cleaned = stripOobReasoning(lastRaw);
+                        const valid = Boolean(cleaned) && (typeof validate !== 'function' || Boolean(validate(cleaned)));
+                        const latencyMs = Date.now() - t0;
+                        if (valid) {
+                            attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: true, error: '', latencyMs });
+                            console.log(`[OOB] ${kind} OK (${latencyMs}ms, attempt ${attempt + 1})`);
+                            return { ok: true, text: cleaned, raw: lastRaw, error: '', latencyMs: Date.now() - startedOverall, attempts };
+                        }
+                        lastError = cleaned ? 'invalid_format' : 'empty_reply';
+                        attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs });
+                        console.log(`[OOB] ${kind} retry (${lastError}, ${latencyMs}ms)`);
+                    } catch (err) {
+                        const yielded = isYieldable && isMainTurnActive();
+                        lastError = yielded
+                            ? 'yielded_to_main'
+                            : (timedOut ? 'timeout' : (err?.name === 'AbortError' || err?.name === 'LaylaAbortError' ? 'aborted' : String(err?.message || err || 'oob_error')));
+                        attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
+                        console.log(`[OOB] ${kind} error: ${lastError} (${Date.now() - t0}ms)`);
+                        if (yielded || lastError === 'aborted') break;
+                    } finally {
+                        clearTimeout(timer);
+                        if (isYieldable) inFlightYieldControllers.delete(ctrl);
                     }
-                    lastError = cleaned ? 'invalid_format' : 'empty_reply';
-                    attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs });
-                } catch (err) {
-                    const yielded = !OOB_PROTECTED_KINDS.has(kind) && isMainTurnActive();
-                    lastError = yielded
-                        ? 'yielded_to_main'
-                        : (timedOut ? 'timeout' : (err?.name === 'AbortError' || err?.name === 'LaylaAbortError' ? 'aborted' : String(err?.message || err || 'oob_error')));
-                    attempts.push({ provider: 'layla', model: kind, lane: 'oob', ok: false, error: lastError, latencyMs: Date.now() - t0 });
-                    if (yielded || lastError === 'aborted') break;
-                } finally {
-                    clearTimeout(timer);
+                    curMaxTokens = Math.min(4096, Math.max(1024, curMaxTokens * 2));
+                    curPrompt = `${String(prompt || '')}\n\n[RETRY: Keep internal reasoning brief and output ONLY the requested answer immediately.]`;
                 }
-                curMaxTokens = Math.min(4096, Math.max(1024, curMaxTokens * 2));
-                curPrompt = `${String(prompt || '')}\n\n[RETRY: Keep internal reasoning brief and output ONLY the requested answer immediately.]`;
+                return { ok: false, text: '', raw: lastRaw, error: lastError, latencyMs: Date.now() - startedOverall, attempts };
+            } finally {
+                oobInflightCount = Math.max(0, oobInflightCount - 1);
+                if (oobInflightCount === 0) {
+                    state.oobActivity = null;
+                    notifyOnly();
+                }
             }
-            return { ok: false, text: '', raw: lastRaw, error: lastError, latencyMs: Date.now() - startedOverall, attempts };
         };
 
         const p = oobChain.then(exec, exec);
@@ -1283,6 +1375,7 @@ export function createLaylaHost() {
                 wantFlux,
                 fluxTokenBudget: budgets.tier,
                 style,
+                nativeOob: true,
                 customInstructions: imgSettings.customOobPromptInstructions,
             });
             const res = await runOobWithRetry(ask.message, {
@@ -1409,43 +1502,61 @@ export function createLaylaHost() {
         const oobTrace = [...(assistantMsg.oobTrace || [])];
         if (state.settings.slottedCartridges?.meow && state.settings.meowGeofenceJudge) {
             const diag = computeMeowDiagnostic(char);
-            const prompt = buildGeofenceJudgePrompt({
-                characterName: char.name,
-                scheduledPlace: diag.scheduledPlace,
-                currentLocation: diag.liveLocation?.place || '',
-                recentMessages: thread.messages.slice(-6),
-                currentText: assistantMsg.content,
-            });
-            const res = await runOobWithRetry(prompt, {
-                kind: 'geofence',
-                scopeKey: char.id,
-                jsonSchema: GEOFENCE_JSON_SCHEMA,
-                maxTokens: 512,
-                temperature: 0.1,
-                maxRetries: 1,
-                validate: (t) => /\{[\s\S]*\}/.test(t),
-            });
-            if (res.error !== 'cooldown' && res.error !== 'yielded_to_main') {
-                oobTrace.push({
-                    kind: 'geofence',
-                    ok: res.ok,
-                    latencyMs: res.latencyMs,
-                    prompt,
-                    reply: res.ok ? res.text : res.raw,
-                    error: res.ok ? '' : res.error,
-                    attempts: res.attempts,
+            const useDecision = state.settings.enableDecisionModels !== false && isDecisionAvailable();
+            let decidedSame = false;
+            if (useDecision && diag.scheduledPlace && diag.liveLocation?.place) {
+                const dRes = await askDecision('locationReconcile', {
+                    routineProse: diag.expectedRoutine || '',
+                    schedPlace: diag.scheduledPlace,
+                    ping: diag.liveLocation.place,
+                    recentExcerpt: assistantMsg.content || '',
+                    canonicalHint: diag.scheduledPlace,
                 });
+                if (dRes.ok && dRes.data?.verdict === 'same') {
+                    decidedSame = true;
+                    console.log(`[MEOW] Decision fast-path reconciled ${char.name} -> ${diag.scheduledPlace}`);
+                }
             }
-            if (res.ok) {
-                const parsed = parseGeofenceJudgeResponse(res.text);
-                if (parsed.moved && parsed.place) {
-                    const cIdx = state.characters.findIndex((c) => c.id === char.id);
-                    if (cIdx >= 0) {
-                        state.characters[cIdx] = {
-                            ...state.characters[cIdx],
-                            liveLocation: { place: parsed.place, source: 'geofence', timestamp: Date.now() },
-                        };
-                        clearSceneCacheForCharacter(char.id);
+            if (!decidedSame) {
+                const prompt = buildGeofenceJudgePrompt({
+                    characterName: char.name,
+                    scheduledPlace: diag.scheduledPlace,
+                    currentLocation: diag.liveLocation?.place || '',
+                    recentMessages: thread.messages.slice(-6),
+                    currentText: assistantMsg.content,
+                });
+                const res = await runOobWithRetry(prompt, {
+                    kind: 'geofence',
+                    scopeKey: char.id,
+                    jsonSchema: GEOFENCE_JSON_SCHEMA,
+                    maxTokens: 512,
+                    temperature: 0.1,
+                    maxRetries: 1,
+                    validate: (t) => /\{[\s\S]*\}/.test(t),
+                });
+                if (res.error !== 'cooldown' && res.error !== 'yielded_to_main') {
+                    oobTrace.push({
+                        kind: 'geofence',
+                        ok: res.ok,
+                        latencyMs: res.latencyMs,
+                        prompt,
+                        reply: res.ok ? res.text : res.raw,
+                        error: res.ok ? '' : res.error,
+                        attempts: res.attempts,
+                    });
+                }
+                if (res.ok) {
+                    const parsed = parseGeofenceJudgeResponse(res.text);
+                    if (parsed.moved && parsed.place) {
+                        const cIdx = state.characters.findIndex((c) => c.id === char.id);
+                        if (cIdx >= 0) {
+                            state.characters[cIdx] = {
+                                ...state.characters[cIdx],
+                                liveLocation: { place: parsed.place, source: 'geofence', timestamp: Date.now() },
+                            };
+                            clearSceneCacheForCharacter(char.id);
+                            console.log(`[MEOW] Geofence moved ${char.name} -> ${parsed.place}`);
+                        }
                     }
                 }
             }
@@ -1511,6 +1622,15 @@ export function createLaylaHost() {
             const excerpt = thread.messages.slice(-10)
                 .map((m) => `${m.role === 'user' ? (state.settings.userName || 'Master') : char.name}: ${String(m.content || '').slice(0, 280)}`)
                 .join('\n');
+            let skipSoulGrowth = false;
+            if (!assistantMsg.journalIntentHint && state.settings.enableDecisionModels !== false && isDecisionAvailable()) {
+                const sgGate = await askDecision('soulGrowthPregate', { recentExcerpt: excerpt });
+                if (sgGate.ok && sgGate.data?.warrant === false) {
+                    skipSoulGrowth = true;
+                    console.log(`[SOUL] Decision pregate skipped soulGrowth (${char.name}, score=${sgGate.data.score})`);
+                }
+            }
+            if (!skipSoulGrowth) {
             const existingJ = (state.journalByChar[char.id] || []).slice(0, 5).map((j) => j.text || j.content || '');
             const existingL = (state.lorebookByChar[char.id] || []).map((l) => l.name || '').filter(Boolean);
             const { systemPrompt: gSys, prompt: gUsr } = buildSoulGrowthPrompt({
@@ -1582,6 +1702,7 @@ export function createLaylaHost() {
                     addToast(`SOUL UPDATED (${char.name})`);
                 }
             }
+            }
         }
 
         // Throttled Cast Sparks / NPC Rolling Profile / Location Auto-Capture (~every 12 turns)
@@ -1593,6 +1714,15 @@ export function createLaylaHost() {
             const excerpt = thread.messages.slice(-12)
                 .map((m) => `${m.role === 'user' ? (state.settings.userName || 'Master') : char.name}: ${String(m.content || '').slice(0, 260)}`)
                 .join('\n');
+            let skipCast = false;
+            if (state.settings.enableDecisionModels !== false && isDecisionAvailable()) {
+                const castGate = await askDecision('castPregate', { recentExcerpt: excerpt });
+                if (castGate.ok && castGate.data?.warrant === false) {
+                    skipCast = true;
+                    console.log(`[SOUL] Decision pregate skipped castExtract (${char.name}, score=${castGate.data.score})`);
+                }
+            }
+            if (!skipCast) {
             const { systemPrompt: cSys, prompt: cUsr } = buildCastAndLocationPrompt({
                 charName: char.name,
                 userName: state.settings.userName || 'Master',
@@ -1644,6 +1774,41 @@ export function createLaylaHost() {
                 if (loreChanged) {
                     state.lorebookByChar[char.id] = nextLore;
                     pushLiveSync({ loreCharIds: [char.id] });
+                }
+            }
+            }
+        }
+
+        // Cloud-only chunk compaction — on warm local Layla, let native llama.cpp context shift run undisturbed.
+        if (state.settings.sessionCompactorEnabled !== false && !(isLocalInferenceTier() && warmCacheByThread.get(thread.id))) {
+            const cmp = shouldCompactThread(thread.messages, {
+                softFloor: 16,
+                hardCeiling: isLocalInferenceTier() ? 36 : 50,
+                anchoredStart: thread.anchoredStart || 0,
+            });
+            if (cmp.shouldCompact && cmp.compactEndIndex > (thread.anchoredStart || 0)) {
+                const seg = thread.messages.slice(thread.anchoredStart || 0, cmp.compactEndIndex);
+                const cmpPrompt = buildCompactionPrompt({
+                    existingSummary: thread.summary || '',
+                    messages: seg,
+                    characterName: char.name,
+                });
+                const cmpRes = await runOobWithRetry(cmpPrompt, {
+                    kind: 'oob',
+                    scopeKey: `${char.id}:compact`,
+                    maxTokens: 512,
+                    temperature: 0.25,
+                    maxRetries: 0,
+                });
+                if (cmpRes.ok) {
+                    const summaryText = parseCompactionResponse(cmpRes.text);
+                    if (summaryText) {
+                        thread.summary = summaryText;
+                        thread.anchoredStart = cmp.compactEndIndex;
+                        warmCacheByThread.delete(thread.id);
+                        sessionFrozenAnchors.delete(thread.id);
+                        console.log(`[PayloadAudit] Compacted thread ${thread.id} up to msg #${cmp.compactEndIndex}`);
+                    }
                 }
             }
         }
@@ -2394,16 +2559,17 @@ export function createLaylaHost() {
         } else if (msg.type === BRIDGE_MSG.RPC_OOB_ASK && bs.exposeLlm !== false) {
             const requestId = msg.requestId || msg.id || '';
             const requestedEngine = String(msg.engine || msg.model || '').trim();
+            const prevEngine = state.settings?.selectedLlmEngine || 'Default (Auto)';
+            let switchedEngine = false;
             logBridge(`OOB RPC (${requestId}${requestedEngine ? ` · ${requestedEngine}` : ''})`);
             try {
                 const client = await ensureSdk();
-                if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default') {
+                if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default' && requestedEngine !== prevEngine) {
                     try {
                         if (client?.chat?.setInferenceEngine) {
                             const r = await client.chat.setInferenceEngine(requestedEngine);
-                            if (r && r.success === false) {
-                                logBridge(`OOB engine switch warning (${requestedEngine}): ${r.error || 'failed'}`);
-                            }
+                            if (r && r.success !== false) switchedEngine = true;
+                            else logBridge(`OOB engine switch warning (${requestedEngine}): ${r?.error || 'failed'}`);
                         }
                     } catch (engErr) {
                         logBridge(`OOB engine switch error (${requestedEngine}): ${engErr.message}`);
@@ -2438,10 +2604,14 @@ export function createLaylaHost() {
                     requestId,
                     ok: true,
                     text: String(text || ''),
-                    model: requestedEngine || state.settings?.selectedLlmEngine || 'layla-local',
+                    model: requestedEngine || prevEngine || 'layla-local',
                 });
             } catch (err) {
                 sendWireJson({ type: BRIDGE_MSG.RPC_OOB_RESULT, requestId, ok: false, error: err.message });
+            } finally {
+                if (switchedEngine && sdk?.chat?.setInferenceEngine) {
+                    try { await sdk.chat.setInferenceEngine(prevEngine); } catch { /* ignore */ }
+                }
             }
         } else if (msg.type === BRIDGE_MSG.RPC_TTS_GEN && bs.exposeTts !== false) {
             const requestId = msg.requestId || msg.id || '';
@@ -2464,16 +2634,17 @@ export function createLaylaHost() {
         } else if (msg.type === BRIDGE_MSG.RPC_CHAT_STREAM && bs.exposeLlm !== false) {
             const requestId = msg.requestId || msg.id || '';
             const requestedEngine = String(msg.engine || '').trim();
+            const prevEngine = state.settings?.selectedLlmEngine || 'Default (Auto)';
+            let switchedEngine = false;
             logBridge(`LLM RPC (${requestId}${requestedEngine ? ` · ${requestedEngine}` : ''})`);
             try {
-                if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default') {
+                if (requestedEngine && requestedEngine !== 'Default (Auto)' && requestedEngine !== 'layla-default' && requestedEngine !== prevEngine) {
                     try {
                         const client = await ensureSdk();
                         if (client?.chat?.setInferenceEngine) {
                             const r = await client.chat.setInferenceEngine(requestedEngine);
-                            if (r && r.success === false) {
-                                logBridge(`Engine "${requestedEngine}" unavailable — using active engine.`);
-                            }
+                            if (r && r.success !== false) switchedEngine = true;
+                            else logBridge(`Engine "${requestedEngine}" unavailable — using active engine.`);
                         }
                     } catch (engErr) {
                         logBridge(`Engine switch failed (${requestedEngine}): ${engErr.message}`);
@@ -2490,7 +2661,7 @@ export function createLaylaHost() {
                     type: BRIDGE_MSG.RPC_CHAT_DONE,
                     requestId,
                     rawText,
-                    model: requestedEngine || state.settings.selectedLlmEngine || 'layla-default',
+                    model: requestedEngine || prevEngine || 'layla-default',
                 });
             } catch (err) {
                 sendWireJson({
@@ -2498,6 +2669,10 @@ export function createLaylaHost() {
                     requestId,
                     error: err.message,
                 });
+            } finally {
+                if (switchedEngine && sdk?.chat?.setInferenceEngine) {
+                    try { await sdk.chat.setInferenceEngine(prevEngine); } catch { /* ignore */ }
+                }
             }
         }
     };
@@ -3240,7 +3415,7 @@ export function createLaylaHost() {
             hasTheaterPanel: false,
             hasSoulPanel: false,
             hasBridgeServer: false,
-            hasKvAudit: false,
+            hasKvAudit: true,
         },
         subscribe(fn) {
             listeners.add(fn);
@@ -3281,22 +3456,46 @@ export function createLaylaHost() {
                 dbHydrated = true;
             }
             if (client) {
+                initDecisionCapability(client);
+                if (typeof client.chat?.getExecutionContext === 'function') {
+                    try {
+                        executionContextInfo = await client.chat.getExecutionContext();
+                        console.log('[Boot] Execution context:', JSON.stringify(executionContextInfo));
+                    } catch (ctxErr) {
+                        console.log(`[Boot] getExecutionContext unavailable: ${ctxErr?.message || ctxErr}`);
+                    }
+                }
                 try {
                     const engines = await client.chat?.getInferenceEngines?.();
-                    if (Array.isArray(engines)) state.laylaEngines = engines;
+                    if (Array.isArray(engines)) {
+                        state.laylaEngines = engines;
+                        console.log(`[Boot] Discovered ${engines.length} inference engine(s)`);
+                    }
                     const savedEng = state.settings.selectedLlmEngine;
                     if (savedEng && savedEng !== 'Default (Auto)' && client.chat?.setInferenceEngine) {
                         const r = await client.chat.setInferenceEngine(savedEng);
                         if (!r?.success) {
+                            console.log(`[Boot] Saved engine "${savedEng}" rejected — reverting to Default (Auto)`);
                             state.settings = mergeSettings(state.settings, { selectedLlmEngine: 'Default (Auto)' });
                             persistSettingsNow();
+                        } else {
+                            console.log(`[Boot] Selected inference engine: ${savedEng}`);
                         }
                     }
-                } catch { /* ignore */ }
+                } catch (engErr) {
+                    console.log(`[Boot] Engine init warning: ${engErr?.message || engErr}`);
+                }
                 try {
                     const models = await client.images?.getImageGenerationModels?.();
-                    if (Array.isArray(models)) state.laylaImageModels = models;
+                    if (Array.isArray(models)) {
+                        state.laylaImageModels = models;
+                        console.log(`[Boot] Discovered ${models.length} image model(s)`);
+                    }
                 } catch { /* ignore */ }
+                probeDecisionModel().then((st) => {
+                    state.decisionStatus = st;
+                    notifyOnly();
+                }).catch(() => {});
             }
             sendBridgeHello();
             syncPerchanceBridge();
@@ -3323,6 +3522,12 @@ export function createLaylaHost() {
         updateSettings(patch) {
             const prevAutoSync = state.settings.bridgeSettings?.autoSync !== false;
             if (!dbHydrated) settingsMutatedBeforeHydrate = true;
+            if (patch?.selectedLlmEngine !== undefined && patch.selectedLlmEngine !== state.settings.selectedLlmEngine) {
+                state.engineError = null;
+                warmCacheByThread.clear();
+                lastSystemPromptHashByThread.clear();
+                console.log(`[LLM] Engine changed -> ${patch.selectedLlmEngine} (resetting warm cache & error state)`);
+            }
             state.settings = mergeSettings(state.settings, patch);
             if (patch?.imageSettings) syncPerchanceBridge();
             persistSettingsNow();
@@ -4010,11 +4215,23 @@ export function createLaylaHost() {
                 if (ltmTimer) clearTimeout(ltmTimer);
             }
 
-            const startIdx = resolveAnchoredStartIndex(thread.messages, {
-                maxMessages: state.settings.chatContextLimit || 50,
-                anchoredWindowEnabled: state.settings.anchoredWindowEnabled !== false,
-                existingAnchor: thread.anchoredStart || 0,
-            });
+            const localTier = isLocalInferenceTier();
+            const coldStartCap = state.settings.coldStartMode === 'lean' ? 3 : 6;
+            const prevAnchor = Number(thread.anchoredStart) || 0;
+            let startIdx = prevAnchor;
+            if (localTier && warmCacheByThread.get(thread.id)) {
+                // Respect Layla's native llama.cpp context shifting window — stay strictly append-only!
+                startIdx = Math.max(0, Math.min(prevAnchor, Math.max(0, thread.messages.length - 1)));
+            } else if (prevAnchor === 0 && state.settings.anchoredWindowEnabled !== false && thread.messages.length > coldStartCap) {
+                startIdx = Math.max(0, thread.messages.length - coldStartCap);
+                console.log(`[CacheProbe] Cold-start seed (${state.settings.coldStartMode || 'default'}): startIdx=${startIdx} / ${thread.messages.length}`);
+            } else {
+                startIdx = resolveAnchoredStartIndex(thread.messages, {
+                    maxMessages: state.settings.chatContextLimit || 50,
+                    anchoredWindowEnabled: state.settings.anchoredWindowEnabled !== false,
+                    existingAnchor: prevAnchor,
+                });
+            }
             thread.anchoredStart = startIdx;
             const activeSlice = thread.messages.slice(startIdx);
             const activeContextMemories = activeSlice.flatMap((m) => [
@@ -4111,17 +4328,32 @@ export function createLaylaHost() {
             const loreHits = arbitrated.lore;
             const journalFinal = arbitrated.journal;
             const memFinal = arbitrated.memories;
-            const stableAnchors = soulSlotted
-                ? formatStableSoulAnchors({
-                    character: char,
-                    heartPage: getHeartPageText(char.id),
-                    includeJournalRule: true,
-                })
-                : '';
+            if (loreHits.length || journalFinal.length || memFinal.length) {
+                console.log(`[RecallArbiter] Injected lore=${loreHits.length} mem=${memFinal.length} jrnl=${journalFinal.length}`);
+            }
+            let stableAnchors = '';
+            if (soulSlotted) {
+                if (sessionFrozenAnchors.has(thread.id)) {
+                    stableAnchors = sessionFrozenAnchors.get(thread.id);
+                } else {
+                    stableAnchors = formatStableSoulAnchors({
+                        character: char,
+                        heartPage: getHeartPageText(char.id),
+                        includeJournalRule: true,
+                    });
+                    sessionFrozenAnchors.set(thread.id, stableAnchors);
+                }
+            }
             const scrubMeow = state.settings.meowWardrobeScrubber !== false;
-            const meowTail = (state.settings.slottedCartridges?.meow && state.settings.enableMeowEngine)
-                ? buildMeowTailContext(char, new Date(), Date.now(), { scrub: scrubMeow })
+            const meowActive = Boolean(state.settings.slottedCartridges?.meow && state.settings.enableMeowEngine);
+            const meowDiagNow = meowActive ? computeMeowDiagnostic(char) : null;
+            const prevWearing = lastSentWearingByThread.get(thread.id) || '';
+            const meowTail = meowActive
+                ? buildMeowTailContext(char, new Date(), Date.now(), { scrub: scrubMeow, prevWearing })
                 : '';
+            if (meowDiagNow?.wearing) {
+                lastSentWearingByThread.set(thread.id, meowDiagNow.wearing);
+            }
 
             let explicitDirective = '';
             if (state.settings.slottedCartridges?.late_night) {
@@ -4165,6 +4397,7 @@ export function createLaylaHost() {
                 char.scenario ? `Scenario: ${expandMacros(char.scenario)}` : '',
                 state.settings.userName ? `User: ${state.settings.userName}${state.settings.userBio ? ` — ${state.settings.userBio}` : ''}` : '',
                 buildNarrationDirective({ style: state.settings.chatStyleMode, person: state.settings.narrationPerson, charName: char.name }),
+                meowActive ? MEOW_STATIC_PROMPT_RULE : '',
                 soulFilesBlock,
                 stableAnchors,
                 consentMode !== 'off' && consentMode !== 'manual' ? PHOTO_CONTRACT_OOB : '',
@@ -4203,28 +4436,118 @@ export function createLaylaHost() {
                 ...windowMsgs,
             ];
 
+            const activeEngineKey = state.settings.selectedLlmEngine || 'Default (Auto)';
+            const sysHash = hashPromptFast(systemPrompt);
+            const prevSysHash = lastSystemPromptHashByThread.get(thread.id) || '';
+            const cacheVerdict = !prevSysHash ? 'COLD' : (prevSysHash === sysHash ? 'HIT' : 'BUST');
+            lastSystemPromptHashByThread.set(thread.id, sysHash);
+
+            const kvAudit = estimatePayloadAudit({
+                systemPrompt,
+                messages: thread.messages,
+                anchoredStart: startIdx,
+                hardCeiling: localTier ? 36 : 50,
+            });
+            state.kvAudit = { ...kvAudit, cacheVerdict, isLocal: localTier, at: Date.now() };
+            const totalPromptChars = systemPrompt.length + windowMsgs.reduce((s, m) => s + String(m.content || '').length, 0);
+            const prefillEst = getPrefillEstimate(activeEngineKey);
+            const estPrefillMs = (prefillEst && prefillEst.charsPerSec > 0)
+                ? Math.round((totalPromptChars / prefillEst.charsPerSec) * 1000)
+                : 4000;
+            console.log(`[PayloadAudit] prefix=${kvAudit.prefixTokens}t tail=${kvAudit.tailTokens}t total=${kvAudit.totalTokens}t active=${kvAudit.activeMessages} anchor=${startIdx}`);
+            console.log(`[CacheProbe] verdict=${cacheVerdict} tier=${localTier ? 'local' : 'cloud'} estPrefill=${estPrefillMs}ms`);
+
+            const turnStartMs = Date.now();
+            let firstTokMs = 0;
+            let streamedChars = 0;
+            let lastTelemetryEmit = 0;
+            state.streamTelemetry = {
+                active: true,
+                phase: 'prefill',
+                charName: char.name,
+                startTime: turnStartMs,
+                prefillChars: totalPromptChars,
+                estPrefillMs,
+                totalChars: 0,
+                liveTokPerSec: 0,
+                cacheVerdict,
+                isLocal: localTier,
+            };
+            setStreamFreeze(true);
+            notifyOnly();
+
             let rawReply = '';
+            let isEngineErrorTurn = false;
             const proseFilter = createProseStreamFilter();
             try {
                 rawReply = await callLlm(llmMessages, {
                     maxTokens: 512,
                     temperature: 0.88,
                     onDelta: (tok) => {
+                        const now = Date.now();
+                        if (!firstTokMs) {
+                            firstTokMs = now;
+                            state.streamTelemetry = {
+                                ...state.streamTelemetry,
+                                phase: 'streaming',
+                                firstTokTime: now,
+                            };
+                        }
+                        streamedChars += String(tok || '').length;
                         const visible = proseFilter.push(tok);
                         if (visible) {
                             state.streamingText += visible;
+                        }
+                        if (visible || now - lastTelemetryEmit >= 120) {
+                            lastTelemetryEmit = now;
+                            const genSec = Math.max(0.25, (now - firstTokMs) / 1000);
+                            state.streamTelemetry = {
+                                ...state.streamTelemetry,
+                                phase: 'streaming',
+                                totalChars: streamedChars,
+                                liveTokPerSec: Math.round(((streamedChars / 3.8) / genSec) * 10) / 10,
+                            };
                             notifyOnly();
                         }
                     },
                 });
                 const tailVisible = proseFilter.flush();
                 if (tailVisible) state.streamingText += tailVisible;
+                const turnDurMs = Date.now() - turnStartMs;
+                const measuredPrefillMs = firstTokMs ? (firstTokMs - turnStartMs) : null;
+                if (measuredPrefillMs) {
+                    const hitRes = estimateCacheHit(activeEngineKey, { prefillMs: measuredPrefillMs, totalChars: totalPromptChars });
+                    console.log(`[CacheProbe] measured TTFT=${measuredPrefillMs}ms -> ${hitRes.verdict} (ratio=${hitRes.ratio})`);
+                }
+                warmCacheByThread.set(thread.id, true);
+                recordLlmTelemetry(activeEngineKey, {
+                    durationMs: turnDurMs,
+                    charCount: streamedChars || String(rawReply || '').length,
+                    prefillMs: measuredPrefillMs,
+                    prefillChars: totalPromptChars,
+                });
+                if (state.engineError) state.engineError = null;
             } catch (err) {
-                rawReply = `*signal interrupted: ${err.message}*`;
+                const errMsg = String(err?.message || err || 'unknown_error');
+                isEngineErrorTurn = /failed to load model|invalid device:|opencl|vulkan.*error|cuda.*error/i.test(errMsg);
+                if (isEngineErrorTurn) {
+                    const isOpenCl = /invalid device:\s*opencl/i.test(errMsg);
+                    state.engineError = {
+                        message: errMsg,
+                        hint: isOpenCl
+                            ? 'Saved Layla engine preset uses OpenCL, which this device rejects. Switch engine to Vulkan or CPU and tap RESET.'
+                            : 'Local model failed to load. Check Layla engine backend (Vulkan/CPU) or pick another model.',
+                        timestamp: Date.now(),
+                    };
+                    console.log(`[LLM] ENGINE ERROR detected (${errMsg}) — suppressing OOB side effects`);
+                }
+                rawReply = `*signal interrupted: ${errMsg}*`;
             } finally {
                 releaseOobLaneForMainTurn();
+                setStreamFreeze(false);
                 state.isStreaming = false;
                 state.streamingText = '';
+                state.streamTelemetry = null;
             }
 
             const { text: withoutThink, reasoning } = stripThinkingBlocks(rawReply);
@@ -4282,6 +4605,9 @@ export function createLaylaHost() {
             emit();
             pushLiveSync({ threads: [thread] });
 
+            if (isEngineErrorTurn) {
+                return;
+            }
             if (decision.send && consentMode !== 'ask') {
                 await sendImageForMessage(thread, assistantMsg.id, char, env.hint);
             }
@@ -5022,6 +5348,29 @@ export function createLaylaHost() {
             persistSettingsNow();
             notifyOnly();
             return true;
+        },
+        resetEngineError() {
+            state.engineError = null;
+            warmCacheByThread.clear();
+            lastSystemPromptHashByThread.clear();
+            console.log('[LLM] Cleared engineError state & reset warm cache markers');
+            emit();
+        },
+        async scanLaylaDuplicateMemories(charIds = null) {
+            const client = await ensureSdk();
+            const targetIds = Array.isArray(charIds) && charIds.length > 0
+                ? charIds
+                : [...new Set(state.characters.map((c) => resolveLaylaCharacterId(c)).filter(Boolean))];
+            const res = await scanDuplicateMemories(client, targetIds, normalizeMemoryCompareKey);
+            console.log(`[RAM] LTM duplicate scan: scanned=${res.scanned} dupes=${res.duplicateCount}`);
+            return res;
+        },
+        async purgeLaylaDuplicateMemories(ids = []) {
+            const client = await ensureSdk();
+            const res = await purgeDuplicateMemories(client, ids);
+            console.log(`[RAM] LTM duplicate purge: deleted=${res.deleted}`);
+            if (res.ok && res.deleted > 0) addToast(`Purged ${res.deleted} duplicate LTM memor${res.deleted === 1 ? 'y' : 'ies'}`);
+            return res;
         },
     };
 

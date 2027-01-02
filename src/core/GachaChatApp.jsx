@@ -99,7 +99,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         return () => window.removeEventListener('resize', onResize);
     }, []);
 
-    const currentAppVersion = host?.platform === 'vscode-den' ? '0.44.0' : GACHACHAT_VERSION;
+    const currentAppVersion = host?.platform === 'vscode-den' ? '0.44.1' : GACHACHAT_VERSION;
 
     // Auto-show M.I.K.A. Proxy Getting Started on first boot, or What's New once per version update
     useEffect(() => {
@@ -359,6 +359,7 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
         <div
             className={appClassNames}
             data-gc-theme={themeId}
+            data-platform={host?.platform || 'layla'}
             style={visualVars}
         >
             {screen === 'bridge' && (
@@ -467,6 +468,9 @@ export default function GachaChatApp({ host, layoutMode = 'auto' }) {
                             messages={activeMessages}
                             isStreaming={state.isStreaming}
                             streamingText={state.streamingText}
+                            streamTelemetry={state.streamTelemetry || null}
+                            engineError={state.engineError || null}
+                            oobActivity={state.oobActivity || null}
                             groupActivity={activeGroup ? (state.groupActivityById?.[activeGroup.id] || null) : null}
                             settings={state.settings}
                             kvAudit={state.kvAudit}

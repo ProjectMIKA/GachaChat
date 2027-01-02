@@ -423,16 +423,20 @@ export default function SettingsTerminal({
                         <div className="gc-settings-section-title">&gt; QUICK_LOADOUT_PRESETS</div>
                         <div className="gc-card">
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6, marginBottom: 10 }}>
-                                {Object.entries(BUILT_IN_PRESETS).map(([key, p]) => (
-                                    <button
-                                        key={key}
-                                        type="button"
-                                        className={`gc-btn ${settings.activePresetId === key ? '' : 'gc-btn-ghost'}`}
-                                        onClick={() => handleApplyPreset(key, p.settings)}
-                                    >
-                                        {p.label}
-                                    </button>
-                                ))}
+                                {Object.entries(BUILT_IN_PRESETS).map(([key, p]) => {
+                                    const label = (key === 'GACHACHAT' && caps.hasBridgeServer) ? "★ MIKA'S DEN" : p.label;
+                                    return (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            className={`gc-btn ${settings.activePresetId === key ? '' : 'gc-btn-ghost'}`}
+                                            title={p.desc || ''}
+                                            onClick={() => handleApplyPreset(key, p.settings)}
+                                        >
+                                            {label}
+                                        </button>
+                                    );
+                                })}
                             </div>
                             {Object.keys(settings.customPresets || {}).length > 0 && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 10 }}>
@@ -1076,11 +1080,11 @@ export default function SettingsTerminal({
                             </>
                         )}
 
-                        {caps.hasKvAudit && (
+                        {(caps.hasKvAudit || kvAudit) && (
                             <>
-                                <div className="gc-settings-section-title">&gt; SMART_KV_CACHE_AUDIT (DEN)</div>
+                                <div className="gc-settings-section-title">&gt; SMART_KV_CACHE_AUDIT ({caps.hasBridgeServer ? 'DEN' : 'LAYLA'})</div>
                                 <div className="gc-card gc-mono" style={{ fontSize: 10.5, lineHeight: 1.65 }}>
-                                    <div>ANCHORED START: {kvAudit?.anchoredStart ?? 0} · COMPACTED: {kvAudit?.compactedMessages ?? 0} msgs</div>
+                                    <div>ANCHORED START: {kvAudit?.anchoredStart ?? 0} · COMPACTED: {kvAudit?.compactedMessages ?? 0} msgs{kvAudit?.cacheVerdict ? ` · ${kvAudit.cacheVerdict}` : ''}</div>
                                     <div>PREFIX: ~{kvAudit?.prefixTokens ?? 0}t · TAIL: ~{kvAudit?.tailTokens ?? 0}t · TOTAL: ~{kvAudit?.totalTokens ?? 0}t</div>
                                     <div style={{ color: 'var(--gc-primary)' }}>NEXT COMPACTION IN: {kvAudit?.messagesUntilCompact ?? '--'} msgs</div>
                                 </div>
@@ -1401,7 +1405,28 @@ export default function SettingsTerminal({
                                     </label>
                                     <ToggleRow label="Lorebook Keyword Injection" checked={settings.lorebookEnabled !== false} onChange={(v) => setPatch({ lorebookEnabled: v })} />
                                     <ToggleRow label="Passive MOOD Badge" desc="Display-only mood indicator replacing SYNC. Never alters prompts." checked={settings.moodBadgeEnabled !== false} onChange={(v) => setPatch({ moodBadgeEnabled: v })} />
-                                    <button type="button" className="gc-btn" style={{ marginTop: 8, width: '100%' }} onClick={() => host.soulPurgeDuplicates?.()}>
+                                    <button
+                                        type="button"
+                                        className="gc-btn"
+                                        style={{ marginTop: 8, width: '100%' }}
+                                        onClick={async () => {
+                                            if (typeof host.scanLaylaDuplicateMemories === 'function') {
+                                                const scan = await host.scanLaylaDuplicateMemories();
+                                                if (!scan?.ok) {
+                                                    onToast?.('LTM scan unavailable on this host');
+                                                    return;
+                                                }
+                                                if (scan.duplicateCount === 0) {
+                                                    onToast?.(`Scanned ${scan.scanned} memories — 0 duplicates!`);
+                                                    return;
+                                                }
+                                                const ok = typeof window !== 'undefined' ? window.confirm(`Found ${scan.duplicateCount} duplicate LTM memor${scan.duplicateCount === 1 ? 'y' : 'ies'} across ${scan.scanned} records. Purge duplicates (oldest kept)?`) : false;
+                                                if (ok) await host.purgeLaylaDuplicateMemories?.(scan.duplicateIds);
+                                            } else {
+                                                host.soulPurgeDuplicates?.();
+                                            }
+                                        }}
+                                    >
                                         &gt; SCAN_&_PURGE_DUPLICATE_MEMORIES
                                     </button>
                                 </div>

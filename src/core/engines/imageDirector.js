@@ -747,11 +747,8 @@ export function createProseStreamFilter({ onReasoning, rawStream = false } = {})
 
 export const PHOTO_CONTRACT_OOB = [
     '[IMAGE SHARING]',
-    'You can share a visual moment, snapshot, or selfie from the scene when it feels right — most turns are just normal conversation without images.',
-    '- Normal message (no image): append <send_image>false</send_image> at the very end of your response.',
-    '- Sharing an image (when asked, when showing what you are doing, or when a moment genuinely calls for it): append <send_image>true</send_image> at the very end of your response. The camera desk handles the image tags — do NOT write tags, prompts, or camera directions yourself.',
-    '- AGREEMENT: never describe sending or showing an image unless you output <send_image>true</send_image>.',
-    '- NEVER write <System_Event> tags or "Shared an image depicting:" lines — ONLY use <send_image>true</send_image> to send a photo.',
+    'Append <send_image>false</send_image> on normal turns, or <send_image>true</send_image> when asked/showing a visual moment.',
+    'Do NOT write image tags, prompts, or <System_Event> receipts — the camera desk handles tags.',
 ].join('\n');
 
 // ─── Photo Envelope & Consent Gate ────────────────────────────────────────────
@@ -1657,6 +1654,7 @@ export function buildOobPhotoTagsAsk({
     fluxTokenBudget = 256,
     style = PROMPTING_STYLES.DANBOORU,
     customInstructions = '',
+    nativeOob = false,
 } = {}) {
     const b = budgets || resolveImageBudgets(null);
     const guidance = buildDeepTagGuidance(b);
@@ -1678,7 +1676,9 @@ export function buildOobPhotoTagsAsk({
             : 'MANDATORY BASELINE: EXTREME. Depict bold, explicit NSFW nudity, poses, and expressions matching the scene.';
     }
 
-    const dialogueBlock = String(recentExcerpt || '').trim() || formatRecentDialogueForDirector(recentMessages, 6);
+    const excerptCap = nativeOob ? 450 : 900;
+    const rawDialogue = String(recentExcerpt || '').trim() || formatRecentDialogueForDirector(recentMessages, nativeOob ? 3 : 6);
+    const dialogueBlock = rawDialogue.length > excerptCap ? rawDialogue.slice(-excerptCap) : rawDialogue;
     const undress = resolveSceneUndressState({
         recentText: `${dialogueBlock} ${hint || ''}`,
         explicitMode: level,
@@ -1772,19 +1772,20 @@ export function buildOobPhotoTagsAsk({
     if (wantFlux) schemaShape.flux_prompt = 'vivid natural English prose matching the scene';
 
     const message = [
-        level >= 2 ? 'PRIVATE ADULT ROLEPLAY CAMERA DESK (CONSENTING ADULTS, AUTHORIZED BY USER SETTING).' : '',
-        `[SIDE-CHANNEL TASK — invisible to ${name}, NOT part of the chat]`,
-        `You are the OOB Photo Director translating the live scene between ${name} and ${userName} into an accurate image prompt.`,
-        'CONTEXT IS KING: read the Recent Dialogue carefully and capture what is ACTUALLY happening right now.',
-        'IDENTITY LOCK: in tag fields (outfit/pose_and_expression/environment/deep), NEVER output hair color, eye color, species ears/tail, or face shape (undress/anatomy tags ARE allowed when the Attire Rule & dialogue call for them).',
+        level >= 2 ? 'PRIVATE ADULT ROLEPLAY CAMERA DESK (CONSENTING ADULTS).' : '',
+        `[SIDE-CHANNEL TASK — invisible to ${name}]`,
+        nativeOob
+            ? `Translate the live scene above between ${name} and ${userName} into accurate image tags.`
+            : `You are the OOB Photo Director translating the live scene between ${name} and ${userName} into an accurate image prompt.`,
+        'IDENTITY LOCK: NEVER output hair color, eye color, species ears/tail, face shape, stock filler, phones (unless posed), or 1girl/1boy in tag fields.',
         guidance.depthRule || '',
-        'NO stock filler, NO phones/smartphones unless explicitly posed with one, NO 1girl/1boy in tag fields.',
         anchorLines.length > 0 ? `Scene anchors:\n${anchorLines.join('\n')}` : '',
         `Attire rule: ${attireRule}`,
-        `Recent dialogue:\n${dialogueBlock || '(none)'}`,
+        dialogueBlock ? `Recent dialogue:\n${dialogueBlock}` : '',
         wantFlux ? `FLUX / PROSE DIRECTIVE:\n${fluxAsk}` : '',
-        `Reply ONLY with valid JSON matching:\n${JSON.stringify(schemaShape)}`,
-        'Keep internal reasoning brief (1-2 sentences) and emit the JSON immediately.',
+        nativeOob
+            ? `Reply ONLY with JSON matching the schema.`
+            : `Reply ONLY with valid JSON matching:\n${JSON.stringify(schemaShape)}`,
     ].filter(Boolean).join('\n\n');
 
     const jsonSchema = {

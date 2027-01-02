@@ -26,7 +26,14 @@ test('built-in loadout presets and default settings', () => {
     assert.equal(def.quickRepliesEnabled, false);
     assert.equal(def.bootBridgeIntercept, false);
     assert.equal(countSlottedCartridges(BUILT_IN_PRESETS.IMMERSIVE.settings.slottedCartridges), 6);
-    assert.equal(countSlottedCartridges(BUILT_IN_PRESETS.LOCAL_ECO.settings.slottedCartridges), 2);
+    assert.equal(countSlottedCartridges(BUILT_IN_PRESETS.LOCAL_ECO.settings.slottedCartridges), 4);
+    assert.ok(BUILT_IN_PRESETS.BALANCED);
+    assert.equal(BUILT_IN_PRESETS.SFW_CLEAN, undefined);
+    for (const [id, preset] of Object.entries(BUILT_IN_PRESETS)) {
+        assert.equal(preset.settings.slottedCartridges.late_night, true, `${id} enables late_night`);
+        assert.equal(preset.settings.explicitMode, 2, `${id} sets explicitMode=2`);
+        assert.equal(preset.settings.dynamicExplicit, true, `${id} enables dynamicExplicit`);
+    }
 });
 
 test('MOOD engine is strictly display-only and never affects prompts', () => {

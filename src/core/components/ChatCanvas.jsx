@@ -110,6 +110,9 @@ export default function ChatCanvas({
     messages = [],
     isStreaming = false,
     streamingText = '',
+    streamTelemetry = null,
+    engineError = null,
+    oobActivity = null,
     groupActivity = null,
     settings = {},
     kvAudit = null,
@@ -139,7 +142,44 @@ export default function ChatCanvas({
     const [editingMsgId, setEditingMsgId] = useState('');
     const [editDraft, setEditDraft] = useState('');
     const [isSpeaking, setIsSpeaking] = useState(false);
+    const [nowTick, setNowTick] = useState(Date.now());
     const feedRef = useRef(null);
+
+    useEffect(() => {
+        if (!streamTelemetry?.active && !oobActivity?.active) return undefined;
+        const t = setInterval(() => setNowTick(Date.now()), 500);
+        return () => clearInterval(t);
+    }, [streamTelemetry?.active, oobActivity?.active]);
+
+    const displayName = isGroup ? group.name : (character?.name || 'Select Chat');
+    const subLabel = isGroup
+        ? `${participants.length} participants`
+        : (thread?.title && thread.title !== displayName ? thread.title : (character?.subtitle || 'Active chat'));
+
+    const matrixLinkText = useMemo(() => {
+        const nameUpper = String(displayName || 'LINK').split(/\s+/)[0].toUpperCase().slice(0, 12);
+        const totalTok = kvAudit?.totalTokens ? `${(kvAudit.totalTokens / 1000).toFixed(1)}K` : '';
+        if (streamTelemetry?.active) {
+            if (streamTelemetry.phase === 'prefill') {
+                const elapsed = Math.max(0, nowTick - (streamTelemetry.startTime || nowTick));
+                const est = Math.max(800, streamTelemetry.estPrefillMs || 4000);
+                const pct = Math.min(99, Math.round((elapsed / est) * 100));
+                return `MATRIX // LINK: ${nameUpper} • PREFILL ${pct}%${totalTok ? ` • ${totalTok}` : ''}`;
+            }
+            const tps = Number(streamTelemetry.liveTokPerSec || 0);
+            const verdict = streamTelemetry.cacheVerdict ? ` • ${streamTelemetry.cacheVerdict}` : '';
+            return `MATRIX // LINK: ${nameUpper} • ${tps > 0 ? `${tps.toFixed(1)} T/S` : 'STREAMING'}${verdict}${totalTok ? ` • ${totalTok}` : ''}`;
+        }
+        if (oobActivity?.active) {
+            const label = String(oobActivity.label || oobActivity.kind || 'OOB').toUpperCase();
+            return `MATRIX // OOB: ${label}${totalTok ? ` • ${totalTok}` : ''}`;
+        }
+        if (totalTok) {
+            const verdict = kvAudit?.cacheVerdict ? ` • ${kvAudit.cacheVerdict}` : '';
+            return `MATRIX // LINK: ${nameUpper}${verdict} • ${totalTok}`;
+        }
+        return '';
+    }, [displayName, kvAudit, streamTelemetry, oobActivity, nowTick]);
 
     const charThreadCount = useMemo(
         () => (character ? threads.filter((t) => t.characterId === character.id).length : 0),
@@ -238,11 +278,6 @@ export default function ChatCanvas({
         }
         return map;
     }, [participants]);
-
-    const displayName = isGroup ? group.name : (character?.name || 'Select Chat');
-    const subLabel = isGroup
-        ? `${participants.length} participants`
-        : (thread?.title && thread.title !== displayName ? thread.title : (character?.subtitle || 'Active chat'));
 
     return (
         <div className="gc-chat-wrap">
@@ -690,6 +725,35 @@ export default function ChatCanvas({
                                 {qr}
                             </button>
                         ))}
+                    </div>
+                )}
+
+                {engineError && (
+                    <div className="gc-engine-error-banner gc-mono">
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, color: '#FF6B8A' }}>[LLM ENGINE ERROR]</div>
+                            <div style={{ fontSize: 9.5, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {engineError.hint || engineError.message}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            className="gc-btn gc-btn-danger"
+                            style={{ fontSize: 9.5, padding: '4px 8px', flexShrink: 0 }}
+                            onClick={() => {
+                                host.resetEngineError?.();
+                                onOpenSettings?.();
+                            }}
+                        >
+                            RESET ENGINE
+                        </button>
+                    </div>
+                )}
+
+                {matrixLinkText && (
+                    <div className={`gc-matrix-link gc-mono ${streamTelemetry?.active ? 'active' : ''} ${oobActivity?.active ? 'oob' : ''}`}>
+                        <span className="gc-matrix-dot" aria-hidden="true" />
+                        <span>[ {matrixLinkText} ]</span>
                     </div>
                 )}
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    MEOW_STATIC_PROMPT_RULE,
     buildGeofenceJudgePrompt,
     buildMeowTailContext,
     computeMeowDiagnostic,
@@ -74,11 +75,19 @@ test('explicit XML/pinned live location DOES trigger deviation diagnostic', () =
     assert.ok(geoPrompt.includes('campsite'));
 });
 
-test('buildMeowTailContext enforces context-trumps-MEOW priority law', () => {
+test('buildMeowTailContext enforces compact delta format with static PRIORITY LAW rule', () => {
     const routine = parseMeowScheduleXml(SAMPLE_XML);
-    const tail = buildMeowTailContext({ name: 'Raevi', meowRoutine: routine }, new Date('2026-12-28T23:30:00'));
-    assert.match(tail, /PRIORITY LAW:/);
-    assert.match(tail, /Scheduled Routine Baseline/);
-    assert.match(tail, /Tracked Location: Unconfirmed/);
-    assert.ok(!tail.includes('Adhering to schedule.'));
+    assert.match(MEOW_STATIC_PROMPT_RULE, /PRIORITY LAW:/);
+    const char = { name: 'Raevi', meowRoutine: routine };
+    const dt = new Date('2026-12-28T23:30:00');
+    const tail = buildMeowTailContext(char, dt);
+    assert.match(tail, /^\[STATUS:/);
+    assert.match(tail, /Loc:\s*Arcade Bar/);
+    assert.match(tail, /Wearing:\s*black polo shirt/);
+
+    const deltaUnchanged = buildMeowTailContext(char, dt, dt.getTime(), { prevWearing: 'black polo shirt, arcade logo, black shorts' });
+    assert.ok(!deltaUnchanged.includes('Wearing:'));
+
+    const deltaChanged = buildMeowTailContext(char, dt, dt.getTime(), { prevWearing: 'oversized hoodie' });
+    assert.match(deltaChanged, /Wearing:\s*black polo shirt/);
 });

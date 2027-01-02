@@ -1,8 +1,8 @@
 // ✨ GACHACHAT & DEN GETTING STARTED GUIDE + CHANGELOG — M.I.K.A. PROXY VOICE ✨
 // Same cyber-terminal tutorial + WHATS_NEW contract as GachaSwipe (zero gamification).
 
-export const GACHACHAT_VERSION = '1.7.0';
-export const GC_TUTORIAL_VERSION = 8;
+export const GACHACHAT_VERSION = '1.7.1';
+export const GC_TUTORIAL_VERSION = 9;
 
 export const GC_GUIDE_STEPS = Object.freeze([
     {
@@ -56,6 +56,14 @@ export const GC_GUIDE_STEPS = Object.freeze([
 ]);
 
 export const GACHACHAT_WHATS_NEW = Object.freeze([
+    {
+        version: '1.7.1',
+        date: '2027-01-01',
+        icon: '⚡',
+        color: '#00FF41',
+        title: 'THE_MATRIX_OPTIMIZER',
+        body: "Massive optimization, local Layla diagnostics, and sleek frosted HUD! Local model errors (`Failed to load model`, `invalid device: opencl`) no longer dogpile OOB workers and now surface a clear 1-tap `RESET ENGINE` banner. Respects Layla's native `llama.cpp` context shifting (append-only local shift + session-frozen Message #0 + static `MEOW_STATIC_PROMPT_RULE` + delta-only `Wearing:` + single daily closet pick fixing pipe dumps). Adds real mid-flight `YIELD TO MASTER` OOB abort, Layla Decision Model pregates (`locationReconcile`, `soulGrowthPregate`, `castPregate`), RAM relief gated on active OOB, manual LTM duplicate purge, rich console telemetry + live `[ MATRIX // LINK ]` strip above the composer, and a slimmer floating translucent frosted-glass header positioned cleanly below Layla's top swipe-down console zone. All 4 presets refreshed for adults (`★ GACHACHAT`, `LOCAL_ECO`, `IMMERSIVE`, and `BALANCED` replacing `SFW_CLEAN` — all with `late_night: true`, `explicitMode: 2`, `dynamicExplicit: true`). Mirrored to MIKA's Den v0.44.1! > MIKA // zero wasted tokens, full claws out. 🐾",
+    },
     {
         version: '1.7.0',
         date: '2027-01-01',
