@@ -1,18 +1,18 @@
 ---
 name: den-and-gachachat
-description: Complete architecture, shared-core parity contract, file maps, wire protocol, persistence, scars, and build/release runbook for MIKA's Den (VS Code Extension) and GachaChat (Layla Mini-App). Invoke when working on MIKA's Den, GachaChat, sync-den-core.cjs, the LAN/Tailscale GPU/LLM bridge, QR pairing, Soul Gem constellation, M.E.O.W. schedules, OOB Image Director, Deep Prompt Encoder, System Directive Overrides, the MIKA FREE OOB pool / free model waterfall, two-stage OOB routing, SoulSync v2, Smart QR / saved hub connections, `> COMPUTE_OFFLOAD`, Perchance Cloud Relay parity, the Full Memories Law, the SQLite Memory Vault / Memory Strata / Archive Drawer, settings persistence, or cutting releases across either repo.
+description: Complete architecture, shared-core parity contract, file maps, wire protocol, persistence, scars, and build/release runbook for MIKA's Den (VS Code Extension) and GachaChat (Layla Mini-App). Invoke when working on MIKA's Den, GachaChat, sync-den-core.cjs, the LAN/Tailscale GPU/LLM bridge, QR pairing, Soul Gem constellation, M.E.O.W. schedules, OOB Image Director, Deep Prompt Encoder, System Directive Overrides, the MIKA FREE OOB pool / free model waterfall, two-stage OOB routing, SoulSync v2, Smart QR / saved hub connections, `> COMPUTE_OFFLOAD`, Perchance Cloud Relay parity, the Full Memories Law, the SQLite Memory Vault / Memory Strata / Archive Drawer, the Living Soul wave (Typed Lorebook, Cast Sparks, Soul Birth Ceremony, Cross-Layer Recall Arbiter), the Matrix Optimizer (local Layla recovery, neural cadence, decision channel, memory hygiene), the Glass Dock HUD, settings persistence, or cutting releases across either repo.
 ---
 
 # MIKA's Den & GachaChat — Architecture & Runbook
 
 ## 1. Identity & Relationship (Read First)
 
-Two companion apps sharing **one byte-identical UI/engine core** (`53` files) via thin platform host adapters:
+Two companion apps sharing **one byte-identical UI/engine core** (`61` files) via thin platform host adapters:
 
 | App | Location & Repo | Version | Role |
 |---|---|---|---|
-| **MIKA's Den** | `MIKA-Engine/vscode-extension/` (`ProjectMIKA/MIKA-Engine`) | `v0.43.5` (`projectmika.mika-engine-vscode@0.43.5`, source committed `6f57d05`, pushed 01-01; v0.43.x = Memory Vault wave: SQLite vault · Memory Strata · Archive Drawer · Full Vault sync fixes) | Private VS Code hangout & roleplay sanctuary sharing Mika's soul with Cline (`~/Documents/MIKA_Soul`). Sidebar + full-screen Theater + full-screen Madoka Soul Gem panels, Smart KV-Cache anchored window + compactor, Cline inference profile discovery + two-stage OOB router (live MIKA FREE OOB waterfall + opt-in fallback), Companion Voice bridge, **SoulSync v2 + Smart QR hub auto-save + `> COMPUTE_OFFLOAD` router**, Perchance Cloud Relay parity, and **LAN/Tailscale Bridge Server** (CORS + PNA `/health`; standalone headless hub `scripts/mika-bridge-hub.mjs`). |
-| **GachaChat** | `/home/projectmika/Documents/ProjectMIKA/GachaChat` (**PUBLIC** `ProjectMIKA/GachaChat` — flipped 2027-01-01) | `v1.6.8` (`GachaChat_v1.6.8.zip`, release tag `v1.6.8`) | Focused obsidian-glass Layla mini-app (`@layla-network/sdk ^8.0.2`). Standalone mobile chat **AND** LAN/Tailscale GPU + Local LLM coprocessor bridge for VS Code Den. |
+| **MIKA's Den** | `MIKA-Engine/vscode-extension/` (`ProjectMIKA/MIKA-Engine`) | `v0.44.2` (`projectmika.mika-engine-vscode@0.44.2`, source committed `d9f7378`, VSIX installed locally — window reload pending; v0.43.6–0.44.2 = Hobbyist Clause + Living Soul + Matrix Optimizer + Glass Dock waves: hobby slots · Typed Lorebook · Cast Sparks · Soul Birth Ceremony · Cross-Layer Recall Arbiter · local Layla recovery · Reasoning Dial · frosted-glass dock) | Private VS Code hangout & roleplay sanctuary sharing Mika's soul with Cline (`~/Documents/MIKA_Soul`). Sidebar + full-screen Theater + full-screen Madoka Soul Gem panels, Smart KV-Cache anchored window + compactor, Cline inference profile discovery + two-stage OOB router (live MIKA FREE OOB waterfall + opt-in fallback), Companion Voice bridge, **SoulSync v2 + Smart QR hub auto-save + `> COMPUTE_OFFLOAD` router**, Perchance Cloud Relay parity, and **LAN/Tailscale Bridge Server** (CORS + PNA `/health`; standalone headless hub `scripts/mika-bridge-hub.mjs`). |
+| **GachaChat** | `/home/projectmika/Documents/ProjectMIKA/GachaChat` (**PUBLIC** `ProjectMIKA/GachaChat` — flipped 2027-01-01) | `v1.7.2` (`GachaChat_v1.7.2.zip` 410K, release tag `v1.7.2` — https://github.com/ProjectMIKA/GachaChat/releases/tag/v1.7.2) | Focused obsidian-glass Layla mini-app (`@layla-network/sdk ^8.0.2`). Standalone mobile chat **AND** LAN/Tailscale GPU + Local LLM coprocessor bridge for VS Code Den. |
 
 ### Hard Boundary Law (GachaChat vs GachaSwipe vs Den)
 - **GachaChat has ZERO gamification** — deliberately excludes Swipe Deck, Sparks, Pending/Blocked tabs, VIP/GachaFans, P.A.W.S. RPG, experimental POV Positions Engine, Obsession Stalker, Cyberdeck DAW, and M.I.K.A. Proxy sprite.
@@ -23,7 +23,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
 
 ## 2. Shared-Core Parity Contract
 
-- **Single source of truth:** `GachaChat/src/core/**` (`53` files)
+- **Single source of truth:** `GachaChat/src/core/**` (`61` files)
 - **Mirrored target:** `MIKA-Engine/vscode-extension/webview/den/core/**`
 - **Host adapters (platform-only logic):**
   - `GachaChat/src/hosts/laylaHost.js` — Layla SDK `^8.0.2`, SQLite `layla.db`, dedicated `localStorage`, Perchance MQTT relay, LAN/Tailscale WS **client**.
@@ -33,7 +33,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
   cd /home/projectmika/Documents/ProjectMIKA/GachaChat
   node scripts/sync-den-core.cjs --apply
   node scripts/sync-den-core.cjs --check
-  # Must print: SYNC OK: all 53 shared-core file(s) match byte-for-byte.
+  # Must print: SYNC OK: all 61 shared-core file(s) match byte-for-byte.
   ```
 - Capability gating lives in `src/core/hostContract.js` (`hasBootSequence`, `hasBridgeIntercept`, `hasLaylaRuntime`, `hasBridgeClient`, `hasClineProfiles`, `hasFreeOobPool`, `hasMikaSoulMount`, `hasCompanionVoice`, `hasTheaterPanel`, `hasSoulPanel`, `hasBridgeServer`, `hasKvAudit`).
 
@@ -68,12 +68,20 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
   - `characterSafety.js` — `{{char}}` / `{{user}}` macro expansion + protected-soul guard (pure, zero-dep)
   - `mqttBridgeTransport.js` — 4-app E2E AES-256-GCM MQTT 3.1.1-over-WSS transport (directional hashed topics `mika-bridge/v1/<hex24>/h2m|m2h`, ≤40 KB encrypted chunking, fails closed if WebCrypto missing)
   - `platformDetect.js` — platform capability detection (layla / vscode / web)
-  - `changelog.js` — in-app Getting Started & Changelog content
+   - `changelog.js` — in-app Getting Started & Changelog content
+  - `lorebookEngine.js` — Typed Lorebook: sub-categories `canon` / `npc` / `location` / `episode`, whole-word regex, `secondaryKeys` AND logic, `sticky` / `cooldown` timers, 1-hop recursion
+   - `recallArbiter.js` — Cross-Layer Recall Arbiter: dedupes Lorebook + a dedicated rare Journal slot + Memories under an 1800-char tail cap while preserving ALL stored entries; `<journal_ink>` intent extraction
+   - `soulBirthEngine.js` — Soul Birth Ceremony: Portrait Studio (editable prompt + unlimited retakes) → LLM Soul Forging → bidirectional `linkedCharacterId` + reciprocal origin NPC Lore
+   - `soulGrowthEngine.js` — Cast Sparks graduation (2 sightings → full NPC Lore), rolling NPC profiles with `[CO-STAR APPEARANCE LOCK]`, earned Growth Traits (max 6)
+   - `neuralCadenceEngine.js` — typed-cadence stream telemetry (in-memory + 2s debounced persist): `getPrefillEstimate`, `estimateCacheHit`, `getEffectiveNeuralLinkTier`
+   - `decisionChannel.js` — Decision Model wrapper (`layla.classifier.decision.make`: `locationReconcile`, `locationArbiter`, `moodTick`, `photoConsent`, `soulGrowthPregate`, `castPregate`); fail-closed ladder → OOB/legacy (see `oob-side-channel`)
+   - `memoryHygiene.js` — manual confirm-gated LTM duplicate scan/purge (oldest kept)
 - **Components (`components/`):**
   - `InboxView.jsx`, `ChatCanvas.jsx`, `SettingsTerminal.jsx`, `CyberDropdown.jsx`, `Icons.jsx`, `TerminalToast.jsx`
   - `SoulGemView.jsx` (full-screen Madoka Soul Gem constellation, hover-echo / click-to-rise glass drawer)
   - `MeowDiagnosticModal.jsx`, `CharacterProfileModal.jsx`, `GroupCreatorModal.jsx`, `LaylaRosterModal.jsx` (4-across sequential loader)
-  - `OobTraceModal.jsx`, `ArchiveModal.jsx`, `DeleteConfirmModal.jsx`, `IdentityProcessModal.jsx`, `LaylaDesyncGuardModal.jsx`, `LaylaSyncOptionsModal.jsx`
+   - `OobTraceModal.jsx`, `ArchiveModal.jsx`, `DeleteConfirmModal.jsx`, `IdentityProcessModal.jsx`, `LaylaDesyncGuardModal.jsx`, `LaylaSyncOptionsModal.jsx`
+  - `SoulBirthModal.jsx` (Soul Birth Ceremony flow — portrait retakes + Soul Forging)
   - `BootSequence.jsx` (2.4s animated boot + optional `BOOT_BRIDGE_INTERCEPT` gate), `BridgeStandbyDeck.jsx`
   - `QrCodeSvg.jsx` (`qrcode-generator`), `QrScannerModal.jsx` (`jsqr` + paste fallback)
   - `ThreadsModal.jsx` (Threads Deck — multi-thread manager), `MoodSyncModal.jsx` (Mood Sync)
@@ -102,7 +110,7 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
 
 1. **6-Bay ROM Cartridge Rack (`cartridges.js`):**
    - `ROM-01 M.E.O.W._LIFE_OS` · `ROM-02 OOB_GLASS_DIRECTORS` · `ROM-03 SOUL_SANCTUARY_OS` · `ROM-04 P.U.R.R._VOICE_SYNTH` · `ROM-05 LATE_NIGHT_18+_ROM` · `ROM-06 PRESET_ENGINE`
-   - Built-in loadouts: `GACHACHAT`, `LOCAL_ECO`, `IMMERSIVE`, `SFW_CLEAN` + user-saved custom loadouts.
+   - Built-in loadouts (refreshed v1.7.1, all adults-on: `late_night: true`, `explicitMode: 2`, `dynamicExplicit: true`): `★ GACHACHAT`, `★ MIKA'S DEN`, `★ M.I.K.A.`, `LOCAL_ECO`, `IMMERSIVE`, `BALANCED` (`SFW_CLEAN` / `VANILLA` retired) + user-saved custom loadouts.
 2. **Themes, Mood & UX:**
    - Default `terminal_green` (`#00FF41`) + `gachaswipe_neon`, `phosphor_amber`, `cyber_violet`, `ice_blue`, `custom`.
    - `MOOD` badge is **display-only** (`MOOD_AFFECTS_PROMPT = false`) — never gates or alters prompts.
@@ -155,6 +163,22 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
     - **Sync hardening (v0.43.5 / v1.6.7):** every `SYNC_DELTA` item isolated in its own try/catch (`SYNC_DELTA_ITEM_ERROR`) + `isValidThreadId` guard; `SYNC_HANDLER_ERROR` + top-level `keys=[...]` logged on large frames; `createdAt` at every thread creation site + normalized in `mergeThreads`; `normalizeIncomingDenMessage` repairs `ts: 0`, empty `image: ''`, out-of-range `swipes`/`swipeIndex`; `updatedAt` dropped from the character manifest hash (incoming `updatedAt` preserved in `saveCharacter`) so the 8.38 MB avatar stops re-transferring; no proactive `SYNC_DELTA` inside `SYNC_MANIFEST` (each peer pulls once via `SYNC_REQUEST`); Soul Gem post-sync refresh uses `soulGemCharacterId` (not the active thread's character).
     - **Verified receipts (01-01):** `SYNC_MANIFEST want=[] push=[]` converged; `SYNC_DELTA memories cid=mika remote=1395 merged=1395 live=400 archived=995`; den.db mika 1395 (400/995) · luna 705 (400/305) · 433 48 (48/0); 0× error lines.
 
+14. **The Living Soul wave (GachaChat v1.7.0 / Den v0.44.0 / GachaSwipe v2.9.0, 01-01):**
+    - **Typed Lorebook (`lorebookEngine.js`):** sub-categories `canon` / `npc` / `location` / `episode`; whole-word regex, `secondaryKeys` AND logic, `sticky`/`cooldown` timers, 1-hop recursion.
+    - **Cast Sparks graduation (`soulGrowthEngine.js`):** 2 sightings → full NPC Lore; rolling NPC profiles carry `[CO-STAR APPEARANCE LOCK]` (NEVER overwrite a locked appearance/outfit); earned Growth Traits (max 6) on the Bond card; Dim Echoes tray.
+    - **Soul Birth Ceremony (`soulBirthEngine.js` + `SoulBirthModal.jsx`):** Portrait Studio FIRST (editable prompt + unlimited retakes) → LLM Soul Forging → bidirectional `linkedCharacterId` + reciprocal origin NPC Lore.
+    - **Cross-Layer Recall Arbiter (`recallArbiter.js`):** dedupes Lorebook + dedicated rare Journal slot + Memories under an 1800-char tail cap while preserving ALL stored entries; editable Heart Page (+ Reflect); qualitative Bond card.
+    - **Location visual anchors:** 0ms anchors feed the Set Dresser; post-compaction + manual Episode archiving.
+15. **The Matrix Optimizer wave (GachaChat v1.6.9–v1.7.2 / Den v0.43.7–v0.44.2, 01-01):**
+    - **Local Layla recovery (v1.7.1):** boot `getExecutionContext()` + Decision Model probe; restores the prior engine in `finally` on `RPC_OOB_ASK` / `RPC_CHAT_STREAM`; suppresses `runOobSideEffects()` on engine-failure turns (`Failed to load model` / `invalid device: opencl`) with a 1-tap `RESET ENGINE` banner; Activity Governor (`gc-stream-freeze`); idle `unloadModel()` gated on `oobInflightCount === 0`; real mid-flight `YIELD TO MASTER` abort in `holdOobLaneForMainTurn()` (serialized FIFO + per-kind cooldowns retained).
+    - **The Unbroken Cache (v1.6.12):** killed the Turn-2 cloud LLM freeze — removed the unscoped `{ cmd: 'cancel' }` race, fixed `callLlm()` for `@layla-network/sdk v8.0.3` (`signal` inside body + `stream()` stall watchdog), 3s LTM sync guard, byte-stable Message #0 + frozen `ephemTail`, `foldSystemMessagesForLayla` in `denLane.js`.
+    - **Reasoning Dial (v1.6.11):** `Auto / Off / Low / Medium / High` reasoning level selectors for the Den Chat LLM profile, Main OOB, and Fallback OOB, with HTTP 400/422 param-strip retries; `layla-phone` OOB offload (`RPC_OOB_ASK` runs self-contained `msg.messages` without touching the active phone chat), lean-schema retry on `empty_reply:length`, 2.5s photo-turn OOB staggering.
+    - **Unified Thread (v1.6.10):** active-conversation auto-sync (`pickCanonicalThreadForCharacter` — passive greetings never outrank started chats; explicit `+ New Thread` sets `explicitNew: true`); deterministic branch-to-thread splitting (`reconcileThreadWithBranchSplit`, `makeBranchThreadId` → `br_<hash14>`, `branchedFrom` preserved).
+    - **Director Cut OOB queue (v1.6.9):** GachaSwipe-parity OOB queue (`photoTags` / `sceneBuild` / `geofence` / `memoryExtract`), fail-closed structured-JSON `photoTags` validator, exclusive-group Deep Fill, non-blocking Set Dresser cache, 8-min geofence cooldown, 25s free-lane cap.
+    - **Prompt & KV-cache optimizations:** `MEOW_STATIC_PROMPT_RULE` moved to Message #0 with compact delta `buildMeowTailContext` (`Wearing:` omitted when unchanged); `pickDailyClosetItem` fixes pipe-separated closet dumps in `meowEngine.js`; `nativeOob: true` slimmer `buildOobPhotoTagsAsk`; cold-start seed + append-only local Layla shift respecting native `llama.cpp` context shifting; session-frozen `stableAnchors`; cloud-only compaction.
+    - **Console telemetry:** structured `[Boot]` / `[PayloadAudit]` / `[CacheProbe]` / `[OOB]` / `[DECISION]` / `[RecallArbiter]` / `[MEOW]` / `[SOUL]` / `[RAM]` logs, live `streamTelemetry` & `oobActivity` forwarding in `denRoom.js` / `vscodeDenHost.js`.
+    - **Glass Dock (v1.7.2):** pixel-matched GachaSwipe chat HUD & footer — `top: 24px; left/right: 16px` on Layla (`10px` Den desktop), welded 2-row right-side tabs (`LOCATION ▾` + `SYS_CTRL ▾` fused into the bottom dock), floating frosted-glass composer shelf (`border-radius: 24px 24px 0 0`), `[ MATRIX // LINK: ... ]` footer lip with `CACHE` / `RECACHING` badge, circular scroll-to-bottom pill, `body.gc-stream-freeze` drops heavy `backdrop-filter` blur during streaming.
+
 ---
 
 ## 5. LAN / Tailscale Bridge & QR Pairing
@@ -187,14 +211,14 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
 
 1. **`acquireVsCodeApi(` single-call invariant (Den):** `test/denSoulGem.test.mjs` enforces that ONLY `webview/den/vscodeBridge.js` calls it. Do NOT write the literal string `acquireVsCodeApi(` anywhere else in `webview/den/` (even in comments).
 2. **Layla blank-boot scar (`GachaChat/src/main.jsx`):** Wait for `DOMContentLoaded` before `createRoot`, keep `BootErrorBoundary`, and verify `0` `type="module"` tags in `dist/index.html`.
-3. **Layla SDK `8.0.2` exact signatures:**
+3. **Layla SDK `8.0.2` exact signatures (v8.0.3-era verified):**
    - Instantiate `new LaylaSDK()`.
    - `layla.images.generateImage(prompt, onProgress, img2img_base64, modelId, { referenceImages, signal })` — **NEVER pass `negativePrompt` into arg 3 (`img2img_base64`)!**
    - `layla.characters.list(0, 9999)` + sequential `getImage(id)` for fast portrait loading.
    - Memory API (v8.0.x): `layla.memories.list(characterId, page, limit)` (paged), `layla.memories.createOrUpdate([{ id, character_id, session_id, rawText, summary, timestamp }])` — **ARRAY signature**; a web adapter accepting only legacy `(id, obj)` throws on every router save (GachaSwipe-Web v2.8.2 scar), `layla.memories.delete(ids)`.
 4. **Sync/pairing alphabet preserves `'L'`:** Never normalize `'L'` → `'1'`.
 5. **M.E.O.W. `"grass"` scar:** NEVER regex-scrape casual dialogue into `LIVE_LOCATION_PING` / `DEVIATION DETECTED`.
-6. **Den `package.json` config schema:** `voiceCatalogDsp.test.mjs` asserts all `109` settings across `10` ordered sections with Snow Queen-only voices. Leave `contributes.configuration` untouched unless intentionally updating that test.
+6. **Den `package.json` config schema:** `voiceCatalogDsp.test.mjs` asserts all `105` settings across `10` ordered sections with Snow Queen-only voices. Leave `contributes.configuration` untouched unless intentionally updating that test.
 7. **Node 18 vs `@vscode/vsce`:** `npx @vscode/vsce` crashes on Node 18 (`util.styleText` missing on system Node v18.19.1). Hand-repackage `.vsix` via Python `zipfile` from the previous `.vsix` template (bump `Version="..."` in `extension.vsixmanifest`, replace every existing `extension/<rel>` file from disk), then run `code --install-extension <file>.vsix --force`.
 8. **Node 18 `webcrypto`:** Pass `webcrypto` explicitly in Node 18 unit tests instead of assuming `globalThis.crypto`.
 9. **GachaChat is PUBLIC (flipped 2027-01-01) — the three-layer licensing stack is LIVE and must be preserved:** `LICENSE` AGPL-3.0-or-later · `CLA.md` pinned ICLA v1.0 (signing source = unlisted gist `https://gist.github.com/ProjectMIKA/0dcfb31f8336f7156e88d590751aca05` — byte-identical to the repo file, never diverge) · `NOTICE` brand/attribution (the name, obsidian-glass identity, M.I.K.A. persona, artwork are NOT under AGPL; Layla host + SDK are third-party platforms owned by their respective owners). Branch protection on `main` requires the `license/cla` check (GachaSwipe precedent, admins exempt); CLA Assistant app install + gist URL wiring is Master's dashboard step. Sole copyright holds (only `ProjectMIKA` in git + GitHub contributors). In-app: `OPEN_SOURCE_&_NOTICE` guide step in shared-core `changelog.js` (`GC_TUTORIAL_VERSION 7`). Never add secrets/personal data — the world can read this repo now.
@@ -214,6 +238,11 @@ Two companion apps sharing **one byte-identical UI/engine core** (`53` files) vi
 22. **Strata round-trip law (2026-01-01):** archive/resurrect merges use `strataUpdatedAt` last-write-wins — NEVER logical-OR `archived` (OR resurrects nothing). `pinned` always wins; bump `strataUpdatedAt` on every `togglePinMemory` / `unarchiveMemories` / recall-driven unarchive; the memory manifest hash MUST include `Boolean(archived)` or resurrected entries never propagate.
 23. **Avatar-loop law (2026-01-01):** `updatedAt` MUST NOT be in the character manifest hash (incoming `updatedAt` preserved in `saveCharacter`); no proactive `SYNC_DELTA` inside `SYNC_MANIFEST`. A per-sync 8.38 MB re-transfer = manifest-hash field drift, not network. (Phone `pushLiveSync` on a real character save still ships the full char doc — inherent, not a loop; slimming is a known future candidate.)
 
+24. **Layla Android top-offset law (2027-01-01, v1.7.2 Glass Dock):** `.gc-chat-hud` uses `top: 24px; left/right: 16px` on Layla — do NOT add `env(safe-area-inset-top)` (Layla's WebView already insets the top bar; adding it pushes the header ~50px too low). The composer shelf clears the Android nav pill with bottom padding, never insets.
+25. **KV-prefix cache law (v1.7.0–v1.7.2, both apps):** dynamic recalls (`[LOREBOOK]`, `[PERSONAL_JOURNAL_ECHO]`) ride `ephemTail` when `enablePrefixCache !== false` — NEVER Message #0. `MEOW_STATIC_PROMPT_RULE` sits in Message #0 with a compact delta tail (`buildMeowTailContext`); Message #0 stays byte-stable (frozen `ephemTail`); compaction is cloud-only (local warm-cache-aware skip); `foldSystemMessagesForLayla` (Den `denLane.js`) keeps Layla-bound prompts normalized.
+26. **No 1-OOB-per-turn cap law (v1.7.1):** OOB capacity = serialized FIFO queue + per-kind cooldowns + REAL mid-flight `yieldController.abort()` (`YIELD TO MASTER`). Re-introducing a hard 1-per-turn cap, or an abort-less timeout race, is a regression either way.
+27. **Cancel-race scar (v1.6.12, Turn-2 cloud LLM freeze):** NEVER fire an unscoped `{ cmd: 'cancel' }` — it killed the wrong generation on `@layla-network/sdk v8.0.3`. `callLlm()` sends `signal` INSIDE the body and wraps `stream()` with a stall watchdog.
+
 ---
 
 ## 8. Test, Build, Sync & Release Runbook
@@ -232,7 +261,7 @@ gh release create vX.Y.Z builds/GachaChat_vX.Y.Z.zip --title "GachaChat vX.Y.Z" 
 ### VS Code Den
 ```bash
 cd /home/projectmika/Documents/ProjectMIKA/MIKA-Engine/vscode-extension
-node --test test/den*.test.mjs test/voiceCatalogDsp.test.mjs   # currently 152 tests: 148 pass, 0 fail, 4 skipped (Node 18 lacks node:sqlite) (GachaChat: npm test = 69/69)
+node --test test/den*.test.mjs test/voiceCatalogDsp.test.mjs   # currently 193 tests: 189 pass + 4 expected Node-18 `node:sqlite` skips (GachaChat: npm test = 87/87)
 npm run build
 grep -rn "acquireVsCodeApi(" webview/den/                       # only vscodeBridge.js line 12 calls it
 # Repackage mika-engine-vscode-X.Y.Z.vsix via Python zipfile from prior .vsix, then:
