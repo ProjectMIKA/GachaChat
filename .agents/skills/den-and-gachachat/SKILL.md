@@ -258,6 +258,8 @@ node scripts/sync-den-core.cjs --apply && node scripts/sync-den-core.cjs --check
 gh release create vX.Y.Z builds/GachaChat_vX.Y.Z.zip --title "GachaChat vX.Y.Z" --notes "..."
 ```
 
+- **Public backlog:** the *Proactive Reach-Outs* port (GachaSwipe `ROM-02` Offline Obsession Modules machinery → GachaChat) is parked on the public Backburner — board https://github.com/ProjectMIKA/GachaChat/issues/3 · spec https://github.com/ProjectMIKA/GachaChat/issues/2 (P1 `luresPlan` OOB kind → P2 scheduler/OS-queue/detonator → P3 grounding + anchor-or-silence → P4 Den bridge relay post-release → P5 rituals).
+
 ### VS Code Den
 ```bash
 cd /home/projectmika/Documents/ProjectMIKA/MIKA-Engine/vscode-extension
